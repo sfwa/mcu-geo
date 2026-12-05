@@ -1,0 +1,87 @@
+/*
+ * Shared WGS84 bit-packed WMM2025 evaluator core (included by wmm2025_sweet.c and
+ * wmm2025_lossless.c so each compiles as an independent translation unit).  MIT licence.
+ */
+
+static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
+{
+    unsigned wm = (unsigned)(meta >> 4U) + WMM_BASE_M;
+    unsigned ws = (unsigned)(meta & 0x0fU);
+    float v = (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, wm);
+    if (ws != 0U) {
+        v += dts * (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, ws);
+    }
+    return v;
+}
+
+void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_geo_mag_t *out)
+{
+    float dts = (year - WMM_REF_YEAR) * WMM_SV_RATIO;
+    lat_deg = mcu_geo_clamp_lat(lat_deg, 89.99f);
+
+    float slat = mcu_geo_sin_deg(lat_deg);
+    float clat = mcu_geo_cos_deg(lat_deg);
+    float e2 = 0.00669437999f;
+    float rn = 6378137.0f / mcu_geo_sqrtf(1.0f - e2 * slat * slat);
+    float pe = (rn + alt_m) * clat;
+    float ze = (rn * (1.0f - e2) + alt_m) * slat;
+    float r = mcu_geo_sqrtf(pe * pe + ze * ze);
+    float ct = ze / r;
+    float st = pe / r;
+    float ar = 6371200.0f / r;
+
+    float s1 = mcu_geo_sin_deg(lon_deg);
+    float c1 = mcu_geo_cos_deg(lon_deg);
+    float cm = 1.0f;
+    float sm = 0.0f;
+    float p_mm = 1.0f;
+    float ratio_m = ar * ar * WMM_Q_MAIN;
+    float br = 0.0f;
+    float bt_st = 0.0f;
+    float bl_st = 0.0f;
+    uint32_t pos = 0U;
+
+    for (unsigned m = 0U; m <= WMM_NMAX; ++m) {
+        if (m != 0U) {
+            float nc = c1 * cm - s1 * sm;
+            sm = s1 * cm + c1 * sm;
+            cm = nc;
+            float diag = (m == 1U) ? 1.0f : mcu_geo_sqrtf(1.0f - 0.5f / (float)m);
+            p_mm *= diag * st;
+            ratio_m *= ar;
+        }
+        float p1 = p_mm;
+        float p0 = 0.0f;
+        float s_prev = 0.0f;
+        float ratio = ratio_m;
+        for (unsigned n = m; n <= WMM_NMAX; ++n) {
+            float p = p1;
+            float s_nm = 0.0f;
+            if (n > m) {
+                s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
+                p = ((float)(2U * n - 1U) * ct * p1 - s_prev * p0) / s_nm;
+                ratio *= ar;
+            }
+            float dp_st = (float)n * ct * p - s_nm * p1;
+            p0 = p1;
+            p1 = p;
+            s_prev = s_nm;
+            if (n != 0U) {
+                uint8_t meta = WMM_META_ARR[n - 1U];
+                float gv = WMM_READ_COEFF(&pos, meta, dts);
+                float hv = m != 0U ? WMM_READ_COEFF(&pos, meta, dts) : 0.0f;
+                float rgc = ratio * (gv * cm + hv * sm);
+                br += (float)(n + 1U) * rgc * p;
+                bt_st -= rgc * dp_st;
+                bl_st += ratio * (float)m * (gv * sm - hv * cm) * p;
+            }
+        }
+    }
+
+    float nc = -bt_st / st;
+    float cr = st * clat + ct * slat;
+    float sr = ct * clat - st * slat;
+    out->north_nt = nc * cr + br * sr;
+    out->east_nt = bl_st / st;
+    out->down_nt = nc * sr - br * cr;
+}

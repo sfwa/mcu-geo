@@ -1,0 +1,73 @@
+/*
+ * WMM2025 coarse spherical evaluator (N=5, no secular variation, centred at 2027.5).
+ * Single flat int8_t array with per-degree IEEE-754 power-of-2 exponents and axial
+ * dipole g_1^0 pre-initialization.  MIT licence.
+ */
+#include "mcu_geo_internal.h"
+#include "data/wmm2025_coarse_data.h"
+
+void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float year,
+                            mcu_geo_mag_t *out)
+{
+    (void)year;
+    lat_deg = mcu_geo_clamp_lat(lat_deg, 89.99f);
+    float ct = mcu_geo_sin_deg(lat_deg);
+    float st = mcu_geo_cos_deg(lat_deg);
+    float s1 = mcu_geo_sin_deg(lon_deg);
+    float c1 = mcu_geo_cos_deg(lon_deg);
+
+    float ar = 6371200.0f / (6371200.0f + alt_m);
+    float cm = 1.0f;
+    float sm = 0.0f;
+    float p_mm = 1.0f;
+    float ratio_m = ar * ar;
+
+    /* Pre-initialize accumulators with axial dipole (n=1, m=0) so g_1^0 does not
+     * blow out the int8_t dynamic range of degree n=1. */
+    float g10r = WMM2025_COARSE_G10_OFFSET * ratio_m * ar;
+    float br = 2.0f * g10r * ct;
+    float bt_st = g10r * st * st;
+    float bl_st = 0.0f;
+    unsigned idx = 0U;
+
+    for (unsigned m = 0U; m <= WMM2025_COARSE_NMAX; ++m) {
+        if (m != 0U) {
+            float nc = c1 * cm - s1 * sm;
+            sm = s1 * cm + c1 * sm;
+            cm = nc;
+            float diag = (m == 1U) ? 1.0f : mcu_geo_sqrtf(1.0f - 0.5f / (float)m);
+            p_mm *= diag * st;
+            ratio_m *= ar;
+        }
+        float p1 = p_mm;
+        float p0 = 0.0f;
+        float s_prev = 0.0f;
+        float ratio = ratio_m;
+        for (unsigned n = m; n <= WMM2025_COARSE_NMAX; ++n) {
+            float p = p1;
+            float s_nm = 0.0f;
+            if (n > m) {
+                s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
+                p = ((float)(2U * n - 1U) * ct * p1 - s_prev * p0) / s_nm;
+                ratio *= ar;
+            }
+            float dp_st = (float)n * ct * p - s_nm * p1;
+            p0 = p1;
+            p1 = p;
+            s_prev = s_nm;
+            if (n != 0U) {
+                float sc = mcu_geo_pow2_bias(wmm2025_coarse_exp[n - 1U]);
+                float gv = (float)wmm2025_coarse_m8[idx++] * sc;
+                float hv = m != 0U ? (float)wmm2025_coarse_m8[idx++] * sc : 0.0f;
+                float rgc = ratio * (gv * cm + hv * sm);
+                br += (float)(n + 1U) * rgc * p;
+                bt_st -= rgc * dp_st;
+                bl_st += ratio * (float)m * (gv * sm - hv * cm) * p;
+            }
+        }
+    }
+
+    out->north_nt = -bt_st / st;
+    out->east_nt = bl_st / st;
+    out->down_nt = -br;
+}

@@ -1,0 +1,11 @@
+build/
+*.o
+*.a
+*.elf
+*.bin
+*.map
+*.d
+*.dylib
+*.so
+__pycache__/
+.DS_Store
