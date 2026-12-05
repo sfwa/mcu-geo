@@ -47,6 +47,9 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
     float bt = 0.0f;
     float bl = 0.0f;
     uint32_t pos = 0U;
+#if MCU_GEO_WMM_NORM_LUT && defined(WMM_DIAG_LUT) && defined(WMM_SNM_LUT)
+    unsigned snm_idx = 0U;
+#endif
 
     for (unsigned m = 0U; m <= WMM_NMAX; ++m) {
         if (m != 0U) {
@@ -54,7 +57,11 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
             sm = s1 * cm + c1 * sm;
             cm = nc;
             if (m >= 2U) {
+#if MCU_GEO_WMM_NORM_LUT && defined(WMM_DIAG_LUT) && defined(WMM_SNM_LUT)
+                p_mm *= WMM_DIAG_LUT[m - 2U] * st;
+#else
                 p_mm *= mcu_geo_sqrtf(1.0f - 0.5f / (float)m) * st;
+#endif
             }
             ratio_m *= ar;
         }
@@ -69,7 +76,11 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
             float dp = 0.0f;
             float s_nm = 0.0f;
             if (n > m) {
+#if MCU_GEO_WMM_NORM_LUT && defined(WMM_DIAG_LUT) && defined(WMM_SNM_LUT)
+                s_nm = WMM_SNM_LUT[snm_idx++];
+#else
                 s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
+#endif
                 float f2n1 = (float)(2U * n - 1U);
                 p = (f2n1 * ct * p1 - s_prev * p0) / s_nm;
                 /* Order-0 derivative recurrence avoids O(1)-O(1) cancellation near +/-90 deg. */

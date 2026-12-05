@@ -57,9 +57,19 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
             }
             unsigned w = (unsigned)((egm2008_sh_widths[n >> 1U] >> ((n & 1U) << 2U)) & 0x0fU);
             if (w != 0U) {
-                float cv = (float)mcu_geo_read_sbits(egm2008_sh_data, &pos, w);
-                float sv = m != 0U ? (float)mcu_geo_read_sbits(egm2008_sh_data, &pos, w) : 0.0f;
-                sum += p * (cv * cm + sv * sm);
+                /* Both w-bit coefficients fit in one 25-bit aligned peek (generator enforces w <= 12). */
+                uint32_t raw = mcu_geo_peek25(egm2008_sh_data, pos);
+                uint32_t mask = (1U << w) - 1U;
+                uint32_t sign = 1U << (w - 1U);
+                float cv = (float)(int32_t)(((raw & mask) ^ sign) - sign);
+                pos += w;
+                if (m == 0U) {
+                    sum += p * cv;
+                } else {
+                    float sv = (float)(int32_t)((((raw >> w) & mask) ^ sign) - sign);
+                    pos += w;
+                    sum += p * (cv * cm + sv * sm);
+                }
             }
         }
     }

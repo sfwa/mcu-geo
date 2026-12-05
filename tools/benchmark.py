@@ -651,12 +651,28 @@ def measure_sizes(tmp: Path, base_c: Path):
     return sizes
 
 
-def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz", fast_unaligned: int = 0):
-    tag = f"nolibm{no_libm}_{opt.strip('-')}_fast{fast_unaligned}"
-    elf = tmp / f"bench_m7_{tag}.elf"
+def run_qemu_benchmarks(
+    tmp: Path,
+    base_c: Path,
+    no_libm: int,
+    opt: str = "-Oz",
+    fast_unaligned: int = 0,
+    cpu: str = "cortex-m7",
+    fpu: str | None = "fpv5-d16",
+    float_abi: str = "hard",
+    machine: str = "mps2-an500",
+    no_hw_sqrt: int = 0,
+    wmm_norm_lut: int = 0,
+    wmm_only: bool = False,
+):
+    tag = f"{cpu}_nolibm{no_libm}_{opt.strip('-')}_fast{fast_unaligned}_lut{wmm_norm_lut}_{'wmm' if wmm_only else 'all'}"
+    elf = tmp / f"bench_{tag}.elf"
     startup_o = tmp / f"startup_{tag}.o"
+    cpu_flags = [f"-mcpu={cpu}", "-mthumb", f"-mfloat-abi={float_abi}"]
+    if fpu:
+        cpu_flags.append(f"-mfpu={fpu}")
     subprocess.check_call([
-        ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
+        ARM_GCC, *cpu_flags,
         "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
         "-ffunction-sections", "-fdata-sections",
         "-c", str(ROOT / "tools" / "qemu" / "startup.c"), "-o", str(startup_o),
@@ -668,23 +684,34 @@ def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz",
         ROOT / "src" / "wmm2025_coarse.c",
         ROOT / "src" / "wmm2025_sweet.c",
         ROOT / "src" / "wmm2025_lossless.c",
-        ROOT / "src" / "egm2008_tiny.c",
-        ROOT / "src" / "egm2008_sh.c",
-        ROOT / "src" / "egm2008_dct15.c",
-        ROOT / "src" / "egm2008_dct32.c",
     ]
+    defs = [
+        f"-DMCU_GEO_NO_LIBM={no_libm}",
+        f"-DMCU_GEO_NO_HW_SQRT={no_hw_sqrt}",
+        f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_unaligned}",
+        f"-DMCU_GEO_WMM_NORM_LUT={wmm_norm_lut}",
+    ]
+    if wmm_only:
+        defs.append("-DBENCH_WMM_ONLY")
+    else:
+        srcs += [
+            ROOT / "src" / "egm2008_tiny.c",
+            ROOT / "src" / "egm2008_sh.c",
+            ROOT / "src" / "egm2008_dct15.c",
+            ROOT / "src" / "egm2008_dct32.c",
+        ]
     subprocess.check_call([
-        ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
+        ARM_GCC, *cpu_flags,
         opt, "-std=c11", f"-I{ROOT / 'include'}",
         "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
-        f"-DMCU_GEO_NO_LIBM={no_libm}", f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_unaligned}",
+        *defs,
         "-nostartfiles", "--specs=nano.specs", "--specs=nosys.specs",
         f"-T{ROOT / 'tools' / 'qemu' / 'link.ld'}",
         "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
         str(startup_o), *[str(s) for s in srcs], "-lm", "-o", str(elf)
     ])
     res = subprocess.run([
-        QEMU_ARM, "-M", "mps2-an500", "-icount", "shift=0",
+        QEMU_ARM, "-M", machine, "-icount", "shift=0",
         "-semihosting-config", "enable=on,target=native",
         "-nographic", "-monitor", "none", "-serial", "none",
         "-kernel", str(elf)
@@ -800,7 +827,10 @@ void bench_decode_sh_coeffs(double *C_out, double *S_out, int *end_out) {{
 
 def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_helper: bool = False):
     ext = ".dylib" if sys.platform == "darwin" else ".so"
-    so = tmp / f"libmcu_geo_nolibm{no_libm}_{'h' if with_helper else 'p'}{ext}"
+    # Always give each build its own staging directory and unique shared-library filename so
+    # repeated calls in the same Python process and tmp dir never hit dlopen's path cache.
+    build_dir = Path(tempfile.mkdtemp(prefix=f"shlib_nolibm{no_libm}_{'h' if with_helper else 'p'}_", dir=tmp))
+    so = build_dir / f"libmcu_geo_{build_dir.name}{ext}"
     src_names = [
         "mcu_geo_mag_elements.c",
         "wmm2025_coarse.c",
@@ -814,7 +844,7 @@ def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_
     if data_dir is not None:
         # Copy src/ headers & .c files into an isolated staging dir so quoted #include "data/..."
         # resolves to the custom data_dir rather than the repository's src/data/.
-        stage_src = tmp / f"stage_src_{no_libm}_{'h' if with_helper else 'p'}"
+        stage_src = build_dir / "stage_src"
         stage_data = stage_src / "data"
         stage_data.mkdir(parents=True, exist_ok=True)
         for p in (ROOT / "src").glob("*.[ch]"):
@@ -829,7 +859,7 @@ def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_
 
     srcs = [src_root / name for name in src_names]
     if with_helper:
-        srcs.append(write_compiled_table_helper(tmp, resolved_data))
+        srcs.append(write_compiled_table_helper(build_dir, resolved_data))
     cmd = [
         HOST_CC, "-O2", "-std=c11", f"-I{ROOT / 'include'}", f"-I{src_root}",
         f"-DMCU_GEO_NO_LIBM={no_libm}",
@@ -1031,6 +1061,24 @@ def main() -> None:
         q_fastle_oz = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-Oz", fast_unaligned=1)
         print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=0/libm) instruction & stack benchmarks...")
         q_libm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=0, opt="-Oz", fast_unaligned=0)
+        print("Running QEMU Cortex-M4F (-Oz / -O2, fpv4-sp-d16) WMM reference & mcu-geo benchmarks...")
+        q_m4f_oz = run_qemu_benchmarks(
+            tmp, base_c, no_libm=1, opt="-Oz", cpu="cortex-m4", fpu="fpv4-sp-d16",
+            float_abi="hard", machine="mps2-an386", wmm_only=True,
+        )
+        q_m4f_o2 = run_qemu_benchmarks(
+            tmp, base_c, no_libm=1, opt="-O2", cpu="cortex-m4", fpu="fpv4-sp-d16",
+            float_abi="hard", machine="mps2-an386", wmm_only=True,
+        )
+        print("Running QEMU Cortex-M3 (-Oz, soft-float) WMM_NORM_LUT=0 vs 1 benchmarks...")
+        q_m3_nolut = run_qemu_benchmarks(
+            tmp, base_c, no_libm=1, opt="-Oz", cpu="cortex-m3", fpu=None,
+            float_abi="soft", machine="mps2-an385", no_hw_sqrt=1, wmm_norm_lut=0, wmm_only=True,
+        )
+        q_m3_lut = run_qemu_benchmarks(
+            tmp, base_c, no_libm=1, opt="-Oz", cpu="cortex-m3", fpu=None,
+            float_abi="soft", machine="mps2-an385", no_hw_sqrt=1, wmm_norm_lut=1, wmm_only=True,
+        )
 
         print("Evaluating global accuracy (20,000 points + public mcu_geo_mag_elements)...")
         wmm_acc, egm_acc = measure_accuracy(
@@ -1119,6 +1167,21 @@ def main() -> None:
     for k, v in q_libm_oz.items():
         if k in q_nolibm_oz:
             print(f"  {k:22s}: libm={v[0]:8d}, nolibm={q_nolibm_oz[k][0]:8d}")
+
+    print("\nCortex-M4F (fpv4-sp-d16, single-precision FPU) vs. Cortex-M7 (fpv5-d16) WMM comparison:")
+    for k in ["wmm2025_ref_f64", "wmm2025_ref_f32", "wmm2025_coarse", "wmm2025_sweet", "wmm2025_lossless"]:
+        m7z, m4z = q_nolibm_oz[k][0], q_m4f_oz[k][0]
+        m72, m42 = q_nolibm_o2[k][0], q_m4f_o2[k][0]
+        print(
+            f"  {k:18s}: -Oz M7={m7z:7d} vs M4F={m4z:9d} ({m4z / m7z:5.2f}x) | "
+            f"-O2 M7={m72:7d} vs M4F={m42:9d} ({m42 / m72:5.2f}x)"
+        )
+
+    print("\nCortex-M3 (soft-float, -Oz, NO_LIBM=1, NO_HW_SQRT=1) optional MCU_GEO_WMM_NORM_LUT=1 comparison:")
+    for k in ["wmm2025_sweet", "wmm2025_lossless"]:
+        b0, b1 = q_m3_nolut[k][0], q_m3_lut[k][0]
+        pct = 100.0 * (b0 - b1) / b0
+        print(f"  {k:18s}: LUT=0 {b0:8d} -> LUT=1 {b1:8d} inst (-{pct:4.1f}%)")
 
     print("\nCross-architecture footprint (MCU_GEO_NO_LIBM=1, -Oz):")
     for key in [

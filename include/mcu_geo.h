@@ -44,6 +44,13 @@ extern "C" {
 #define MCU_GEO_FAST_UNALIGNED_LE 0
 #endif
 
+/* Set to 1 on FPU-less cores (e.g. Cortex-M0+/M3) to precompute WMM2025 Schmidt normalization
+ * square roots in flash (256 B for sweet, 356 B for lossless), cutting soft-float instruction
+ * count by ~40%.  Defaults to 0 (computed on the fly, preferred on hardware-FPU cores). */
+#ifndef MCU_GEO_WMM_NORM_LUT
+#define MCU_GEO_WMM_NORM_LUT 0
+#endif
+
 /* ---- WMM2025 geomagnetic field (epoch 2025.0–2030.0) ------------------------------------- */
 
 /* Geodetic North-East-Down magnetic field vector in nanotesla (nT). */

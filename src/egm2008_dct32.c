@@ -5,10 +5,23 @@
 #include "mcu_geo_internal.h"
 #include "data/egm2008_dct32_data.h"
 
+/* Precomputed cos((idx + 0.5) * pi / 32) starting cosines for Chebyshev basis recurrence. */
+static const float egm2008_dct32_cos1[32] = {
+    +9.987954497e-01f, +9.891765118e-01f, +9.700312614e-01f, +9.415440559e-01f,
+    +9.039893150e-01f, +8.577286005e-01f, +8.032075167e-01f, +7.409511209e-01f,
+    +6.715589762e-01f, +5.956993103e-01f, +5.141027570e-01f, +4.275550842e-01f,
+    +3.368898630e-01f, +2.429801822e-01f, +1.467304677e-01f, +4.906767607e-02f,
+    -4.906767607e-02f, -1.467304677e-01f, -2.429801822e-01f, -3.368898630e-01f,
+    -4.275550842e-01f, -5.141027570e-01f, -5.956993103e-01f, -6.715589762e-01f,
+    -7.409511209e-01f, -8.032075167e-01f, -8.577286005e-01f, -9.039893150e-01f,
+    -9.415440559e-01f, -9.700312614e-01f, -9.891765118e-01f, -9.987954497e-01f,
+};
+
 #define DCT_FUNC_NAME      mcu_geo_egm2008_dct32
 #define DCT_FILL_COS       egm2008_dct32_fill_cos
 #define DCT_FILL_COS_BLEND egm2008_dct32_fill_cos_blend
 #define DCT_EVAL_TILE      egm2008_dct32_eval_tile
+#define DCT_COS1           egm2008_dct32_cos1
 #define DCT_B              EGM2008_DCT32_B
 #define DCT_LAT_STEPS      EGM2008_DCT32_LAT_STEPS
 #define DCT_GRID_COLS      EGM2008_DCT32_GRID_COLS

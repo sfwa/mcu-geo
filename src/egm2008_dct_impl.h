@@ -12,43 +12,42 @@
 
 static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
 {
-    float ht = ((float)idx + 0.5f) * (1.0f / (float)DCT_B);
-    float c1 = mcu_geo_cos_ht(ht);
-    float s1 = mcu_geo_sin_ht(ht);
-    float cm = 1.0f;
-    float sm = 0.0f;
+    float c1 = DCT_COS1[idx];
+    float two_c1 = 2.0f * c1;
+    float cm_prev = 1.0f;
+    float cm = c1;
     out[0] = 0.70710678f; /* 1 / sqrt(2) */
-    for (unsigned k = 1U; k < DCT_B; ++k) {
-        float nc = c1 * cm - s1 * sm;
-        sm = s1 * cm + c1 * sm;
+    out[1] = c1;
+    for (unsigned k = 2U; k < DCT_B; ++k) {
+        float nc = two_c1 * cm - cm_prev;
+        cm_prev = cm;
         cm = nc;
         out[k] = cm;
     }
 }
 
-/* Blended 1D cosine basis (1 - frac) * C[idx] + frac * C[idx + 1] with zero stack arrays. */
+/* Blended 1D cosine basis (1 - frac) * C[idx] + frac * C[idx + 1] via Chebyshev recurrence. */
 static void DCT_FILL_COS_BLEND(float out[DCT_B], unsigned idx, float frac)
 {
-    float ht0 = ((float)idx + 0.5f) * (1.0f / (float)DCT_B);
-    float ht1 = ((float)idx + 1.5f) * (1.0f / (float)DCT_B);
-    float c0 = mcu_geo_cos_ht(ht0);
-    float s0 = mcu_geo_sin_ht(ht0);
-    float c1 = mcu_geo_cos_ht(ht1);
-    float s1 = mcu_geo_sin_ht(ht1);
-    float cm0 = 1.0f;
-    float sm0 = 0.0f;
-    float cm1 = 1.0f;
-    float sm1 = 0.0f;
+    float c0 = DCT_COS1[idx];
+    float c1 = DCT_COS1[idx + 1U];
+    float two_c0 = 2.0f * c0;
+    float two_c1 = 2.0f * c1;
+    float p0 = 1.0f;
+    float m0 = c0;
+    float p1 = 1.0f;
+    float m1 = c1;
     float w0 = 1.0f - frac;
     out[0] = 0.70710678f; /* (w0 + frac) / sqrt(2) == 1 / sqrt(2) */
-    for (unsigned k = 1U; k < DCT_B; ++k) {
-        float nc0 = c0 * cm0 - s0 * sm0;
-        sm0 = s0 * cm0 + c0 * sm0;
-        cm0 = nc0;
-        float nc1 = c1 * cm1 - s1 * sm1;
-        sm1 = s1 * cm1 + c1 * sm1;
-        cm1 = nc1;
-        out[k] = w0 * cm0 + frac * cm1;
+    out[1] = w0 * c0 + frac * c1;
+    for (unsigned k = 2U; k < DCT_B; ++k) {
+        float n0 = two_c0 * m0 - p0;
+        p0 = m0;
+        m0 = n0;
+        float n1 = two_c1 * m1 - p1;
+        p1 = m1;
+        m1 = n1;
+        out[k] = w0 * m0 + frac * m1;
     }
 }
 

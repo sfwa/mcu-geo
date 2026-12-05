@@ -5,10 +5,19 @@
 #include "mcu_geo_internal.h"
 #include "data/egm2008_dct15_data.h"
 
+/* Precomputed cos((idx + 0.5) * pi / 15) starting cosines for Chebyshev basis recurrence. */
+static const float egm2008_dct15_cos1[15] = {
+    +9.945219159e-01f, +9.510565400e-01f, +8.660253882e-01f, +7.431448102e-01f,
+    +5.877852440e-01f, +4.067366421e-01f, +2.079116851e-01f, +0.000000000e+00f,
+    -2.079116851e-01f, -4.067366421e-01f, -5.877852440e-01f, -7.431448102e-01f,
+    -8.660253882e-01f, -9.510565400e-01f, -9.945219159e-01f,
+};
+
 #define DCT_FUNC_NAME      mcu_geo_egm2008_dct15
 #define DCT_FILL_COS       egm2008_dct15_fill_cos
 #define DCT_FILL_COS_BLEND egm2008_dct15_fill_cos_blend
 #define DCT_EVAL_TILE      egm2008_dct15_eval_tile
+#define DCT_COS1           egm2008_dct15_cos1
 #define DCT_B              EGM2008_DCT15_B
 #define DCT_LAT_STEPS      EGM2008_DCT15_LAT_STEPS
 #define DCT_GRID_COLS      EGM2008_DCT15_GRID_COLS

@@ -19,6 +19,11 @@ import threading
 import time
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
+
 ROOT = Path(__file__).resolve().parent.parent
 SRCS = [
     ROOT / "src" / "mcu_geo_mag_elements.c",
@@ -89,6 +94,7 @@ def run_host_tests(tmp: Path, cc: str) -> None:
         ("host-no-libm", ["-O2", "-DMCU_GEO_NO_LIBM=1"], [], {}),
         ("host-no-libm-fast-le", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_FAST_UNALIGNED_LE=1"], [], {}),
         ("host-no-libm-soft-sqrt", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"], [], {}),
+        ("host-no-libm-wmm-lut", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_WMM_NORM_LUT=1"], [], {}),
         (
             "host-asan-ubsan",
             ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
@@ -146,22 +152,37 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
     build_dir = tmp / "mk_host"
     base_cmd = ["make", "--no-print-directory", "-C", str(ROOT), f"CC={cc}", f"BUILD={build_dir}"]
 
-    # 1. Quote-safe flag hashing (-include "config debug.h" != -include configdebug.h)
+    # 1. Quote- and whitespace-safe flag hashing
     p1 = subprocess.check_output(
         base_cmd + ['EXTRA_CFLAGS=-include "config debug.h"', "print-config-lib"], text=True
     ).strip()
     p2 = subprocess.check_output(
         base_cmd + ["EXTRA_CFLAGS=-include configdebug.h", "print-config-lib"], text=True
     ).strip()
-    assert len(p1.splitlines()) == 1 and len(p2.splitlines()) == 1, (p1, p2)
+    p3 = subprocess.check_output(
+        base_cmd + ['EXTRA_CFLAGS=-include "a  b.h"', "print-config-lib"], text=True
+    ).strip()
+    p4 = subprocess.check_output(
+        base_cmd + ['EXTRA_CFLAGS=-include "a b.h"', "print-config-lib"], text=True
+    ).strip()
+    assert all(len(p.splitlines()) == 1 for p in (p1, p2, p3, p4)), (p1, p2, p3, p4)
     assert p1 != p2, f"Quote collision in Makefile config ID: {p1} == {p2}"
+    assert p3 != p4, f"Whitespace-collapse collision in Makefile config ID: {p3} == {p4}"
 
-    # 2. Ordinary CFLAGS override without -MMD + direct config-lib target
+    # 2. Ordinary CFLAGS override preserves NO_LIBM=1 vs NO_LIBM=0 + direct config-lib target
     ovr_dir = tmp / "mk_ovr"
     ovr_cmd = ["make", "--no-print-directory", "-C", str(ROOT), f"CC={cc}", f"BUILD={ovr_dir}", "CFLAGS=-O2 -Iinclude"]
-    subprocess.check_call(ovr_cmd + ["config-lib"], stdout=subprocess.DEVNULL)
-    ovr_lib = Path(subprocess.check_output(ovr_cmd + ["print-config-lib"], text=True).strip())
-    assert ovr_lib.exists() and not (ovr_dir / "libmcu_geo.a").exists()
+    ovr_lib0 = Path(subprocess.check_output(ovr_cmd + ["NO_LIBM=0", "print-config-lib"], text=True).strip())
+    ovr_lib1 = Path(subprocess.check_output(ovr_cmd + ["NO_LIBM=1", "print-config-lib"], text=True).strip())
+    assert ovr_lib0 != ovr_lib1, f"CFLAGS override collapsed NO_LIBM=0/1 config IDs: {ovr_lib0}"
+    subprocess.check_call(ovr_cmd + ["NO_LIBM=0", "config-lib"], stdout=subprocess.DEVNULL)
+    subprocess.check_call(ovr_cmd + ["NO_LIBM=1", "config-lib"], stdout=subprocess.DEVNULL)
+    assert ovr_lib0.exists() and ovr_lib1.exists() and not (ovr_dir / "libmcu_geo.a").exists()
+    _check_no_libm_syms(ovr_lib1)
+    # Also verify shared archive transition under CFLAGS override
+    subprocess.check_call(ovr_cmd + ["NO_LIBM=0", "all"], stdout=subprocess.DEVNULL)
+    subprocess.check_call(ovr_cmd + ["NO_LIBM=1", "all"], stdout=subprocess.DEVNULL)
+    _check_no_libm_syms(ovr_dir / "libmcu_geo.a")
 
     # 3. Sequential NO_LIBM=0 -> NO_LIBM=1 without cleaning + .d dependency check
     subprocess.check_call(base_cmd + ["all", "NO_LIBM=0"], stdout=subprocess.DEVNULL)
@@ -182,21 +203,41 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
     if " -c " in repeat_out:
         raise AssertionError(f"Makefile repeated build unexpectedly recompiled:\n{repeat_out}")
 
-    # 5. Warm-build pause-and-resume race: hold .lock while NO_LIBM=1 enters publish-host,
-    #    publish NO_LIBM=0 under the lock, release .lock -> NO_LIBM=1 MUST republish cleanly!
-    lock = build_dir / ".lock"
-    os.mkdir(lock)
-    proc = subprocess.Popen(
-        base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
-    )
-    time.sleep(0.2)
-    cfg0 = Path(subprocess.check_output(base_cmd + ["NO_LIBM=0", "print-config-lib"], text=True).strip())
-    shutil.copy2(cfg0, archive)
-    (build_dir / ".active").write_text(cfg0.parent.name.removeprefix("cfg-") + "\n", encoding="ascii")
-    os.rmdir(lock)
-    _, err = proc.communicate(timeout=30)
-    assert proc.returncode == 0, f"Warm pause race failed: {err}"
-    _check_no_libm_syms(archive)
+    # 5. Warm-build pause-and-resume race + SIGKILL lock recovery under process-lifetime flock
+    lock_path = build_dir / ".publish.lock"
+    if fcntl is not None:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            proc = subprocess.Popen(
+                base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            )
+            time.sleep(0.2)
+            cfg0 = Path(subprocess.check_output(base_cmd + ["NO_LIBM=0", "print-config-lib"], text=True).strip())
+            shutil.copy2(cfg0, archive)
+            (build_dir / ".active").write_text(cfg0.parent.name.removeprefix("cfg-") + "\n", encoding="ascii")
+        finally:
+            os.close(lock_fd)
+        _, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"Warm pause race failed: {err}"
+        _check_no_libm_syms(archive)
+
+        # SIGKILL a lock-holding publisher process and verify immediate recovery (no stale lock)
+        holder = subprocess.Popen(
+            [
+                sys.executable, "-c",
+                f"import fcntl, os, time; fd = os.open({str(lock_path)!r}, os.O_CREAT | os.O_RDWR, 0o644); "
+                "fcntl.flock(fd, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(60)",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
+        holder.kill()
+        holder.wait(timeout=10)
+        t_rec = time.monotonic()
+        subprocess.check_call(base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL, timeout=15)
+        assert time.monotonic() - t_rec < 10.0, "Stale lock recovery took too long after SIGKILL"
+        _check_no_libm_syms(archive)
 
     # 6. Concurrent cold builds sharing the same BUILD dir
     race_dir = tmp / "mk_race"
@@ -349,24 +390,60 @@ except ValueError as exc:
     assert '65535' in str(exc), str(exc)
 else:
     raise SystemExit('uint16 checkpoint overflow accepted under -O')
+# (e) WMM bitpack invalid qm/qs/zero-width rejected under -O
+g_z = np.zeros((13, 13))
+g_z[1, 0] = -29351.8
+for bad_qm, bad_qs in ((1e-45, 3.0), (1e100, 3.0), (8.0, 1e-45), (1e6, 3.0)):
+    try:
+        gt.generate_wmm_bitpack('w.h', 'G', 'p', 'c', g_z, np.zeros((13, 13)), np.zeros((13, 13)), np.zeros((13, 13)), 10, 4, bad_qm, bad_qs, 2027.5)
+    except ValueError:
+        pass
+    else:
+        raise SystemExit(f'accepted bad WMM sweet qm={{bad_qm}}, qs={{bad_qs}} under -O')
 """
     subprocess.check_call([sys.executable, "-O", "-c", opt_check])
 
-    # 6. Verify atomic directory-swap publication never produces a mixture under concurrent writers
-    pub_dir = tmp / "atomic_pub"
+    # 6. Verify atomic publication rejects caller-owned files (nested & symlink) without deletion,
+    #    never mixes concurrent writers, and never hides/removes out_dir in non-exchange fallback.
+    caller_dir = tmp / "caller_owned_pub"
     names = [f"h{i}.h" for i in range(7)]
+    mod.commit_staged_headers(caller_dir, [(n, "ORIG\n") for n in names])
+    nested = caller_dir / "notes" / "caller-owned.txt"
+    nested.parent.mkdir()
+    nested.write_text("DO NOT DELETE\n", encoding="ascii")
+    try:
+        mod.commit_staged_headers(caller_dir, [(n, "NEW\n") for n in names])
+    except ValueError as exc:
+        assert "notes" in str(exc), str(exc)
+    else:
+        raise AssertionError("commit_staged_headers overwrote directory containing caller-owned notes/")
+    assert nested.read_text(encoding="ascii") == "DO NOT DELETE\n"
+    assert {(caller_dir / n).read_text(encoding="ascii") for n in names} == {"ORIG\n"}
+
+    # Symlink pointing to directory with caller-owned file must also be rejected untouched
+    sym_caller = tmp / "sym_caller_owned"
+    os.symlink(caller_dir.name, sym_caller)
+    try:
+        mod.commit_staged_headers(sym_caller, [(n, "NEW\n") for n in names])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("commit_staged_headers overwrote symlink pointing to caller-owned files")
+    assert sym_caller.is_symlink() and nested.read_text(encoding="ascii") == "DO NOT DELETE\n"
+
+    pub_dir = tmp / "atomic_pub"
     mod.commit_staged_headers(pub_dir, [(n, "GEN_0\n") for n in names])
     errors: list[Exception] = []
 
-    def writer(tag: str) -> None:
+    def writer(target: Path, tag: str) -> None:
         try:
             for k in range(15):
-                mod.commit_staged_headers(pub_dir, [(n, f"{tag}_{k}\n") for n in names])
+                mod.commit_staged_headers(target, [(n, f"{tag}_{k}\n") for n in names])
         except Exception as exc:
             errors.append(exc)
 
-    t1 = threading.Thread(target=writer, args=("PROF_A",))
-    t2 = threading.Thread(target=writer, args=("PROF_B",))
+    t1 = threading.Thread(target=writer, args=(pub_dir, "PROF_A"))
+    t2 = threading.Thread(target=writer, args=(pub_dir, "PROF_B"))
     t1.start()
     t2.start()
     t1.join()
@@ -374,6 +451,24 @@ else:
     assert not errors, f"Concurrent atomic publish failed: {errors}"
     final_vals = {(pub_dir / n).read_text(encoding="ascii") for n in names}
     assert len(final_vals) == 1, f"Mixed table generation published! {final_vals}"
+
+    # Verify non-RENAME_EXCHANGE fallback keeps out_dir present (zero .bak dirs) under concurrency
+    fb_dir = tmp / "fallback_pub"
+    mod.commit_staged_headers(fb_dir, [(n, "FB_0\n") for n in names])
+    orig_swap = mod._atomic_swap_dirs
+    try:
+        mod._atomic_swap_dirs = lambda _a, _b: False
+        tf1 = threading.Thread(target=writer, args=(fb_dir, "FB_A"))
+        tf2 = threading.Thread(target=writer, args=(fb_dir, "FB_B"))
+        tf1.start()
+        tf2.start()
+        tf1.join()
+        tf2.join()
+    finally:
+        mod._atomic_swap_dirs = orig_swap
+    assert not errors, f"Concurrent fallback publish failed: {errors}"
+    assert fb_dir.is_dir() and not list(tmp.glob(".fallback_pub.bak.*"))
+    assert len({(fb_dir / n).read_text(encoding="ascii") for n in names}) == 1
 
     # Also verify symlink-backed atomic switch
     gen0 = tmp / ".sym_pub.gen.0"
@@ -400,44 +495,52 @@ else:
     assert fitted_d15.shape == (360, 720)
     assert abs(float(fitted_d15[0, 0]) - 14.898) < 1e-9
 
-    # 8. Verify benchmark.py compiled-table helper tracks a nondefault custom DCT15 table (q=16)
+    # 8. Verify repeated custom benchmark.py loads in the SAME process and tmp dir never cache stale libs
     bench_spec = importlib.util.spec_from_file_location("benchmark", ROOT / "tools" / "benchmark.py")
     assert bench_spec and bench_spec.loader
     bench_mod = importlib.util.module_from_spec(bench_spec)
     bench_spec.loader.exec_module(bench_mod)
     bench_mod.HOST_CC = cc
 
-    custom_dir = tmp / "custom_q16"
-    custom_dir.mkdir()
-    for h in (ROOT / "src" / "data").glob("*.h"):
-        shutil.copy2(h, custom_dir / h.name)
-    const_grid = np.full((360, 720), 32.0, dtype=np.float64)
-    fn15, hdr15 = mod.generate_egm2008_dct(
-        "egm2008_dct15_data.h", "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15",
-        "Synthetic q=16 test table.", const_grid, lat_steps=360, B=15, q=16.0,
-        sub_stride=8, npole_m=32.0, spole_m=32.0,
-    )
-    (custom_dir / fn15).write_text(hdr15, encoding="ascii")
-    lib_custom = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=custom_dir, with_helper=True)
     f_ptr = ctypes.POINTER(ctypes.c_double)
-    grid_out = np.empty((361, 720), dtype=np.float64)
-    lib_custom.bench_eval_dct15_grid.argtypes = [f_ptr]
-    lib_custom.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
-    assert float(np.max(np.abs(grid_out - 32.0))) < 1e-3
+    for label, q_val, const_m in (("custom_q16", 16.0, 32.0), ("custom_q64", 64.0, 64.0)):
+        custom_dir = tmp / label
+        custom_dir.mkdir()
+        for h in (ROOT / "src" / "data").glob("*.h"):
+            shutil.copy2(h, custom_dir / h.name)
+        const_grid = np.full((360, 720), const_m, dtype=np.float64)
+        fn15, hdr15 = mod.generate_egm2008_dct(
+            "egm2008_dct15_data.h", "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15",
+            f"Synthetic q={q_val} test table.", const_grid, lat_steps=360, B=15, q=q_val,
+            sub_stride=8, npole_m=const_m, spole_m=const_m,
+        )
+        (custom_dir / fn15).write_text(hdr15, encoding="ascii")
+        lib_custom = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=custom_dir, with_helper=True)
+        eval_fn = lib_custom.mcu_geo_egm2008_dct15
+        eval_fn.argtypes = [ctypes.c_float, ctypes.c_float]
+        eval_fn.restype = ctypes.c_float
+        pt = float(eval_fn(45.0, 150.0))
+        assert abs(pt - const_m) < 1e-3, f"{label} returned stale/wrong value {pt} != {const_m}"
+        grid_out = np.empty((361, 720), dtype=np.float64)
+        lib_custom.bench_eval_dct15_grid.argtypes = [f_ptr]
+        lib_custom.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
+        assert float(np.max(np.abs(grid_out - const_m))) < 1e-3
 
-    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O/f32 limits, atomic swap, fitted profiles & custom-q verified")
+    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O/f32 limits, caller-file guard, atomic/fallback & repeat-load verified")
 
 
 def run_qemu_target(
     tmp: Path, link_gcc: str, compile_cc: str, qemu: str, label: str, machine: str,
     compile_flags: list[str], link_cpu_flags: list[str], no_libm: int, no_hw_sqrt: int,
     fast_unaligned: int = 0, trap_unaligned: bool = False, expect_fault: bool = False,
+    wmm_norm_lut: int = 0,
 ) -> None:
     elf = tmp / f"qemu_{label}.elf"
     extra_defs = [
         f"-DMCU_GEO_NO_LIBM={no_libm}",
         f"-DMCU_GEO_NO_HW_SQRT={no_hw_sqrt}",
         f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_unaligned}",
+        f"-DMCU_GEO_WMM_NORM_LUT={wmm_norm_lut}",
     ]
     objs = []
 
@@ -571,6 +674,7 @@ def run_arm_checks(tmp: Path, require_arm: bool, require_arm_clang: bool) -> Non
     run_qemu_target(tmp, gcc, gcc, qemu, "m4f-nolibm", "mps2-an386", [*m4_cpu, "-Oz"], m4_cpu, no_libm=1, no_hw_sqrt=0)
     run_qemu_target(tmp, gcc, gcc, qemu, "m4f-libm", "mps2-an386", [*m4_cpu, "-Oz"], m4_cpu, no_libm=0, no_hw_sqrt=0)
     run_qemu_target(tmp, gcc, gcc, qemu, "m3-softfloat-nolibm", "mps2-an385", [*m3_cpu, "-Oz"], m3_cpu, no_libm=1, no_hw_sqrt=1)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m3-softfloat-wmm-lut", "mps2-an385", [*m3_cpu, "-Oz"], m3_cpu, no_libm=1, no_hw_sqrt=1, wmm_norm_lut=1)
 
     # 4. ARM Clang alignment-trap tests (CCR.UNALIGN_TRP=1, both -Oz and -O2, with and without -mno-unaligned-access)
     arm_clang = find_arm_clang(tmp)

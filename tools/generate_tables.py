@@ -16,14 +16,21 @@ from __future__ import annotations
 import argparse
 import ctypes
 import errno
+import hashlib
 import math
 import os
 import re
 import secrets
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover (non-POSIX)
+    fcntl = None  # type: ignore[assignment]
 
 import numpy as np
 from scipy.fft import dctn
@@ -310,17 +317,63 @@ def _atomic_swap_dirs(path_a: Path, path_b: Path) -> bool:
     return False
 
 
+def _validate_managed_dir(target: Path, expected_names: set[str], label: str) -> None:
+    """Reject destinations containing files or directories not managed by this generator."""
+    if not target.is_dir():
+        raise ValueError(f"Refusing to overwrite {label}: path exists and is not a directory")
+    unexpected: list[str] = []
+    for entry in target.iterdir():
+        if entry.name not in expected_names or entry.is_symlink() or not entry.is_file():
+            unexpected.append(entry.name)
+    if unexpected:
+        raise ValueError(
+            f"Refusing to overwrite {label}: contains unrecognized entries {sorted(unexpected)}"
+        )
+
+
+def _acquire_publish_lock(parent: Path, name: str) -> int | None:
+    """Acquire a process-lifetime kernel flock keyed by (uid, dev, ino, name) in tempdir.
+    Never unlinked, so concurrent writers lock the same inode and SIGKILL releases immediately."""
+    if fcntl is None:
+        return None
+    st = os.stat(parent)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    key = hashlib.sha256(f"{uid}:{st.st_dev}:{st.st_ino}:{name}".encode("utf-8")).hexdigest()[:24]
+    lock_path = Path(tempfile.gettempdir()) / f"mcu-geo-pub-{uid}-{key}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
 def commit_staged_headers(out_dir: Path, staged: list[tuple[str, str]]) -> None:
-    """Publish a complete generation directory atomically (single directory swap or symlink
-    switch) so concurrent generators or mid-publication failures can never mix header versions."""
+    """Publish a complete generation directory safely and atomically under a process-lifetime lock.
+
+    - Rejects existing destinations containing unrecognized files or subdirectories (preserving
+      caller-owned files untouched).
+    - Uses single-syscall atomic symlink replacement when out_dir is a symlink (works on all POSIX
+      filesystems), single atomic rename when out_dir is new, or kernel directory exchange
+      (renamex_np/renameat2) for existing regular directories.
+    - On filesystems lacking native directory exchange, updates each header in place via atomic
+      per-file os.replace inside the lock so out_dir is never removed or left absent (for
+      single-syscall cross-file switching on such filesystems, point out_dir at a symlink).
+    """
     out_abs = Path(os.path.abspath(out_dir))
+    if out_abs == out_abs.parent:
+        raise ValueError("Refusing to publish generated headers to filesystem root")
     out_abs.parent.mkdir(parents=True, exist_ok=True)
     parent = out_abs.parent.resolve()
     out_dir = parent / out_abs.name
+    expected_names = {fn for fn, _ in staged}
+
     nonce = f"{os.getpid()}.{secrets.token_hex(6)}"
     stage_dir = parent / f".{out_dir.name}.stage.{nonce}"
     stage_dir.mkdir(mode=0o755)
     swapped = False
+    lock_fd: int | None = None
     try:
         for filename, content in staged:
             dst = stage_dir / filename
@@ -328,65 +381,62 @@ def commit_staged_headers(out_dir: Path, staged: list[tuple[str, str]]) -> None:
                 f.write(content)
                 f.flush()
 
-        # Case 1: out_dir is a symlink -> atomically switch symlink to new generation directory.
+        lock_fd = _acquire_publish_lock(parent, out_dir.name)
+
+        # Case 1: out_dir is a symlink -> single atomic pointer switch (zero visibility gap).
         if out_dir.is_symlink():
+            if out_dir.exists():
+                _validate_managed_dir(out_dir, expected_names, str(out_dir))
             old_target = out_dir.resolve()
             gen_dir = parent / f".{out_dir.name}.gen.{nonce}"
             os.rename(stage_dir, gen_dir)
             stage_dir = gen_dir
             tmp_link = parent / f".{out_dir.name}.link.{nonce}"
             os.symlink(gen_dir.name, tmp_link)
-            os.replace(tmp_link, out_dir)
+            try:
+                os.replace(tmp_link, out_dir)
+            except Exception:
+                try:
+                    os.unlink(tmp_link)
+                except OSError:
+                    pass
+                raise
             swapped = True
-            if old_target.exists() and old_target.parent == parent and old_target.name.startswith(f".{out_dir.name}.gen."):
+            if (
+                old_target.exists()
+                and old_target.parent == parent
+                and old_target.name.startswith(f".{out_dir.name}.gen.")
+            ):
                 shutil.rmtree(old_target, ignore_errors=True)
             return
 
-        # Case 2: out_dir does not exist yet -> single atomic rename of the complete directory.
+        # Case 2: out_dir does not exist yet -> single atomic directory rename.
         if not out_dir.exists():
-            try:
-                os.rename(stage_dir, out_dir)
-                swapped = True
-                return
-            except OSError as exc:
-                # Lost creation race with a concurrent generator; fall through to atomic exchange.
-                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                    raise
+            os.rename(stage_dir, out_dir)
+            swapped = True
+            return
 
-        # Case 3: out_dir is an existing regular directory -> single atomic kernel directory swap.
+        # Case 3/4: out_dir already exists -> verify it contains only managed header files.
+        _validate_managed_dir(out_dir, expected_names, str(out_dir))
+
+        # Case 3: Native kernel directory swap (macOS RENAME_SWAP / Linux RENAME_EXCHANGE).
         if _atomic_swap_dirs(stage_dir, out_dir):
             swapped = True
-            # stage_dir now holds the previous generation; remove it cleanly.
             shutil.rmtree(stage_dir, ignore_errors=True)
             return
 
-        # Fallback for platforms/filesystems without RENAME_EXCHANGE/RENAME_SWAP:
-        # serialize via sibling lockdir and swap with rollback on error.
-        lock_dir = parent / f".{out_dir.name}.lock"
-        for _ in range(600):
+        # Case 4: Filesystem without native directory exchange -> serialized atomic per-file
+        # replacement in place so out_dir is never absent and no hidden backup is left behind.
+        for filename, _ in staged:
+            os.replace(stage_dir / filename, out_dir / filename)
+        swapped = True
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    finally:
+        if lock_fd is not None:
             try:
-                os.mkdir(lock_dir)
-                break
-            except FileExistsError:
-                time.sleep(0.05)
-        else:
-            raise TimeoutError(f"Timed out waiting for publication lock {lock_dir}")
-        backup_dir = parent / f".{out_dir.name}.bak.{nonce}"
-        try:
-            os.rename(out_dir, backup_dir)
-            try:
-                os.rename(stage_dir, out_dir)
-                swapped = True
-            except Exception:
-                os.rename(backup_dir, out_dir)
-                raise
-            shutil.rmtree(backup_dir, ignore_errors=True)
-        finally:
-            try:
-                os.rmdir(lock_dir)
+                os.close(lock_fd)
             except OSError:
                 pass
-    finally:
         if not swapped and stage_dir.exists():
             shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -441,6 +491,9 @@ def generate_wmm_bitpack(
     validate_f32_positive(qm, f"{filename} qm")
     validate_f32_positive(qs, f"{filename} qs")
     validate_f32_positive(qs / qm, f"{filename} qs/qm")
+    validate_f32_positive(qm, f"{filename} qm")
+    validate_f32_positive(qs, f"{filename} qs")
+    validate_f32_positive(qs / qm, f"{filename} qs/qm")
     gm0 = g if ref_yr == 2025.0 else g + 2.5 * gd
     hm0 = h if ref_yr == 2025.0 else h + 2.5 * hd
 
@@ -457,6 +510,9 @@ def generate_wmm_bitpack(
             bs.append(bits_needed_signed(s_ints))
         else:
             bs.append(0)
+
+    if any(b < 1 or b > 24 for b in bm) or any(b < 0 or b > 15 for b in bs):
+        raise ValueError(f"{filename}: bit widths out of reader range (bm={bm}, bs={bs})")
 
     bw = BitWriter()
     for m in range(N + 1):
@@ -686,15 +742,15 @@ def generate_egm2008_sh(g5: np.ndarray, q: float = 0.0625) -> tuple[str, str]:
         vals = np.concatenate([C[n, : n + 1], S[n, 1 : n + 1]])
         with np.errstate(over="ignore", invalid="ignore"):
             qf = np.rint(vals / q)
-        if not np.all(np.isfinite(qf)) or float(np.max(np.abs(qf))) > 16383.0:
-            raise ValueError(f"egm2008_sh_data.h: degree {n} exceeds signed 15-bit range for q={q}")
+        if not np.all(np.isfinite(qf)) or float(np.max(np.abs(qf))) > 2047.0:
+            raise ValueError(f"egm2008_sh_data.h: degree {n} exceeds signed 12-bit paired-read range for q={q}")
         qi = qf.astype(np.int64)
         mse_q = float(np.sum((qi * q - vals) ** 2))
         mse_0 = float(np.sum(vals ** 2))
         if mse_q < mse_0 and np.any(qi != 0):
             b = bits_needed_signed(qi)
-            if b > 15:
-                raise ValueError(f"egm2008_sh_data.h: degree {n} requires {b} bits (> 15 nibble max)")
+            if b > 12:
+                raise ValueError(f"egm2008_sh_data.h: degree {n} requires {b} bits (> 12 paired-peek max)")
             widths.append(b)
             L_eff = n
         else:
@@ -904,7 +960,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--wmm", type=Path, default=ROOT.parent / "flight-manager" / "core" / "src" / "wmm2025_coefficients.inc")
     ap.add_argument("--egm2008", type=Path, default=ROOT.parent / "geoids" / "egm2008-1.pgm")
-    ap.add_argument("--out-dir", type=Path, default=DATA_DIR, help="Output directory for generated C headers")
+    ap.add_argument("--out-dir", type=Path, default=DATA_DIR,
+                    help="Output directory for generated C headers (use a symlink on filesystems without RENAME_EXCHANGE for single-syscall switching)")
+    ap.add_argument("--wmm-sweet-qm", type=float, default=8.0,
+                    help="WMM2025 sweet-spot main-field quantization step in nT (default 8.0; e.g. 6.0 with --wmm-sweet-qs 6.25 for lower RMS at same 102 B size)")
+    ap.add_argument("--wmm-sweet-qs", type=float, default=3.0,
+                    help="WMM2025 sweet-spot secular-variation quantization step in nT/yr (default 3.0)")
     ap.add_argument("--tiny-mode", choices=("sampled", "fitted"), default="sampled",
                     help="15 deg tiny grid mode: exact 15 deg node sampling or weighted least-squares fit")
     ap.add_argument("--dct15-mode", choices=("sampled", "fitted"), default="sampled",
@@ -913,6 +974,8 @@ def main() -> None:
     ap.add_argument("--dct32-q", type=float, default=1.5)
     args = ap.parse_args()
 
+    validate_f32_positive(args.wmm_sweet_qm, "--wmm-sweet-qm")
+    validate_f32_positive(args.wmm_sweet_qs, "--wmm-sweet-qs")
     validate_f32_positive(args.dct15_q, "--dct15-q")
     validate_f32_positive(args.dct32_q, "--dct32-q")
 
@@ -922,13 +985,18 @@ def main() -> None:
     print("Generating WMM2025 tables...")
     g, h, gd, hd = load_wmm(args.wmm)
     staged.append(generate_wmm_coarse(g, h, gd, hd))
+    sweet_q_desc = (
+        "q=8/3"
+        if (args.wmm_sweet_qm == 8.0 and args.wmm_sweet_qs == 3.0)
+        else f"q={args.wmm_sweet_qm:g}/{args.wmm_sweet_qs:g}"
+    )
     staged.append(
         generate_wmm_bitpack(
             "wmm2025_sweet_data.h",
             "MCU_GEO_WMM2025_SWEET_DATA_H",
             "wmm2025_sweet",
-            "WMM2025 bit-packed sweet spot (N=10, N_sv=4, q=8/3, centred 2027.5).",
-            g, h, gd, hd, N=10, Nsv=4, qm=8.0, qs=3.0, ref_yr=2027.5,
+            f"WMM2025 bit-packed sweet spot (N=10, N_sv=4, {sweet_q_desc}, centred 2027.5).",
+            g, h, gd, hd, N=10, Nsv=4, qm=args.wmm_sweet_qm, qs=args.wmm_sweet_qs, ref_yr=2027.5,
         )
     )
     staged.append(

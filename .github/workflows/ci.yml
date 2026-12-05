@@ -45,7 +45,12 @@ jobs:
             echo "ERROR: libm symbols remained after NO_LIBM=0 -> 1 rebuild" >&2
             exit 1
           fi
-          make config-lib CFLAGS="-O2 -Iinclude"
+          make config-lib CFLAGS="-O2 -Iinclude" NO_LIBM=1
+          cfg_lib="$(make -s print-config-lib CFLAGS="-O2 -Iinclude" NO_LIBM=1)"
+          if nm -u "$cfg_lib" | grep -E '\b(sinf|cosf|sincosf|atan2f|sqrtf)\b'; then
+            echo "ERROR: libm symbols remained under CFLAGS override with NO_LIBM=1" >&2
+            exit 1
+          fi
           sleep 1
           touch src/data/egm2008_sh_data.h src/egm2008_dct_impl.h
           out="$(make all NO_LIBM=1)"

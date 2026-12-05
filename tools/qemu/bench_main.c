@@ -91,6 +91,7 @@ static void report(const char *name, uint64_t avg_inst, uint64_t max_inst, uint3
         report(NAME, total / 64U, mx, qemu_stack_used());                      \
     } while (0)
 
+#ifndef BENCH_WMM_ONLY
 static void bench_dct15_seams(void)
 {
     /* Sweep all 23 * 48 = 1,104 H-seams, all 24 * 48 = 1,152 V-seams (including final tile row),
@@ -195,6 +196,7 @@ static void bench_dct32_seams(void)
     report("egm2008_dct32_seam2", seam_tot / seam_cnt, seam_mx, stk);
     report("egm2008_dct32_corner4", corner_tot / corner_cnt, corner_mx, stk);
 }
+#endif /* BENCH_WMM_ONLY */
 
 int main(void)
 {
@@ -244,6 +246,7 @@ int main(void)
         report("mcu_geo_mag_elements", total / 64U, mx, qemu_stack_used());
     }
 
+#ifndef BENCH_WMM_ONLY
     /* EGM2008 uncompressed 15' baseline (same O(1) bilinear code as 5' / 2.5' / 1') */
     RUN_EGM("egm2008_grid15_u16", ref_egm2008_grid15_bilin);
 
@@ -254,6 +257,7 @@ int main(void)
     RUN_EGM("egm2008_dct32", mcu_geo_egm2008_dct32);
     bench_dct15_seams();
     bench_dct32_seams();
+#endif
 
     qemu_print("BENCH_DONE\n");
     return 0;
