@@ -36,6 +36,13 @@ extern "C" {
 #define MCU_GEO_NO_HW_SQRT 0
 #endif
 
+/* Set to 1 on little-endian targets that permit unaligned 32-bit loads (e.g. Cortex-M7/M4F
+ * with CCR.UNALIGN_TRP=0, x86, ARM64) to load packed bitstream words via a fixed 4-byte copy
+ * instead of 4 byte loads.  Defaults to 0 (strictly aligned byte loads). */
+#ifndef MCU_GEO_FAST_UNALIGNED_LE
+#define MCU_GEO_FAST_UNALIGNED_LE 0
+#endif
+
 /* ---- WMM2025 geomagnetic field (epoch 2025.0–2030.0) ------------------------------------- */
 
 /* Geodetic North-East-Down magnetic field vector in nanotesla (nT). */
@@ -57,8 +64,7 @@ typedef struct {
  * WMM2025 evaluators.
  *
  * Inputs:
- *   lat_deg : WGS84 geodetic latitude in degrees [-90, 90] (clamped inside +/-89.99 deg
- *             to avoid the geographic pole singularity in horizontal North/East).
+ *   lat_deg : WGS84 geodetic latitude in degrees (clamped to [-90, 90]; exact at the poles).
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  *   alt_m   : Height above the WGS84 ellipsoid (HAE) in metres.
  *   year    : Decimal year in [2025.0, 2030.0] (ignored by coarse, which is centred at 2027.5).
@@ -93,10 +99,10 @@ void mcu_geo_mag_elements(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *ou
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  */
 
-/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~580 B total; zero trig, zero sqrt). */
+/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~764 B total; zero trig, zero sqrt). */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg);
 
-/* Bit-packed geodetic spherical harmonics (L=100, q=0.0625 m; ~2.5 KiB total). */
+/* Bit-packed geodetic spherical harmonics (L=106, M=83, q=0.0625 m; ~2.4 KiB total). */
 float mcu_geo_egm2008_sh(float lat_deg, float lon_deg);
 
 /* Random-access 15x15 2D-DCT tiles on a 30' grid (q=4.0 m; ~15 KiB total, ~0.53 m RMS). */

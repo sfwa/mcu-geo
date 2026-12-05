@@ -20,7 +20,7 @@
 #if MCU_GEO_NO_LIBM
 
 /* sin(pi * x) with x in half-turns (deg / 180).  Degree-9 odd minimax polynomial on [-0.5, 0.5],
- * max error < 1e-8 for |x| <= 4 (callers reduce longitude into [0, 360) first). */
+ * peak float32 absolute error <= 1.8e-7 on reduced inputs (callers reduce longitude into [0, 360)). */
 static float mcu_geo_sin_ht(float x)
 {
     int32_t k = (int32_t)(x + (x >= 0.0f ? 0.5f : -0.5f));
@@ -224,8 +224,16 @@ static inline uint32_t mcu_geo_peek25(const uint8_t *buf, uint32_t pos)
 {
     uint32_t bi = pos >> 3U;
     unsigned sh = (unsigned)(pos & 7U);
-    uint32_t v = (uint32_t)buf[bi] | ((uint32_t)buf[bi + 1U] << 8U) |
-                 ((uint32_t)buf[bi + 2U] << 16U) | ((uint32_t)buf[bi + 3U] << 24U);
+    uint32_t v;
+#if MCU_GEO_FAST_UNALIGNED_LE && (defined(__GNUC__) || defined(__clang__)) &&                     \
+    defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                     \
+    (defined(__ARM_FEATURE_UNALIGNED) || defined(__x86_64__) || defined(__i386__) ||              \
+     defined(__aarch64__) || defined(__wasm__))
+    __builtin_memcpy(&v, buf + bi, sizeof(v));
+#else
+    v = (uint32_t)buf[bi] | ((uint32_t)buf[bi + 1U] << 8U) |
+        ((uint32_t)buf[bi + 2U] << 16U) | ((uint32_t)buf[bi + 3U] << 24U);
+#endif
     return v >> sh;
 }
 

@@ -93,14 +93,14 @@ static void report(const char *name, uint64_t avg_inst, uint64_t max_inst, uint3
 
 static void bench_dct15_seams(void)
 {
-    /* Sweep all 23 * 48 = 1,104 4-tile corners plus 1-axis seams across the entire globe. */
-    qemu_timer_start();
+    /* Sweep all 23 * 48 = 1,104 H-seams, all 24 * 48 = 1,152 V-seams (including final tile row),
+     * and all 23 * 48 = 1,104 4-tile corners across the entire globe. */
     qemu_stack_paint();
     uint64_t seam_mx = 0U, corner_mx = 0U;
     uint64_t seam_tot = 0U, corner_tot = 0U;
     uint64_t seam_cnt = 0U, corner_cnt = 0U;
 
-    for (unsigned tr = 0U; tr < 23U; ++tr) {
+    for (unsigned tr = 0U; tr < 24U; ++tr) {
         qemu_timer_start();
         float lat_seam = 90.0f - ((float)(tr * 15U + 14U) + 0.5f) * 0.5f;
         float lat_mid = 90.0f - ((float)(tr * 15U + 7U) + 0.5f) * 0.5f;
@@ -108,17 +108,17 @@ static void bench_dct15_seams(void)
             float lon_seam = ((float)(tc * 15U + 14U) + 0.5f) * 0.5f;
             float lon_mid = ((float)(tc * 15U + 7U) + 0.5f) * 0.5f;
 
-            /* 4-tile corner */
+            /* Vertical 2-tile seam across every row (including final tile row tr=23) and column */
             uint64_t t0 = qemu_instructions();
-            float v = mcu_geo_egm2008_dct15(lat_seam, lon_seam);
+            float v = mcu_geo_egm2008_dct15(lat_mid, lon_seam);
             uint64_t dt = qemu_instructions() - t0;
             g_sink_f = v;
-            corner_tot += dt;
-            corner_cnt++;
-            if (dt > corner_mx) corner_mx = dt;
+            seam_tot += dt;
+            seam_cnt++;
+            if (dt > seam_mx) seam_mx = dt;
 
-            /* Horizontal 2-tile seam & vertical 2-tile seam (at worst-seek sub-row tail) */
-            if ((tc & 7U) == 7U) {
+            if (tr < 23U) {
+                /* Horizontal 2-tile seam */
                 t0 = qemu_instructions();
                 v = mcu_geo_egm2008_dct15(lat_seam, lon_mid);
                 dt = qemu_instructions() - t0;
@@ -127,13 +127,14 @@ static void bench_dct15_seams(void)
                 seam_cnt++;
                 if (dt > seam_mx) seam_mx = dt;
 
+                /* 4-tile corner */
                 t0 = qemu_instructions();
-                v = mcu_geo_egm2008_dct15(lat_mid, lon_seam);
+                v = mcu_geo_egm2008_dct15(lat_seam, lon_seam);
                 dt = qemu_instructions() - t0;
                 g_sink_f = v;
-                seam_tot += dt;
-                seam_cnt++;
-                if (dt > seam_mx) seam_mx = dt;
+                corner_tot += dt;
+                corner_cnt++;
+                if (dt > corner_mx) corner_mx = dt;
             }
         }
     }
@@ -144,29 +145,33 @@ static void bench_dct15_seams(void)
 
 static void bench_dct32_seams(void)
 {
-    /* Sweep all 67 * 135 = 9,045 4-tile corners plus worst-seek 1-axis seams across the globe. */
+    /* Sweep all 67 * 135 = 9,045 H-seams, all 68 * 135 = 9,180 V-seams (including final tile row),
+     * and all 67 * 135 = 9,045 4-tile corners across the entire globe. */
     qemu_stack_paint();
     uint64_t seam_mx = 0U, corner_mx = 0U;
     uint64_t seam_tot = 0U, corner_tot = 0U;
     uint64_t seam_cnt = 0U, corner_cnt = 0U;
 
-    for (unsigned tr = 0U; tr < 67U; ++tr) {
+    for (unsigned tr = 0U; tr < 68U; ++tr) {
         qemu_timer_start();
         float lat_seam = 90.0f - ((float)(tr * 32U + 31U) + 0.5f) * (1.0f / 12.0f);
-        float lat_mid = 90.0f - ((float)(tr * 32U + 16U) + 0.5f) * (1.0f / 12.0f);
+        unsigned ly_mid = (tr == 67U) ? 7U : 16U;
+        float lat_mid = 90.0f - ((float)(tr * 32U + ly_mid) + 0.5f) * (1.0f / 12.0f);
         for (unsigned tc = 0U; tc < 135U; ++tc) {
             float lon_seam = ((float)(tc * 32U + 31U) + 0.5f) * (1.0f / 12.0f);
             float lon_mid = ((float)(tc * 32U + 16U) + 0.5f) * (1.0f / 12.0f);
 
+            /* Vertical 2-tile seam across every row (including final tile row tr=67) and column */
             uint64_t t0 = qemu_instructions();
-            float v = mcu_geo_egm2008_dct32(lat_seam, lon_seam);
+            float v = mcu_geo_egm2008_dct32(lat_mid, lon_seam);
             uint64_t dt = qemu_instructions() - t0;
             g_sink_f = v;
-            corner_tot += dt;
-            corner_cnt++;
-            if (dt > corner_mx) corner_mx = dt;
+            seam_tot += dt;
+            seam_cnt++;
+            if (dt > seam_mx) seam_mx = dt;
 
-            if (tc % 9U == 8U) {
+            if (tr < 67U) {
+                /* Horizontal 2-tile seam */
                 t0 = qemu_instructions();
                 v = mcu_geo_egm2008_dct32(lat_seam, lon_mid);
                 dt = qemu_instructions() - t0;
@@ -175,13 +180,14 @@ static void bench_dct32_seams(void)
                 seam_cnt++;
                 if (dt > seam_mx) seam_mx = dt;
 
+                /* 4-tile corner */
                 t0 = qemu_instructions();
-                v = mcu_geo_egm2008_dct32(lat_mid, lon_seam);
+                v = mcu_geo_egm2008_dct32(lat_seam, lon_seam);
                 dt = qemu_instructions() - t0;
                 g_sink_f = v;
-                seam_tot += dt;
-                seam_cnt++;
-                if (dt > seam_mx) seam_mx = dt;
+                corner_tot += dt;
+                corner_cnt++;
+                if (dt > corner_mx) corner_mx = dt;
             }
         }
     }

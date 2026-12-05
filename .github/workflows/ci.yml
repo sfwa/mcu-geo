@@ -28,14 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GCC and Clang
-        run: sudo apt-get update && sudo apt-get install -y gcc clang make python3
+      - name: Install GCC, Clang, and Python scientific stack
+        run: sudo apt-get update && sudo apt-get install -y gcc clang make python3 python3-numpy python3-scipy
 
-      - name: Run unit tests (GCC)
-        run: python3 tests/test_suite.py --host-only --cc gcc
+      - name: Run unit, Makefile, and generator tests (GCC)
+        run: python3 tests/test_suite.py --host-only --require-generator-tests --cc gcc
 
-      - name: Run unit tests (Clang)
-        run: python3 tests/test_suite.py --host-only --cc clang
+      - name: Run unit, Makefile, and generator tests (Clang)
+        run: python3 tests/test_suite.py --host-only --require-generator-tests --cc clang
 
       - name: Verify Makefile flag transition (NO_LIBM=0 -> 1) and header deps without clean
         run: |
@@ -77,5 +77,6 @@ jobs:
             arm-none-eabi-nm -u build/cortex-m7/libmcu_geo.a
             exit 1
           fi
+          make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1 FAST_UNALIGNED_LE=1
           make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
           make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1

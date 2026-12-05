@@ -40,6 +40,7 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
 
         float p1 = p_mm;
         float p0 = 0.0f;
+        float a_prev = 0.0f;
         for (unsigned n = m; n <= n_end; ++n) {
             float p = p1;
             if (n > m) {
@@ -47,11 +48,10 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
                 float a = mcu_geo_sqrtf((float)((2U * n + 1U) * (2U * n - 1U)) / d);
                 p = a * x * p1;
                 if (n > m + 1U) {
-                    float b = mcu_geo_sqrtf(
-                        (float)((2U * n + 1U) * ((n - 1U) * (n - 1U) - m * m)) /
-                        ((float)(2U * n - 3U) * d));
-                    p -= b * p0;
+                    /* Algebraic identity: b_{n,m} == a_{n,m} / a_{n-1,m}, saving one sqrt per step. */
+                    p -= (a / a_prev) * p0;
                 }
+                a_prev = a;
                 p0 = p1;
                 p1 = p;
             }

@@ -9,6 +9,7 @@ ARM_SIZE := $(CROSS)size
 
 NO_LIBM ?= 0
 NO_HW_SQRT ?= 0
+FAST_UNALIGNED_LE ?= 0
 OPT ?= -Oz
 BUILD ?= build/host
 WMM ?=
@@ -17,7 +18,8 @@ EGM2008 ?=
 COMMON_CFLAGS := -std=c11 -Iinclude -Wall -Wextra -Wshadow -Wundef \
 	-Wconversion -Wno-sign-conversion -Wdouble-promotion -Werror \
 	-ffunction-sections -fdata-sections -fno-math-errno -fno-trapping-math \
-	-MMD -MP -DMCU_GEO_NO_LIBM=$(NO_LIBM) -DMCU_GEO_NO_HW_SQRT=$(NO_HW_SQRT)
+	-MMD -MP -DMCU_GEO_NO_LIBM=$(NO_LIBM) -DMCU_GEO_NO_HW_SQRT=$(NO_HW_SQRT) \
+	-DMCU_GEO_FAST_UNALIGNED_LE=$(FAST_UNALIGNED_LE)
 
 CFLAGS := $(OPT) $(COMMON_CFLAGS) $(EXTRA_CFLAGS)
 
@@ -40,23 +42,28 @@ SRCS := \
 	src/egm2008_dct15.c \
 	src/egm2008_dct32.c
 
-OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
-DEPS := $(OBJS:.o=.d)
-HOST_FLAGS_STAMP := $(BUILD)/.flags
+# Isolate objects, dependency files, and archives per exact (compiler, flags) signature so
+# concurrent builds never mix objects across configurations, then publish the top-level
+# archive and active-config marker atomically under a per-directory lock.
 HOST_FLAGS_SIG := $(strip $(CC) $(CFLAGS))
-HOST_FLAGS_OLD := $(strip $(shell cat $(HOST_FLAGS_STAMP) 2>/dev/null))
-ifneq ($(HOST_FLAGS_OLD),$(HOST_FLAGS_SIG))
-HOST_FLAGS_REBUILD := FORCE
+HOST_CFG_ID := $(shell printf '%s' "$(HOST_FLAGS_SIG)" | cksum | awk '{print $$1"-"$$2}')
+HOST_CFG_DIR := $(BUILD)/cfg-$(HOST_CFG_ID)
+OBJS := $(patsubst src/%.c,$(HOST_CFG_DIR)/%.o,$(SRCS))
+DEPS := $(OBJS:.o=.d)
+HOST_ACTIVE_CFG := $(strip $(shell cat $(BUILD)/.active 2>/dev/null))
+ifneq ($(HOST_ACTIVE_CFG),$(HOST_CFG_ID))
+HOST_PUBLISH_FORCE := FORCE
 endif
 
 ARM_BUILD := build/$(ARM_CPU)
-ARM_OBJS := $(patsubst src/%.c,$(ARM_BUILD)/%.o,$(SRCS))
-ARM_DEPS := $(ARM_OBJS:.o=.d)
-ARM_FLAGS_STAMP := $(ARM_BUILD)/.flags
 ARM_FLAGS_SIG := $(strip $(ARM_CC) $(ARM_CFLAGS))
-ARM_FLAGS_OLD := $(strip $(shell cat $(ARM_FLAGS_STAMP) 2>/dev/null))
-ifneq ($(ARM_FLAGS_OLD),$(ARM_FLAGS_SIG))
-ARM_FLAGS_REBUILD := FORCE
+ARM_CFG_ID := $(shell printf '%s' "$(ARM_FLAGS_SIG)" | cksum | awk '{print $$1"-"$$2}')
+ARM_CFG_DIR := $(ARM_BUILD)/cfg-$(ARM_CFG_ID)
+ARM_OBJS := $(patsubst src/%.c,$(ARM_CFG_DIR)/%.o,$(SRCS))
+ARM_DEPS := $(ARM_OBJS:.o=.d)
+ARM_ACTIVE_CFG := $(strip $(shell cat $(ARM_BUILD)/.active 2>/dev/null))
+ifneq ($(ARM_ACTIVE_CFG),$(ARM_CFG_ID))
+ARM_PUBLISH_FORCE := FORCE
 endif
 
 .PHONY: all arm test bench generate clean FORCE
@@ -65,32 +72,48 @@ all: $(BUILD)/libmcu_geo.a
 
 FORCE:
 
-$(HOST_FLAGS_STAMP): $(HOST_FLAGS_REBUILD)
+$(HOST_CFG_DIR)/%.o: src/%.c
 	@mkdir -p $(@D)
-	@printf '%s\n' "$(HOST_FLAGS_SIG)" > $@
+	$(CC) $(CFLAGS) -MF $(@:.o=.d).tmp.$$$$ -MT $@ -c $< -o $@.tmp.$$$$ && \
+	  mv -f $(@:.o=.d).tmp.$$$$ $(@:.o=.d) && mv -f $@.tmp.$$$$ $@
 
-$(BUILD)/%.o: src/%.c $(HOST_FLAGS_STAMP) $(HOST_FLAGS_REBUILD)
-	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/libmcu_geo.a: $(OBJS)
-	rm -f $@
-	$(AR) rcs $@ $^
+$(BUILD)/libmcu_geo.a: $(OBJS) $(HOST_PUBLISH_FORCE)
+	@mkdir -p $(@D) $(HOST_CFG_DIR)
+	@tmp="$(HOST_CFG_DIR)/libmcu_geo.a.tmp.$$$$"; \
+	  rm -f "$$tmp" && $(AR) rcs "$$tmp" $(OBJS) && mv -f "$$tmp" "$(HOST_CFG_DIR)/libmcu_geo.a"
+	@lock="$(BUILD)/.lock"; \
+	  i=0; while ! mkdir "$$lock" 2>/dev/null; do \
+	    i=$$((i + 1)); [ "$$i" -lt 600 ] || { echo "Timed out waiting for $$lock" >&2; exit 1; }; \
+	    sleep 0.05 2>/dev/null || sleep 1; \
+	  done; \
+	  trap 'rmdir "$$lock" 2>/dev/null || true' EXIT INT TERM; \
+	  pub="$@.tmp.$$$$"; \
+	  cp "$(HOST_CFG_DIR)/libmcu_geo.a" "$$pub" && mv -f "$$pub" "$@" && \
+	  printf '%s\n' "$(HOST_CFG_ID)" > "$(BUILD)/.active.tmp.$$$$" && \
+	  mv -f "$(BUILD)/.active.tmp.$$$$" "$(BUILD)/.active"
 
 arm: $(ARM_BUILD)/libmcu_geo.a
 	@$(ARM_SIZE) $(ARM_OBJS)
 
-$(ARM_FLAGS_STAMP): $(ARM_FLAGS_REBUILD)
+$(ARM_CFG_DIR)/%.o: src/%.c
 	@mkdir -p $(@D)
-	@printf '%s\n' "$(ARM_FLAGS_SIG)" > $@
+	$(ARM_CC) $(ARM_CFLAGS) -MF $(@:.o=.d).tmp.$$$$ -MT $@ -c $< -o $@.tmp.$$$$ && \
+	  mv -f $(@:.o=.d).tmp.$$$$ $(@:.o=.d) && mv -f $@.tmp.$$$$ $@
 
-$(ARM_BUILD)/%.o: src/%.c $(ARM_FLAGS_STAMP) $(ARM_FLAGS_REBUILD)
-	@mkdir -p $(@D)
-	$(ARM_CC) $(ARM_CFLAGS) -c $< -o $@
-
-$(ARM_BUILD)/libmcu_geo.a: $(ARM_OBJS)
-	rm -f $@
-	$(ARM_AR) rcs $@ $^
+$(ARM_BUILD)/libmcu_geo.a: $(ARM_OBJS) $(ARM_PUBLISH_FORCE)
+	@mkdir -p $(@D) $(ARM_CFG_DIR)
+	@tmp="$(ARM_CFG_DIR)/libmcu_geo.a.tmp.$$$$"; \
+	  rm -f "$$tmp" && $(ARM_AR) rcs "$$tmp" $(ARM_OBJS) && mv -f "$$tmp" "$(ARM_CFG_DIR)/libmcu_geo.a"
+	@lock="$(ARM_BUILD)/.lock"; \
+	  i=0; while ! mkdir "$$lock" 2>/dev/null; do \
+	    i=$$((i + 1)); [ "$$i" -lt 600 ] || { echo "Timed out waiting for $$lock" >&2; exit 1; }; \
+	    sleep 0.05 2>/dev/null || sleep 1; \
+	  done; \
+	  trap 'rmdir "$$lock" 2>/dev/null || true' EXIT INT TERM; \
+	  pub="$@.tmp.$$$$"; \
+	  cp "$(ARM_CFG_DIR)/libmcu_geo.a" "$$pub" && mv -f "$$pub" "$@" && \
+	  printf '%s\n' "$(ARM_CFG_ID)" > "$(ARM_BUILD)/.active.tmp.$$$$" && \
+	  mv -f "$(ARM_BUILD)/.active.tmp.$$$$" "$(ARM_BUILD)/.active"
 
 test:
 	$(PYTHON) tests/test_suite.py

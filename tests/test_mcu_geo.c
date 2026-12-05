@@ -118,8 +118,8 @@ static void test_wmm2025_vectors(void)
     mcu_geo_mag_elements(&m, &el);
     check_near("500km lossless D", el.declination_deg, -31.7721f, 0.008f);
 
-    /* Numerical near-pole accuracy (inside the +/-89.99 deg clamp):
-     * Double-precision WMM2025 references at sea level, epoch 2025.0. */
+    /* Numerical near-pole AND exact geographic pole (+/-90 deg) accuracy:
+     * Double-precision WMM2025 references. */
     mcu_geo_wmm2025_lossless(-89.98f, 0.0f, 0.0f, 2025.0f, &m);
     check_near("S pole 89.98S lossless X", m.north_nt, 14344.0368f, 0.2f);
     check_near("S pole 89.98S lossless Y", m.east_nt, -8791.1325f, 0.2f);
@@ -129,6 +129,26 @@ static void test_wmm2025_vectors(void)
     check_near("N pole 89.98N lossless X", m.north_nt, -1302.8767f, 0.2f);
     check_near("N pole 89.98N lossless Y", m.east_nt, 1215.9933f, 0.2f);
     check_near("N pole 89.98N lossless Z", m.down_nt, 56864.0348f, 0.2f);
+
+    mcu_geo_wmm2025_lossless(90.0f, 0.0f, 0.0f, 2025.0f, &m);
+    check_near("Exact N pole (90,0) X", m.north_nt, 1734.7993f, 0.2f);
+    check_near("Exact N pole (90,0) Y", m.east_nt, 432.7390f, 0.2f);
+    check_near("Exact N pole (90,0) Z", m.down_nt, 56860.3794f, 0.2f);
+
+    mcu_geo_wmm2025_lossless(-90.0f, 0.0f, 0.0f, 2025.0f, &m);
+    check_near("Exact S pole (-90,0) X", m.north_nt, 14334.0304f, 0.2f);
+    check_near("Exact S pole (-90,0) Y", m.east_nt, -8793.1853f, 0.2f);
+    check_near("Exact S pole (-90,0) Z", m.down_nt, -51715.8368f, 0.2f);
+
+    mcu_geo_wmm2025_lossless(90.0f, 123.0f, 0.0f, 2025.0f, &m);
+    check_near("Exact N pole (90,123) X", m.north_nt, -1307.7648f, 0.2f);
+    check_near("Exact N pole (90,123) Y", m.east_nt, 1219.2385f, 0.2f);
+    check_near("Exact N pole (90,123) Z", m.down_nt, 56860.3794f, 0.2f);
+
+    mcu_geo_wmm2025_lossless(-90.0f, -45.0f, 100000.0f, 2027.5f, &m);
+    check_near("Exact S pole 100km X", m.north_nt, 15395.1674f, 0.2f);
+    check_near("Exact S pole 100km Y", m.east_nt, 3410.0702f, 0.2f);
+    check_near("Exact S pole 100km Z", m.down_nt, -49205.8276f, 0.2f);
 
     /* Sweet spot and coarse agree within their documented error bounds */
     mcu_geo_mag_t ms, mc;

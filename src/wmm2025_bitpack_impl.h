@@ -17,11 +17,14 @@ static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
 void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_geo_mag_t *out)
 {
     float dts = (year - WMM_REF_YEAR) * WMM_SV_RATIO;
-    lat_deg = mcu_geo_clamp_lat(lat_deg, 89.99f);
+    lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
     lon_deg = mcu_geo_wrap_lon_360(lon_deg);
 
     float slat = mcu_geo_sin_deg(lat_deg);
     float clat = mcu_geo_cos_deg(lat_deg);
+    if (clat < 0.0f) {
+        clat = 0.0f;
+    }
     float e2 = 0.00669437999f;
     float rn = 6378137.0f / mcu_geo_sqrtf(1.0f - e2 * slat * slat);
     float pe = (rn + alt_m) * clat;
@@ -35,12 +38,14 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
     float c1 = mcu_geo_cos_deg(lon_deg);
     float cm = 1.0f;
     float sm = 0.0f;
+    /* For m >= 1, factor sin(theta) out of P_n^m (q_11 = 1) to eliminate the 1/sin(theta)
+     * singularity and evaluate accurately all the way to the exact poles (+/-90 deg). */
     float p_mm = 1.0f;
     float ratio_m = ar * ar * WMM_Q_MAIN;
     float br = 0.0f;
-    float bt_m0 = 0.0f;
-    float bt_st = 0.0f;
-    float bl_st = 0.0f;
+    float br_m1 = 0.0f;
+    float bt = 0.0f;
+    float bl = 0.0f;
     uint32_t pos = 0U;
 
     for (unsigned m = 0U; m <= WMM_NMAX; ++m) {
@@ -48,8 +53,9 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
             float nc = c1 * cm - s1 * sm;
             sm = s1 * cm + c1 * sm;
             cm = nc;
-            float diag = (m == 1U) ? 1.0f : mcu_geo_sqrtf(1.0f - 0.5f / (float)m);
-            p_mm *= diag * st;
+            if (m >= 2U) {
+                p_mm *= mcu_geo_sqrtf(1.0f - 0.5f / (float)m) * st;
+            }
             ratio_m *= ar;
         }
         float p1 = p_mm;
@@ -74,7 +80,10 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
                 }
                 ratio *= ar;
             }
-            float dp_st = (float)n * ct * p - s_nm * p1;
+            if (m != 0U) {
+                /* dP_n^m/dtheta = n*ct*(P_n^m/st) - s_nm*(P_{n-1}^m/st), exact at st=0. */
+                dp = (float)n * ct * p - s_nm * p1;
+            }
             p0 = p1;
             p1 = p;
             s_prev = s_nm;
@@ -83,21 +92,22 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
                 float gv = WMM_READ_COEFF(&pos, meta, dts);
                 float hv = m != 0U ? WMM_READ_COEFF(&pos, meta, dts) : 0.0f;
                 float rgc = ratio * (gv * cm + hv * sm);
-                br += (float)(n + 1U) * rgc * p;
+                bt -= rgc * dp;
                 if (m == 0U) {
-                    bt_m0 -= rgc * dp;
+                    br += (float)(n + 1U) * rgc * p;
                 } else {
-                    bt_st -= rgc * dp_st;
-                    bl_st += ratio * (float)m * (gv * sm - hv * cm) * p;
+                    br_m1 += (float)(n + 1U) * rgc * p;
+                    bl += ratio * (float)m * (gv * sm - hv * cm) * p;
                 }
             }
         }
     }
 
-    float nc = -bt_m0 - bt_st / st;
+    br += st * br_m1;
+    float nc = -bt;
     float cr = st * clat + ct * slat;
     float sr = ct * clat - st * slat;
     out->north_nt = nc * cr + br * sr;
-    out->east_nt = bl_st / st;
+    out->east_nt = bl;
     out->down_nt = nc * sr - br * cr;
 }

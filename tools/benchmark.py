@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Measure accuracy (20k continuous off-grid + full 233.3M-node 1' EGM2008 global max,
-plus public mcu_geo_mag_elements angle accuracy under both libm and zero-libm),
-flash size (Cortex-M4F, Cortex-M7, WASM32, host A64/x86), exact static + dynamic stack RAM,
-and bare-metal Cortex-M7 instruction counts (QEMU mps2-an500 -icount shift=0, including
-DCT tile-seam and 4-tile-corner sweeps) against uncompressed WMM2025 and EGM2008 baselines."""
+"""Measure accuracy (20k continuous off-grid + full 233.3M-node 1' EGM2008 global max
+derived directly from the compiled evaluators/tables, plus public mcu_geo_mag_elements
+angle accuracy under both libm and zero-libm), flash size (Cortex-M4F, Cortex-M7, WASM32,
+host), exact static + dynamic stack RAM, and bare-metal Cortex-M7 instruction counts
+(QEMU mps2-an500 -icount shift=0, including exhaustive DCT 2-tile seam and 4-tile corner
+sweeps and optional MCU_GEO_FAST_UNALIGNED_LE comparison) against uncompressed WMM2025
+and EGM2008 baselines."""
 
 from __future__ import annotations
 
@@ -19,16 +21,11 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from scipy.fft import dctn, idctn
+from scipy.fft import idctn
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from generate_tables import (  # noqa: E402
-    bits_needed_signed,
-    compute_sht_egm2008,
-    load_wmm,
-    open_egm2008_memmap,
-)
+from generate_tables import load_wmm, open_egm2008_memmap  # noqa: E402
 
 
 def find_tool(rel_path: str, fallback: str) -> str | None:
@@ -167,9 +164,9 @@ def sweep_bilinear_global_max(
     """Compare a coarse grid (interpolated bilinearly) against all 10801 x 21600 1' PGM nodes.
     Returns (grid_max_m, c_verified_max_m, lat_deg, lon_deg)."""
     rows_c, cols_c = coarse.shape
-    assert (rows_c - 1) * stride == 10800 and cols_c * stride == 21600
+    if (rows_c - 1) * stride != 10800 or cols_c * stride != 21600:
+        raise ValueError(f"Coarse grid {(rows_c, cols_c)} incompatible with stride {stride}")
 
-    # Precompute horizontal bilinear weights for one full 21600-column row
     col_idx = np.arange(21600, dtype=np.int32)
     c0 = col_idx // stride
     c1 = (c0 + 1) % cols_c
@@ -178,11 +175,9 @@ def sweep_bilinear_global_max(
 
     best_err = -1.0
     best_r = best_c = 0
-    # Track top candidates across stripes so we can C-verify the true worst peak
     candidates: list[tuple[float, int, int]] = []
 
     for rc in range(rows_c - 1):
-        # Interpolate north and south coarse rows horizontally onto 21600 columns
         north = u0 * coarse[rc, c0] + u * coarse[rc, c1]
         south = u0 * coarse[rc + 1, c0] + u * coarse[rc + 1, c1]
         r_start = rc * stride
@@ -205,7 +200,6 @@ def sweep_bilinear_global_max(
     if c_fn is None:
         return best_err, best_err, lat_best, lon_best
 
-    # Re-evaluate top-30 stripe maxima through the actual public C function
     candidates.sort(key=lambda x: x[0], reverse=True)
     c_best = -1.0
     c_lat = lat_best
@@ -223,40 +217,12 @@ def sweep_bilinear_global_max(
 
 
 def sweep_sh_global_max(
-    g5: np.ndarray, mm, offset: float, scale: float, c_fn, q: float = 0.0625
+    Cq: np.ndarray, Sq: np.ndarray, n_end: np.ndarray, mm, offset: float, scale: float, c_fn
 ) -> tuple[float, float, float, float]:
-    """Evaluate quantized EGM2008 SH (L=106, M=83) on all 10801 x 21600 1' nodes via rfft."""
-    C, S = compute_sht_egm2008(g5, L_max=110)
-    widths = []
-    L_eff = 0
-    for n in range(C.shape[0]):
-        vals = np.concatenate([C[n, : n + 1], S[n, 1 : n + 1]])
-        qi = np.rint(vals / q).astype(np.int64)
-        if float(np.sum((qi * q - vals) ** 2)) < float(np.sum(vals ** 2)) and np.any(qi != 0):
-            widths.append(bits_needed_signed(qi))
-            L_eff = n
-        else:
-            widths.append(0)
-    widths = widths[: L_eff + 1]
+    """Evaluate decoded compiled EGM2008 SH coefficients on all 10801 x 21600 1' nodes via rfft."""
+    L_eff = Cq.shape[0] - 1
+    M_eff = len(n_end) - 1
 
-    Cq = np.zeros((L_eff + 1, L_eff + 1), dtype=np.float64)
-    Sq = np.zeros((L_eff + 1, L_eff + 1), dtype=np.float64)
-    for n in range(L_eff + 1):
-        if widths[n] > 0:
-            Cq[n, : n + 1] = np.rint(C[n, : n + 1] / q) * q
-            Sq[n, 1 : n + 1] = np.rint(S[n, 1 : n + 1] / q) * q
-
-    M_eff = 0
-    n_end = []
-    for m in range(L_eff + 1):
-        nz = [n for n in range(m, L_eff + 1) if Cq[n, m] != 0.0 or Sq[n, m] != 0.0]
-        if nz:
-            n_end.append(nz[-1])
-            M_eff = m
-        else:
-            n_end.append(-1)
-
-    # Precompute Legendre recurrence coefficients
     a_nm = np.zeros((L_eff + 1, M_eff + 1), dtype=np.float64)
     b_nm = np.zeros((L_eff + 1, M_eff + 1), dtype=np.float64)
     for m in range(M_eff + 1):
@@ -280,7 +246,6 @@ def sweep_sh_global_max(
         x = np.sin(lat_rad)
         s = np.cos(lat_rad)
 
-        # Accumulate Fourier modes A[:, m], B[:, m] for m = 0..M_eff
         A = np.zeros((nr, M_eff + 1), dtype=np.float64)
         B = np.zeros((nr, M_eff + 1), dtype=np.float64)
         p_mm = np.ones(nr, dtype=np.float64)
@@ -289,7 +254,7 @@ def sweep_sh_global_max(
                 p_mm = math.sqrt(3.0) * s
             elif m >= 2:
                 p_mm = math.sqrt((2.0 * m + 1.0) / (2.0 * m)) * s * p_mm
-            ne = n_end[m]
+            ne = int(n_end[m])
             if ne < m:
                 continue
             p0 = np.zeros(nr, dtype=np.float64)
@@ -311,9 +276,6 @@ def sweep_sh_global_max(
             if m > 0:
                 B[:, m] = bm
 
-        # Synthesize all 21600 longitudes via irfft:
-        # irfft(F, n) = (1/n) * (F[0] + 2*sum_{m>=1} (Re(F[m])*cos(m*lon) - Im(F[m])*sin(m*lon)))
-        # We want A[0] + sum_{m>=1} (A[m]*cos(m*lon) + B[m]*sin(m*lon))
         F = np.zeros((nr, half_cols), dtype=np.complex128)
         F[:, 0] = A[:, 0] * n_cols
         F[:, 1 : M_eff + 1] = 0.5 * n_cols * (A[:, 1 : M_eff + 1] - 1j * B[:, 1 : M_eff + 1])
@@ -349,7 +311,6 @@ def sweep_sh_global_max(
 
 def write_baselines_c(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float) -> Path:
     g, h, gd, hd = load_wmm(wmm_inc)
-    # Emit clean C initializer rows directly from validated (g, h, gd, hd) so WMM.COF input also works
     ref_rows = []
     for n in range(1, 13):
         for m in range(0, n + 1):
@@ -527,7 +488,6 @@ def parse_static_stack_chain(obj: Path, su_path: Path, entry_sym: str) -> int:
             fn = parts[0].rsplit(":", 1)[-1]
             frame[fn] = int(parts[1])
 
-    # Build call graph from objdump relocations/branch targets inside this TU
     edges: dict[str, set[str]] = {fn: set() for fn in frame}
     if ARM_OBJDUMP:
         dis = subprocess.check_output([ARM_OBJDUMP, "-dr", str(obj)], text=True)
@@ -536,7 +496,6 @@ def parse_static_stack_chain(obj: Path, su_path: Path, entry_sym: str) -> int:
             m_hdr = re.match(r"^[0-9a-f]+\s+<([^>]+)>:", ln)
             if m_hdr:
                 sym = m_hdr.group(1)
-                # Strip GCC clone suffix like .constprop.0 -> .constprop matching .su
                 cur_fn = sym if sym in frame else re.sub(r"\.\d+$", "", sym)
                 if cur_fn not in edges:
                     edges[cur_fn] = set()
@@ -620,6 +579,15 @@ def measure_sizes(tmp: Path, base_c: Path):
             if no_libm == 1:
                 entry["static_stack_b"] = parse_static_stack_chain(o, o.with_suffix(".su"), export_sym)
 
+        o_fast = tmp / f"{name}_m7_fastle.o"
+        subprocess.check_call([
+            ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard",
+            "-Oz", "-std=c11", f"-I{ROOT / 'include'}",
+            "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
+            "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_FAST_UNALIGNED_LE=1", "-c", str(src), "-o", str(o_fast)
+        ])
+        entry["m7_fastle"] = parse_arm_sections(o_fast)
+
         o4 = tmp / f"{name}_m4_nolibm.o"
         subprocess.check_call([
             ARM_GCC, "-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard",
@@ -683,9 +651,10 @@ def measure_sizes(tmp: Path, base_c: Path):
     return sizes
 
 
-def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz"):
-    elf = tmp / f"bench_m7_nolibm{no_libm}_{opt.strip('-')}.elf"
-    startup_o = tmp / f"startup_{no_libm}_{opt.strip('-')}.o"
+def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz", fast_unaligned: int = 0):
+    tag = f"nolibm{no_libm}_{opt.strip('-')}_fast{fast_unaligned}"
+    elf = tmp / f"bench_m7_{tag}.elf"
+    startup_o = tmp / f"startup_{tag}.o"
     subprocess.check_call([
         ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
         "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
@@ -708,7 +677,7 @@ def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz")
         ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
         opt, "-std=c11", f"-I{ROOT / 'include'}",
         "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
-        f"-DMCU_GEO_NO_LIBM={no_libm}",
+        f"-DMCU_GEO_NO_LIBM={no_libm}", f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_unaligned}",
         "-nostartfiles", "--specs=nano.specs", "--specs=nosys.specs",
         f"-T{ROOT / 'tools' / 'qemu' / 'link.ld'}",
         "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
@@ -719,7 +688,7 @@ def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz")
         "-semihosting-config", "enable=on,target=native",
         "-nographic", "-monitor", "none", "-serial", "none",
         "-kernel", str(elf)
-    ], capture_output=True, text=True, timeout=180, check=True)
+    ], capture_output=True, text=True, timeout=240, check=True)
     out = res.stdout + res.stderr
     assert "BENCH_DONE" in out, f"QEMU benchmark did not finish:\n{out}"
     parsed = {}
@@ -730,21 +699,142 @@ def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz")
     return parsed
 
 
-def load_shared_lib(tmp: Path, no_libm: int):
+def write_compiled_table_helper(tmp: Path, data_dir: Path) -> Path:
+    """Emit C helpers that read the ACTUAL compiled model tables/evaluators for global sweeps."""
+    helper = tmp / "bench_compiled_tables.c"
+    helper.write_text(f"""
+#include "mcu_geo_internal.h"
+#include "{data_dir / 'egm2008_sh_data.h'}"
+#include "{data_dir / 'egm2008_dct32_data.h'}"
+
+void bench_eval_tiny_grid(double *out) {{
+    for (unsigned r = 0U; r < 13U; ++r) {{
+        float lat = 90.0f - (float)r * 15.0f;
+        for (unsigned c = 0U; c < 24U; ++c) {{
+            out[r * 24U + c] = (double)mcu_geo_egm2008_tiny(lat, (float)c * 15.0f);
+        }}
+    }}
+}}
+
+void bench_eval_dct15_grid(double *out) {{
+    for (unsigned r = 0U; r < 361U; ++r) {{
+        float lat = 90.0f - (float)r * 0.5f;
+        for (unsigned c = 0U; c < 720U; ++c) {{
+            out[r * 720U + c] = (double)mcu_geo_egm2008_dct15(lat, (float)c * 0.5f);
+        }}
+    }}
+}}
+
+void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
+    const unsigned B = EGM2008_DCT32_B;
+    const unsigned nt_r = (EGM2008_DCT32_LAT_STEPS + B - 1U) / B;
+    const unsigned nt_c = EGM2008_DCT32_GRID_COLS / B;
+    const double q = (double)EGM2008_DCT32_SCALE_FINAL * ((double)B * 0.5);
+    poles_out[0] = (double)EGM2008_DCT32_NPOLE_M;
+    poles_out[1] = (double)EGM2008_DCT32_SPOLE_M;
+
+    for (unsigned tr = 0U; tr < nt_r; ++tr) {{
+        uint32_t pos = egm2008_dct32_row_off[tr];
+        int32_t dc = 0;
+        for (unsigned tc = 0U; tc < nt_c; ++tc) {{
+            if (tc % EGM2008_DCT32_SUB_STRIDE == 0U) {{
+                dc = 0;
+            }}
+            dc += mcu_geo_read_rice(egm2008_dct32_bits, &pos, EGM2008_DCT32_K_DC);
+            double *tile = coeffs_out + ((size_t)(tr * nt_c + tc) * B * B);
+            for (unsigned i = 0U; i < B * B; ++i) {{
+                tile[i] = 0.0;
+            }}
+            tile[0] = (double)dc * q;
+            if (mcu_geo_read_ubits(egm2008_dct32_bits, &pos, 1U) != 0U) {{
+                unsigned lnz = (unsigned)mcu_geo_read_ubits(egm2008_dct32_bits, &pos, EGM2008_DCT32_LNZ_BITS);
+                unsigned idx = 0U;
+                for (unsigned d = 1U; d < 2U * B - 1U && idx < lnz; ++d) {{
+                    unsigned p0 = d < B ? 0U : d - (B - 1U);
+                    unsigned p1 = d < B ? d : (B - 1U);
+                    for (unsigned p = p0; p <= p1 && idx < lnz; ++p, ++idx) {{
+                        int32_t cv = mcu_geo_read_eg0(egm2008_dct32_bits, &pos);
+                        if (cv != 0) {{
+                            tile[p * B + (d - p)] = (double)cv * q;
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+}}
+
+void bench_get_sh_dims(int *dims_out) {{
+    dims_out[0] = (int)EGM2008_SH_LMAX;
+    dims_out[1] = (int)EGM2008_SH_MMAX;
+}}
+
+void bench_decode_sh_coeffs(double *C_out, double *S_out, int *end_out) {{
+    const unsigned L = EGM2008_SH_LMAX;
+    const unsigned M = EGM2008_SH_MMAX;
+    const unsigned stride = L + 1U;
+    const double q = (double)EGM2008_SH_Q;
+    for (unsigned i = 0U; i < stride * stride; ++i) {{
+        C_out[i] = 0.0;
+        S_out[i] = 0.0;
+    }}
+    uint32_t pos = 0U;
+    for (unsigned m = 0U; m <= M; ++m) {{
+        unsigned n_end = (unsigned)egm2008_sh_end[m];
+        end_out[m] = (int)n_end;
+        if (n_end < m) {{
+            continue;
+        }}
+        for (unsigned n = m; n <= n_end; ++n) {{
+            unsigned w = (unsigned)((egm2008_sh_widths[n >> 1U] >> ((n & 1U) << 2U)) & 0x0fU);
+            if (w != 0U) {{
+                C_out[n * stride + m] = (double)mcu_geo_read_sbits(egm2008_sh_data, &pos, w) * q;
+                if (m != 0U) {{
+                    S_out[n * stride + m] = (double)mcu_geo_read_sbits(egm2008_sh_data, &pos, w) * q;
+                }}
+            }}
+        }}
+    }}
+}}
+""", encoding="ascii")
+    return helper
+
+
+def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_helper: bool = False):
     ext = ".dylib" if sys.platform == "darwin" else ".so"
-    so = tmp / f"libmcu_geo_nolibm{no_libm}{ext}"
-    srcs = [
-        ROOT / "src" / "mcu_geo_mag_elements.c",
-        ROOT / "src" / "wmm2025_coarse.c",
-        ROOT / "src" / "wmm2025_sweet.c",
-        ROOT / "src" / "wmm2025_lossless.c",
-        ROOT / "src" / "egm2008_tiny.c",
-        ROOT / "src" / "egm2008_sh.c",
-        ROOT / "src" / "egm2008_dct15.c",
-        ROOT / "src" / "egm2008_dct32.c",
+    so = tmp / f"libmcu_geo_nolibm{no_libm}_{'h' if with_helper else 'p'}{ext}"
+    src_names = [
+        "mcu_geo_mag_elements.c",
+        "wmm2025_coarse.c",
+        "wmm2025_sweet.c",
+        "wmm2025_lossless.c",
+        "egm2008_tiny.c",
+        "egm2008_sh.c",
+        "egm2008_dct15.c",
+        "egm2008_dct32.c",
     ]
+    if data_dir is not None:
+        # Copy src/ headers & .c files into an isolated staging dir so quoted #include "data/..."
+        # resolves to the custom data_dir rather than the repository's src/data/.
+        stage_src = tmp / f"stage_src_{no_libm}_{'h' if with_helper else 'p'}"
+        stage_data = stage_src / "data"
+        stage_data.mkdir(parents=True, exist_ok=True)
+        for p in (ROOT / "src").glob("*.[ch]"):
+            shutil.copy2(p, stage_src / p.name)
+        for h in data_dir.glob("*.h"):
+            shutil.copy2(h, stage_data / h.name)
+        src_root = stage_src
+        resolved_data = stage_data
+    else:
+        src_root = ROOT / "src"
+        resolved_data = ROOT / "src" / "data"
+
+    srcs = [src_root / name for name in src_names]
+    if with_helper:
+        srcs.append(write_compiled_table_helper(tmp, resolved_data))
     cmd = [
-        HOST_CC, "-O2", "-std=c11", f"-I{ROOT / 'include'}", f"-DMCU_GEO_NO_LIBM={no_libm}",
+        HOST_CC, "-O2", "-std=c11", f"-I{ROOT / 'include'}", f"-I{src_root}",
+        f"-DMCU_GEO_NO_LIBM={no_libm}",
         "-shared", "-fPIC", *[str(s) for s in srcs],
     ]
     if no_libm == 0:
@@ -754,9 +844,69 @@ def load_shared_lib(tmp: Path, no_libm: int):
     return ctypes.CDLL(str(so))
 
 
+def sweep_compiled_egm_global_max(lib, mm, offset: float, scale: float) -> dict[str, tuple[float, tuple[float, float]]]:
+    """Sweep all 233,301,600 1' PGM nodes using ONLY the actual compiled C evaluators/tables."""
+    out: dict[str, tuple[float, tuple[float, float]]] = {}
+    f_ptr = ctypes.POINTER(ctypes.c_double)
+
+    c_fns = {}
+    for name, fn_name in [
+        ("egm2008_tiny", "mcu_geo_egm2008_tiny"),
+        ("egm2008_sh", "mcu_geo_egm2008_sh"),
+        ("egm2008_dct15", "mcu_geo_egm2008_dct15"),
+        ("egm2008_dct32", "mcu_geo_egm2008_dct32"),
+    ]:
+        fn = getattr(lib, fn_name)
+        fn.argtypes = [ctypes.c_float, ctypes.c_float]
+        fn.restype = ctypes.c_float
+        c_fns[name] = fn
+
+    # 1. Tiny (13 x 24 evaluated directly via compiled mcu_geo_egm2008_tiny)
+    tiny_grid = np.empty((13, 24), dtype=np.float64)
+    lib.bench_eval_tiny_grid.argtypes = [f_ptr]
+    lib.bench_eval_tiny_grid(tiny_grid.ctypes.data_as(f_ptr))
+    _, cmax, la, lo = sweep_bilinear_global_max(tiny_grid, 900, mm, offset, scale, c_fns["egm2008_tiny"])
+    out["egm2008_tiny"] = (cmax, (la, lo))
+
+    # 2. DCT15 (361 x 720 evaluated directly via compiled mcu_geo_egm2008_dct15)
+    d15_grid = np.empty((361, 720), dtype=np.float64)
+    lib.bench_eval_dct15_grid.argtypes = [f_ptr]
+    lib.bench_eval_dct15_grid(d15_grid.ctypes.data_as(f_ptr))
+    _, cmax, la, lo = sweep_bilinear_global_max(d15_grid, 30, mm, offset, scale, c_fns["egm2008_dct15"])
+    out["egm2008_dct15"] = (cmax, (la, lo))
+
+    # 3. DCT32 (decoded directly from compiled egm2008_dct32_data.h bitstream + idctn + C-verified)
+    coeffs32 = np.empty((68, 135, 32, 32), dtype=np.float64)
+    poles32 = np.empty(2, dtype=np.float64)
+    lib.bench_decode_dct32_tiles.argtypes = [f_ptr, f_ptr]
+    lib.bench_decode_dct32_tiles(coeffs32.ctypes.data_as(f_ptr), poles32.ctypes.data_as(f_ptr))
+    r32 = idctn(coeffs32, axes=(2, 3), norm="ortho")
+    d32_grid = r32.transpose(0, 2, 1, 3).reshape(2176, 4320)[:2161, :].copy()
+    d32_grid[0, :] = poles32[0]
+    d32_grid[2160, :] = poles32[1]
+    _, cmax, la, lo = sweep_bilinear_global_max(d32_grid, 5, mm, offset, scale, c_fns["egm2008_dct32"])
+    out["egm2008_dct32"] = (cmax, (la, lo))
+
+    # 4. SH (decoded directly from compiled egm2008_sh_data.h bitstream + irfft + C-verified)
+    dims = np.empty(2, dtype=np.int32)
+    i_ptr = ctypes.POINTER(ctypes.c_int)
+    lib.bench_get_sh_dims.argtypes = [i_ptr]
+    lib.bench_get_sh_dims(dims.ctypes.data_as(i_ptr))
+    L_eff, M_eff = int(dims[0]), int(dims[1])
+    Cq = np.empty((L_eff + 1, L_eff + 1), dtype=np.float64)
+    Sq = np.empty((L_eff + 1, L_eff + 1), dtype=np.float64)
+    n_end = np.empty(M_eff + 1, dtype=np.int32)
+    lib.bench_decode_sh_coeffs.argtypes = [f_ptr, f_ptr, i_ptr]
+    lib.bench_decode_sh_coeffs(Cq.ctypes.data_as(f_ptr), Sq.ctypes.data_as(f_ptr), n_end.ctypes.data_as(i_ptr))
+    _, cmax, la, lo = sweep_sh_global_max(Cq, Sq, n_end, mm, offset, scale, c_fns["egm2008_sh"])
+    out["egm2008_sh"] = (cmax, (la, lo))
+
+    return out
+
+
 def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, do_global_max: bool):
-    lib_nolibm = load_shared_lib(tmp, no_libm=1)
-    lib_libm = load_shared_lib(tmp, no_libm=0)
+    lib_nolibm = load_shared_lib(tmp, no_libm=1, with_helper=do_global_max)
+    lib_libm = load_shared_lib(tmp, no_libm=0, with_helper=False)
 
     class Mag(ctypes.Structure):
         _fields_ = [("north_nt", ctypes.c_float), ("east_nt", ctypes.c_float), ("down_nt", ctypes.c_float)]
@@ -770,7 +920,6 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, 
         ]
 
     # 1. WMM2025 accuracy: 2000 equal-area Fibonacci points x 10 midpoint epochs = 20,000 points
-    #    Benchmark BOTH vector outputs AND public mcu_geo_mag_elements() in libm and zero-libm!
     g, h, gd, hd = load_wmm(wmm_inc)
     n_pts = 2000
     idx = np.arange(n_pts) + 0.5
@@ -828,7 +977,6 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, 
             "sample_max": float(np.max(d)),
         }
 
-    c_fns = {}
     for name, fn_name in [
         ("egm2008_tiny", "mcu_geo_egm2008_tiny"),
         ("egm2008_sh", "mcu_geo_egm2008_sh"),
@@ -838,7 +986,6 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, 
         fn = getattr(lib_nolibm, fn_name)
         fn.argtypes = [ctypes.c_float, ctypes.c_float]
         fn.restype = ctypes.c_float
-        c_fns[name] = fn
         est = np.array([fn(float(la), float(lo)) for la, lo in zip(lat_e, lon_e)], dtype=np.float64)
         d = np.abs(est - ref_e)
         egm_acc[name] = {
@@ -847,51 +994,17 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, 
             "sample_max": float(np.max(d)),
         }
 
-    # 3. Exhaustive full-grid global max across all 233,301,600 (10801 x 21600) 1' EGM2008 nodes
+    # 3. Exhaustive full-grid global max across all 233,301,600 1' nodes from compiled tables
     if do_global_max:
-        print("Sweeping all 233,301,600 1' EGM2008 nodes for global max errors...")
+        print("Sweeping all 233,301,600 1' EGM2008 nodes against compiled evaluators/tables...")
         for label, sub, stride in [("egm2008_grid15_u16", g15, 15), ("egm2008_grid5_u16", g5, 5)]:
             gmax, _, la, lo = sweep_bilinear_global_max(sub, stride, mm, offset, scale)
             egm_acc[label]["global_max"] = gmax
             egm_acc[label]["global_max_loc"] = (la, lo)
-
-        # Tiny (13 x 24 quantized uint8 grid, stride 900 = 15 deg)
-        sub_tiny = g5[::180, ::180]
-        q_tiny = -108.0 + 0.76 * np.clip(np.rint((sub_tiny + 108.0) / 0.76), 0, 255)
-        _, cmax, la, lo = sweep_bilinear_global_max(q_tiny, 900, mm, offset, scale, c_fns["egm2008_tiny"])
-        egm_acc["egm2008_tiny"]["global_max"] = cmax
-        egm_acc["egm2008_tiny"]["global_max_loc"] = (la, lo)
-
-        # DCT15 (361 x 720 reconstructed tiles + exact poles, stride 30 = 30')
-        g30 = g5[:2160:6, ::6]
-        t15 = g30.reshape(24, 15, 48, 15).transpose(0, 2, 1, 3)
-        r15 = idctn(np.rint(dctn(t15, axes=(2, 3), norm="ortho") / 4.0) * 4.0, axes=(2, 3), norm="ortho")
-        d15_grid = np.empty((361, 720), dtype=np.float64)
-        d15_grid[:360, :] = r15.transpose(0, 2, 1, 3).reshape(360, 720)
-        d15_grid[0, :] = float(g5[0, 0])
-        d15_grid[360, :] = float(g5[2160, 0])
-        _, cmax, la, lo = sweep_bilinear_global_max(d15_grid, 30, mm, offset, scale, c_fns["egm2008_dct15"])
-        egm_acc["egm2008_dct15"]["global_max"] = cmax
-        egm_acc["egm2008_dct15"]["global_max_loc"] = (la, lo)
-
-        # DCT32 (2161 x 4320 reconstructed tiles + exact poles, stride 5 = 5')
-        g5_pad = np.empty((2176, 4320), dtype=np.float64)
-        g5_pad[:2161, :] = g5
-        for k in range(1, 16):
-            g5_pad[2160 + k, :] = np.roll(g5[2160 - k, :], 2160)
-        t32 = g5_pad.reshape(68, 32, 135, 32).transpose(0, 2, 1, 3)
-        r32 = idctn(np.rint(dctn(t32, axes=(2, 3), norm="ortho") / 1.5) * 1.5, axes=(2, 3), norm="ortho")
-        d32_grid = r32.transpose(0, 2, 1, 3).reshape(2176, 4320)[:2161, :].copy()
-        d32_grid[0, :] = float(g5[0, 0])
-        d32_grid[2160, :] = float(g5[2160, 0])
-        _, cmax, la, lo = sweep_bilinear_global_max(d32_grid, 5, mm, offset, scale, c_fns["egm2008_dct32"])
-        egm_acc["egm2008_dct32"]["global_max"] = cmax
-        egm_acc["egm2008_dct32"]["global_max_loc"] = (la, lo)
-
-        # SH (L=106, M=83)
-        _, cmax, la, lo = sweep_sh_global_max(g5, mm, offset, scale, c_fns["egm2008_sh"])
-        egm_acc["egm2008_sh"]["global_max"] = cmax
-        egm_acc["egm2008_sh"]["global_max_loc"] = (la, lo)
+        compiled_max = sweep_compiled_egm_global_max(lib_nolibm, mm, offset, scale)
+        for key, (cmax, loc) in compiled_max.items():
+            egm_acc[key]["global_max"] = cmax
+            egm_acc[key]["global_max_loc"] = loc
 
     return wmm_acc, egm_acc
 
@@ -913,11 +1026,13 @@ def main() -> None:
         sizes = measure_sizes(tmp, base_c)
 
         print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=1) instruction & stack benchmarks...")
-        q_nolibm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-Oz")
+        q_nolibm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-Oz", fast_unaligned=0)
         print("Running QEMU Cortex-M7 (-O2, NO_LIBM=1) instruction & stack benchmarks...")
-        q_nolibm_o2 = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-O2")
+        q_nolibm_o2 = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-O2", fast_unaligned=0)
+        print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=1, FAST_UNALIGNED_LE=1) benchmarks...")
+        q_fastle_oz = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-Oz", fast_unaligned=1)
         print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=0/libm) instruction & stack benchmarks...")
-        q_libm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=0, opt="-Oz")
+        q_libm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=0, opt="-Oz", fast_unaligned=0)
 
         print("Evaluating global accuracy (20,000 points + public mcu_geo_mag_elements)...")
         wmm_acc, egm_acc = measure_accuracy(
@@ -973,17 +1088,30 @@ def main() -> None:
         print(f"{key:20s} | {ml[0]:4d}+{ml[1]:7d}={ml[2]:7d} | {mn_str:>19s} | {wa_str:>17s} | {a['rms']:7.4f} | {a['p99']:7.3f} | {a['sample_max']:7.3f} | {gmax_s} | {qz[0]:8d} / {qz[1]:9d} | {q2[0]:12d} | {stk_str:>16s}")
 
     if not args.skip_global_max:
-        print("\nFull 233,301,600-node (1' grid) global max locations (C-verified):")
+        print("\nFull 233,301,600-node (1' grid) global max locations (derived from compiled tables, C-verified):")
         for key in ["egm2008_grid15_u16", "egm2008_grid5_u16", "egm2008_tiny", "egm2008_sh", "egm2008_dct15", "egm2008_dct32"]:
             a = egm_acc[key]
             la, lo = a["global_max_loc"]
             print(f"  {key:20s}: global_max={a['global_max']:7.3f} m at ({la:+.4f}°, {lo:.4f}°)")
 
-    print("\nDCT tile-seam & 4-tile-corner global sweeps (Cortex-M7 QEMU, NO_LIBM=1):")
+    print("\nDCT exhaustive tile-seam & 4-tile-corner global sweeps (Cortex-M7 QEMU, NO_LIBM=1):")
     for key in ["egm2008_dct15_seam2", "egm2008_dct15_corner4", "egm2008_dct32_seam2", "egm2008_dct32_corner4"]:
         qz = q_nolibm_oz[key]
         q2 = q_nolibm_o2[key]
-        print(f"  {key:22s}: -Oz avg={qz[0]:7d} max={qz[1]:7d} (dyn stack {qz[2]:3d}B) | -O2 avg={q2[0]:7d} max={q2[1]:7d}")
+        qf = q_fastle_oz[key]
+        print(
+            f"  {key:22s}: -Oz avg={qz[0]:7d} max={qz[1]:7d} (dyn stack {qz[2]:3d}B) | "
+            f"-O2 avg={q2[0]:7d} max={q2[1]:7d} | -Oz FAST_LE avg={qf[0]:7d} max={qf[1]:7d}"
+        )
+
+    print("\nOptional MCU_GEO_FAST_UNALIGNED_LE=1 comparison (Cortex-M7 QEMU -Oz, NO_LIBM=1):")
+    for key in ["wmm2025_sweet", "wmm2025_lossless", "egm2008_sh", "egm2008_dct15", "egm2008_dct32"]:
+        qz = q_nolibm_oz[key]
+        qf = q_fastle_oz[key]
+        s0 = sizes[key]["m7_nolibm"][2]
+        sf = sizes[key]["m7_fastle"][2]
+        pct = 100.0 * (qz[0] - qf[0]) / qz[0]
+        print(f"  {key:20s}: inst {qz[0]:7d} -> {qf[0]:7d} (-{pct:4.1f}%) | flash {s0:6d} -> {sf:6d} B ({sf - s0:+d} B)")
 
     print("\nEGM2008 5' uncompressed baseline (18,671,040 B data; same O(1) bilinear code/instructions as grid15):")
     a5 = egm_acc["egm2008_grid5_u16"]
