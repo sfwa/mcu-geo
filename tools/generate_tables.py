@@ -29,34 +29,84 @@ DATA_DIR = ROOT / "src" / "data"
 
 # ---- WMM2025 loader -----------------------------------------------------------------------
 
+_WMM_C_ROW_RE = re.compile(
+    r"^\s*\{\s*(\d+)\s*,\s*(\d+)\s*,"
+    r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fF]?\s*,"
+    r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fF]?\s*,"
+    r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fF]?\s*,"
+    r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)[fF]?\s*\}\s*,?\s*$"
+)
+_WMM_COF_SENTINEL_RE = re.compile(r"^9{10,}$")
+
+
 def load_wmm(path: Path):
     text = path.read_text(encoding="ascii")
+    # Strip C block comments and // line comments for C initializer detection/parsing.
+    no_block = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    c_lines = [line.split("//", 1)[0].strip() for line in no_block.splitlines()]
+    c_nonempty = [line for line in c_lines if line]
+
     g = np.zeros((13, 13), dtype=np.float64)
     h = np.zeros((13, 13), dtype=np.float64)
     gd = np.zeros((13, 13), dtype=np.float64)
     hd = np.zeros((13, 13), dtype=np.float64)
+    expected = {(n, m) for n in range(1, 13) for m in range(0, n + 1)}
+    seen: set[tuple[int, int]] = set()
 
-    # Try C brace initializer format first ({n, m, g, h, gd, hd})
-    rows = re.findall(
-        r"\{(\d+),\s*(\d+),\s*([-\d.]+),\s*([-\d.]+),\s*([-\d.]+),\s*([-\d.]+)\}", text
-    )
-    if rows:
-        for n_s, m_s, gv, hv, gdv, hdv in rows:
-            n, m = int(n_s), int(m_s)
-            g[n, m], h[n, m], gd[n, m], hd[n, m] = float(gv), float(hv), float(gdv), float(hdv)
+    def record(n: int, m: int, gv: float, hv: float, gdv: float, hdv: float) -> None:
+        if (n, m) not in expected:
+            raise ValueError(f"Out-of-range WMM2025 degree/order ({n}, {m}) in {path}")
+        if (n, m) in seen:
+            raise ValueError(f"Duplicate WMM2025 coefficient ({n}, {m}) in {path}")
+        if not all(math.isfinite(x) for x in (gv, hv, gdv, hdv)):
+            raise ValueError(f"Non-finite WMM2025 coefficient at ({n}, {m}) in {path}")
+        seen.add((n, m))
+        g[n, m], h[n, m], gd[n, m], hd[n, m] = gv, hv, gdv, hdv
+
+    if any("{" in line for line in c_nonempty):
+        # C brace-initializer format ({n, m, g, h, gd, hd})
+        for line in c_nonempty:
+            m_row = _WMM_C_ROW_RE.match(line)
+            if not m_row:
+                raise ValueError(f"Malformed WMM2025 C initializer row in {path}: {line!r}")
+            n_s, m_s, gv, hv, gdv, hdv = m_row.groups()
+            record(int(n_s), int(m_s), float(gv), float(hv), float(gdv), float(hdv))
     else:
-        # Standard NOAA WMM.COF format: whitespace-separated columns starting with n m g h gd hd
-        count = 0
-        for line in text.splitlines():
+        # Standard NOAA WMM.COF format: header line followed by n m g h gd hd rows and 999... sentinel
+        raw_lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not raw_lines:
+            raise ValueError(f"Empty WMM.COF file: {path}")
+        hdr = raw_lines[0].split()
+        if len(hdr) < 2:
+            raise ValueError(f"Malformed WMM.COF header in {path}: {raw_lines[0]!r}")
+        try:
+            epoch = float(hdr[0])
+        except ValueError as exc:
+            raise ValueError(f"Invalid WMM.COF epoch in {path}: {hdr[0]!r}") from exc
+        model_norm = hdr[1].upper().replace("-", "")
+        if abs(epoch - 2025.0) > 1e-6 or model_norm != "WMM2025":
+            raise ValueError(
+                f"Expected WMM-2025 epoch 2025.0 in {path}, got model={hdr[1]!r} epoch={hdr[0]!r}"
+            )
+        for line in raw_lines[1:]:
+            if _WMM_COF_SENTINEL_RE.match(line):
+                break
             parts = line.split()
-            if len(parts) == 6 and parts[0].isdigit() and parts[1].isdigit():
+            if len(parts) != 6:
+                raise ValueError(f"Malformed WMM.COF row in {path}: {line!r}")
+            try:
                 n, m = int(parts[0]), int(parts[1])
-                if 1 <= n <= 12 and 0 <= m <= n:
-                    g[n, m], h[n, m] = float(parts[2]), float(parts[3])
-                    gd[n, m], hd[n, m] = float(parts[4]), float(parts[5])
-                    count += 1
-        if count != 90:
-            raise ValueError(f"Expected 90 WMM2025 coefficient rows in {path}, found {count}")
+                gv, hv, gdv, hdv = (float(p) for p in parts[2:6])
+            except ValueError as exc:
+                raise ValueError(f"Invalid numeric WMM.COF row in {path}: {line!r}") from exc
+            record(n, m, gv, hv, gdv, hdv)
+
+    missing = sorted(expected - seen)
+    if missing:
+        raise ValueError(
+            f"Incomplete WMM2025 coefficients in {path}: missing {len(missing)} pair(s), "
+            f"first missing {missing[:5]}"
+        )
     return g, h, gd, hd
 
 
@@ -379,9 +429,32 @@ def generate_egm2008_sh(g5: np.ndarray, q: float = 0.0625) -> None:
             widths.append(0)
     widths = widths[: L_eff + 1]
 
-    bw = BitWriter()
+    # Per-order last nonzero quantized degree: trims trailing zero tail from both flash and loops.
+    n_end = []
+    M_eff = 0
     for m in range(L_eff + 1):
+        last_n = -1
         for n in range(m, L_eff + 1):
+            if widths[n] > 0:
+                cq = int(round(C[n, m] / q))
+                sq = int(round(S[n, m] / q)) if m > 0 else 0
+                if cq != 0 or sq != 0:
+                    last_n = n
+        if last_n >= m:
+            n_end.append(last_n)
+            M_eff = m
+        else:
+            n_end.append(0)
+    assert n_end[0] >= 0 and all(0 <= x <= 255 for x in n_end)
+    n_end = n_end[: M_eff + 1]
+
+    bw = BitWriter()
+    steps = 0
+    for m in range(M_eff + 1):
+        if n_end[m] < m:
+            continue
+        for n in range(m, n_end[m] + 1):
+            steps += 1
             w = widths[n]
             if w > 0:
                 bw.push_sbits(int(round(C[n, m] / q)), w)
@@ -397,18 +470,24 @@ def generate_egm2008_sh(g5: np.ndarray, q: float = 0.0625) -> None:
 
     body = (
         f"#define EGM2008_SH_LMAX {L_eff}U\n"
+        f"#define EGM2008_SH_MMAX {M_eff}U\n"
         f"#define EGM2008_SH_Q    ({q:.9e}f)\n\n"
-        f"/* {len(bw)} packed bits ({len(raw) - 3} payload bytes + 3 zero guard bytes). */\n"
+        f"/* {len(bw)} packed bits ({len(raw) - 3} payload bytes + 3 zero guard bytes), {steps} steps. */\n"
         f"static const uint8_t egm2008_sh_data[{len(raw)}] = {{\n{fmt_c_array(raw, 16, hex_fmt=True)}\n}};\n\n"
-        f"static const uint8_t egm2008_sh_widths[{len(w_nib)}] = {{\n{fmt_c_array(w_nib, 16, hex_fmt=True)}\n}};\n"
+        f"static const uint8_t egm2008_sh_widths[{len(w_nib)}] = {{\n{fmt_c_array(w_nib, 16, hex_fmt=True)}\n}};\n\n"
+        f"static const uint8_t egm2008_sh_end[{len(n_end)}] = {{\n{fmt_c_array(n_end, 16)}\n}};\n"
     )
     write_header(
         DATA_DIR / "egm2008_sh_data.h",
         "MCU_GEO_EGM2008_SH_DATA_H",
-        f"EGM2008 bit-packed geodetic spherical harmonics (L={L_eff}, q={q} m).",
+        f"EGM2008 bit-packed geodetic spherical harmonics (L={L_eff}, M={M_eff}, q={q} m).",
         body,
     )
-    print(f"  egm2008_sh_data.h (L={L_eff}): {len(raw)} B payload (+3 guard) + {len(w_nib)} B widths = {len(raw) + len(w_nib)} B")
+    print(
+        f"  egm2008_sh_data.h (L={L_eff}, M={M_eff}, {steps} steps): "
+        f"{len(raw)} B payload (+3 guard) + {len(w_nib)} B widths + {len(n_end)} B end = "
+        f"{len(raw) + len(w_nib) + len(n_end)} B"
+    )
 
 
 def generate_egm2008_dct(
@@ -422,7 +501,8 @@ def generate_egm2008_dct(
     q: float,
     sub_stride: int,
     lnz_bits: int,
-    spole_m: float | None,
+    npole_m: float,
+    spole_m: float,
 ) -> None:
     sr, sc = grid_tiles.shape
     assert sr % B == 0 and sc % B == 0
@@ -484,7 +564,6 @@ def generate_egm2008_dct(
     scale_final = q * (2.0 / B)
     P = prefix.upper()
     p = prefix.lower()
-    spole_def = f"#define {P}_SPOLE_M     ({spole_m:.4f}f)\n" if spole_m is not None else ""
     body = (
         f"#define {P}_B           {B}U\n"
         f"#define {P}_LAT_STEPS   {lat_steps}U\n"
@@ -493,7 +572,8 @@ def generate_egm2008_dct(
         f"#define {P}_SUB_COUNT   {sub_count}U\n"
         f"#define {P}_K_DC        {k_dc}U\n"
         f"#define {P}_LNZ_BITS    {lnz_bits}U\n"
-        f"{spole_def}"
+        f"#define {P}_NPOLE_M     ({npole_m:.4f}f)\n"
+        f"#define {P}_SPOLE_M     ({spole_m:.4f}f)\n"
         f"#define {P}_SCALE_FINAL ({scale_final:.9e}f)\n\n"
         f"/* {len(bw)} packed bits ({len(raw) - 3} payload bytes + 3 zero guard bytes). */\n"
         f"static const uint8_t {p}_bits[{len(raw)}] = {{\n{fmt_c_array(raw, 16, hex_fmt=True)}\n}};\n\n"
@@ -542,6 +622,10 @@ def main() -> None:
     generate_egm2008_tiny(g5)
     generate_egm2008_sh(g5, q=0.0625)
 
+    npole_m = float(g5[0, 0])
+    spole_m = float(g5[2160, 0])
+    assert float(np.ptp(g5[0, :])) < 1e-6 and float(np.ptp(g5[2160, :])) < 1e-6
+
     g30 = g5[:2160:6, ::6]  # (360, 720)
     generate_egm2008_dct(
         "egm2008_dct15_data.h",
@@ -549,7 +633,7 @@ def main() -> None:
         "egm2008_dct15",
         f"EGM2008 15x15 2D-DCT on 30' grid (q={args.dct15_q} m).",
         g30, lat_steps=360, B=15, q=args.dct15_q, sub_stride=8, lnz_bits=8,
-        spole_m=float(g5[2160, 0]),
+        npole_m=npole_m, spole_m=spole_m,
     )
 
     g5_pad = np.empty((2176, 4320), dtype=np.float64)
@@ -562,7 +646,7 @@ def main() -> None:
         "egm2008_dct32",
         f"EGM2008 32x32 2D-DCT on 5' grid (q={args.dct32_q} m).",
         g5_pad, lat_steps=2160, B=32, q=args.dct32_q, sub_stride=9, lnz_bits=10,
-        spole_m=None,
+        npole_m=npole_m, spole_m=spole_m,
     )
     print(f"All tables generated in {time.time() - t0:.2f} s.")
 

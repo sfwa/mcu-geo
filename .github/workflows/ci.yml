@@ -37,11 +37,21 @@ jobs:
       - name: Run unit tests (Clang)
         run: python3 tests/test_suite.py --host-only --cc clang
 
-      - name: Build static archive via Makefile (libm and zero-libm)
+      - name: Verify Makefile flag transition (NO_LIBM=0 -> 1) and header deps without clean
         run: |
           make all NO_LIBM=0
-          make clean
           make all NO_LIBM=1
+          if nm -u build/host/libmcu_geo.a | grep -E '\b(sinf|cosf|sincosf|atan2f|sqrtf)\b'; then
+            echo "ERROR: libm symbols remained after NO_LIBM=0 -> 1 rebuild" >&2
+            exit 1
+          fi
+          sleep 1
+          touch src/data/egm2008_sh_data.h src/egm2008_dct_impl.h
+          out="$(make all NO_LIBM=1)"
+          echo "$out"
+          echo "$out" | grep -q 'src/egm2008_sh.c'
+          echo "$out" | grep -q 'src/egm2008_dct15.c'
+          echo "$out" | grep -q 'src/egm2008_dct32.c'
 
   cortex-m:
     name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+)
@@ -58,7 +68,14 @@ jobs:
       - name: Verify zero-libm symbol isolation and run QEMU unit tests
         run: python3 tests/test_suite.py --arm-only
 
-      - name: Build Cortex-M7 and Cortex-M4F archives via Makefile
+      - name: Build Cortex-M7, Cortex-M4F, and Cortex-M0+ archives via Makefile
         run: |
-          make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 NO_LIBM=1
-          make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 NO_LIBM=1
+          make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=0
+          make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
+          if [ -n "$(arm-none-eabi-nm -u build/cortex-m7/libmcu_geo.a | grep -v ':$' | grep -v '^$')" ]; then
+            echo "ERROR: unexpected undefined symbols in Cortex-M7 NO_LIBM=1 archive" >&2
+            arm-none-eabi-nm -u build/cortex-m7/libmcu_geo.a
+            exit 1
+          fi
+          make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
+          make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1

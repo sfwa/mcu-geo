@@ -43,12 +43,12 @@ static const float kPts[64][2] = {
 static volatile float g_sink_f;
 static volatile double g_sink_d;
 
-static void report(const char *name, uint64_t total_inst, uint64_t max_inst, uint32_t stack_b)
+static void report(const char *name, uint64_t avg_inst, uint64_t max_inst, uint32_t stack_b)
 {
     qemu_print("BENCH ");
     qemu_print(name);
     qemu_print(" avg_inst=");
-    qemu_print_u64(total_inst / 64U);
+    qemu_print_u64(avg_inst);
     qemu_print(" max_inst=");
     qemu_print_u64(max_inst);
     qemu_print(" stack_b=");
@@ -59,8 +59,8 @@ static void report(const char *name, uint64_t total_inst, uint64_t max_inst, uin
 #define RUN_WMM(NAME, FN)                                                      \
     do {                                                                       \
         mcu_geo_mag_t out;                                                     \
-        /* Warm up once */                                                     \
         FN(kPts[0][0], kPts[0][1], 1000.0f, 2027.3f, &out);                    \
+        qemu_timer_start();                                                    \
         qemu_stack_paint();                                                    \
         uint64_t total = 0U, mx = 0U;                                          \
         for (unsigned i = 0U; i < 64U; ++i) {                                  \
@@ -71,12 +71,13 @@ static void report(const char *name, uint64_t total_inst, uint64_t max_inst, uin
             total += dt;                                                       \
             if (dt > mx) mx = dt;                                              \
         }                                                                      \
-        report(NAME, total, mx, qemu_stack_used());                            \
+        report(NAME, total / 64U, mx, qemu_stack_used());                      \
     } while (0)
 
 #define RUN_EGM(NAME, FN)                                                      \
     do {                                                                       \
         g_sink_f = FN(kPts[0][0], kPts[0][1]);                                 \
+        qemu_timer_start();                                                    \
         qemu_stack_paint();                                                    \
         uint64_t total = 0U, mx = 0U;                                          \
         for (unsigned i = 0U; i < 64U; ++i) {                                  \
@@ -87,17 +88,115 @@ static void report(const char *name, uint64_t total_inst, uint64_t max_inst, uin
             total += dt;                                                       \
             if (dt > mx) mx = dt;                                              \
         }                                                                      \
-        report(NAME, total, mx, qemu_stack_used());                            \
+        report(NAME, total / 64U, mx, qemu_stack_used());                      \
     } while (0)
+
+static void bench_dct15_seams(void)
+{
+    /* Sweep all 23 * 48 = 1,104 4-tile corners plus 1-axis seams across the entire globe. */
+    qemu_timer_start();
+    qemu_stack_paint();
+    uint64_t seam_mx = 0U, corner_mx = 0U;
+    uint64_t seam_tot = 0U, corner_tot = 0U;
+    uint64_t seam_cnt = 0U, corner_cnt = 0U;
+
+    for (unsigned tr = 0U; tr < 23U; ++tr) {
+        qemu_timer_start();
+        float lat_seam = 90.0f - ((float)(tr * 15U + 14U) + 0.5f) * 0.5f;
+        float lat_mid = 90.0f - ((float)(tr * 15U + 7U) + 0.5f) * 0.5f;
+        for (unsigned tc = 0U; tc < 48U; ++tc) {
+            float lon_seam = ((float)(tc * 15U + 14U) + 0.5f) * 0.5f;
+            float lon_mid = ((float)(tc * 15U + 7U) + 0.5f) * 0.5f;
+
+            /* 4-tile corner */
+            uint64_t t0 = qemu_instructions();
+            float v = mcu_geo_egm2008_dct15(lat_seam, lon_seam);
+            uint64_t dt = qemu_instructions() - t0;
+            g_sink_f = v;
+            corner_tot += dt;
+            corner_cnt++;
+            if (dt > corner_mx) corner_mx = dt;
+
+            /* Horizontal 2-tile seam & vertical 2-tile seam (at worst-seek sub-row tail) */
+            if ((tc & 7U) == 7U) {
+                t0 = qemu_instructions();
+                v = mcu_geo_egm2008_dct15(lat_seam, lon_mid);
+                dt = qemu_instructions() - t0;
+                g_sink_f = v;
+                seam_tot += dt;
+                seam_cnt++;
+                if (dt > seam_mx) seam_mx = dt;
+
+                t0 = qemu_instructions();
+                v = mcu_geo_egm2008_dct15(lat_mid, lon_seam);
+                dt = qemu_instructions() - t0;
+                g_sink_f = v;
+                seam_tot += dt;
+                seam_cnt++;
+                if (dt > seam_mx) seam_mx = dt;
+            }
+        }
+    }
+    uint32_t stk = qemu_stack_used();
+    report("egm2008_dct15_seam2", seam_tot / seam_cnt, seam_mx, stk);
+    report("egm2008_dct15_corner4", corner_tot / corner_cnt, corner_mx, stk);
+}
+
+static void bench_dct32_seams(void)
+{
+    /* Sweep all 67 * 135 = 9,045 4-tile corners plus worst-seek 1-axis seams across the globe. */
+    qemu_stack_paint();
+    uint64_t seam_mx = 0U, corner_mx = 0U;
+    uint64_t seam_tot = 0U, corner_tot = 0U;
+    uint64_t seam_cnt = 0U, corner_cnt = 0U;
+
+    for (unsigned tr = 0U; tr < 67U; ++tr) {
+        qemu_timer_start();
+        float lat_seam = 90.0f - ((float)(tr * 32U + 31U) + 0.5f) * (1.0f / 12.0f);
+        float lat_mid = 90.0f - ((float)(tr * 32U + 16U) + 0.5f) * (1.0f / 12.0f);
+        for (unsigned tc = 0U; tc < 135U; ++tc) {
+            float lon_seam = ((float)(tc * 32U + 31U) + 0.5f) * (1.0f / 12.0f);
+            float lon_mid = ((float)(tc * 32U + 16U) + 0.5f) * (1.0f / 12.0f);
+
+            uint64_t t0 = qemu_instructions();
+            float v = mcu_geo_egm2008_dct32(lat_seam, lon_seam);
+            uint64_t dt = qemu_instructions() - t0;
+            g_sink_f = v;
+            corner_tot += dt;
+            corner_cnt++;
+            if (dt > corner_mx) corner_mx = dt;
+
+            if (tc % 9U == 8U) {
+                t0 = qemu_instructions();
+                v = mcu_geo_egm2008_dct32(lat_seam, lon_mid);
+                dt = qemu_instructions() - t0;
+                g_sink_f = v;
+                seam_tot += dt;
+                seam_cnt++;
+                if (dt > seam_mx) seam_mx = dt;
+
+                t0 = qemu_instructions();
+                v = mcu_geo_egm2008_dct32(lat_mid, lon_seam);
+                dt = qemu_instructions() - t0;
+                g_sink_f = v;
+                seam_tot += dt;
+                seam_cnt++;
+                if (dt > seam_mx) seam_mx = dt;
+            }
+        }
+    }
+    uint32_t stk = qemu_stack_used();
+    report("egm2008_dct32_seam2", seam_tot / seam_cnt, seam_mx, stk);
+    report("egm2008_dct32_corner4", corner_tot / corner_cnt, corner_mx, stk);
+}
 
 int main(void)
 {
-    qemu_timer_start();
-
     /* WMM2025 uncompressed baselines */
     {
         double out[3];
         ref_wmm2025_f64((double)kPts[0][0], (double)kPts[0][1], 1000.0, 2027.3, out);
+        qemu_timer_start();
         qemu_stack_paint();
         uint64_t total = 0U, mx = 0U;
         for (unsigned i = 0U; i < 64U; ++i) {
@@ -108,7 +207,7 @@ int main(void)
             total += dt;
             if (dt > mx) mx = dt;
         }
-        report("wmm2025_ref_f64", total, mx, qemu_stack_used());
+        report("wmm2025_ref_f64", total / 64U, mx, qemu_stack_used());
     }
     RUN_WMM("wmm2025_ref_f32", ref_wmm2025_f32);
 
@@ -117,14 +216,38 @@ int main(void)
     RUN_WMM("wmm2025_sweet", mcu_geo_wmm2025_sweet);
     RUN_WMM("wmm2025_lossless", mcu_geo_wmm2025_lossless);
 
+    /* Derived magnetic elements helper */
+    {
+        mcu_geo_mag_t vecs[64];
+        for (unsigned i = 0U; i < 64U; ++i) {
+            mcu_geo_wmm2025_lossless(kPts[i][0], kPts[i][1], 1000.0f, 2027.3f, &vecs[i]);
+        }
+        mcu_geo_mag_elements_t el;
+        mcu_geo_mag_elements(&vecs[0], &el);
+        qemu_timer_start();
+        qemu_stack_paint();
+        uint64_t total = 0U, mx = 0U;
+        for (unsigned i = 0U; i < 64U; ++i) {
+            uint64_t t0 = qemu_instructions();
+            mcu_geo_mag_elements(&vecs[i], &el);
+            uint64_t dt = qemu_instructions() - t0;
+            g_sink_f = el.horizontal_nt + el.total_nt + el.declination_deg + el.inclination_deg;
+            total += dt;
+            if (dt > mx) mx = dt;
+        }
+        report("mcu_geo_mag_elements", total / 64U, mx, qemu_stack_used());
+    }
+
     /* EGM2008 uncompressed 15' baseline (same O(1) bilinear code as 5' / 2.5' / 1') */
     RUN_EGM("egm2008_grid15_u16", ref_egm2008_grid15_bilin);
 
-    /* EGM2008 mcu-geo implementations */
+    /* EGM2008 mcu-geo implementations (64-pt sample + tile-seam/corner sweeps) */
     RUN_EGM("egm2008_tiny", mcu_geo_egm2008_tiny);
     RUN_EGM("egm2008_sh", mcu_geo_egm2008_sh);
     RUN_EGM("egm2008_dct15", mcu_geo_egm2008_dct15);
     RUN_EGM("egm2008_dct32", mcu_geo_egm2008_dct32);
+    bench_dct15_seams();
+    bench_dct32_seams();
 
     qemu_print("BENCH_DONE\n");
     return 0;

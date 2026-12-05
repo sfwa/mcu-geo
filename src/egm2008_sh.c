@@ -1,6 +1,7 @@
 /*
- * EGM2008 bit-packed geodetic spherical harmonic evaluator (L=100, q=0.0625 m,
- * 4pi-orthonormalized).  Zero stack arrays, zero heap allocation.  MIT licence.
+ * EGM2008 bit-packed geodetic spherical harmonic evaluator (L=106, M=83, q=0.0625 m,
+ * 4pi-orthonormalized).  Stops each order m at its last nonzero degree (2,377 steps).
+ * Zero stack arrays, zero heap allocation.  MIT licence.
  */
 #include "mcu_geo_internal.h"
 #include "data/egm2008_sh_data.h"
@@ -8,6 +9,7 @@
 float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
 {
     lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
+    lon_deg = mcu_geo_wrap_lon_360(lon_deg);
     float x = mcu_geo_sin_deg(lat_deg);
     float s = mcu_geo_cos_deg(lat_deg);
     float s1 = mcu_geo_sin_deg(lon_deg);
@@ -19,7 +21,7 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
     float sum = 0.0f;
     uint32_t pos = 0U;
 
-    for (unsigned m = 0U; m <= EGM2008_SH_LMAX; ++m) {
+    for (unsigned m = 0U; m <= EGM2008_SH_MMAX; ++m) {
         if (m == 1U) {
             p_mm = 1.73205081f * s;
         } else if (m >= 2U) {
@@ -31,9 +33,14 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
             cm = nc;
         }
 
+        unsigned n_end = (unsigned)egm2008_sh_end[m];
+        if (n_end < m) {
+            continue;
+        }
+
         float p1 = p_mm;
         float p0 = 0.0f;
-        for (unsigned n = m; n <= EGM2008_SH_LMAX; ++n) {
+        for (unsigned n = m; n <= n_end; ++n) {
             float p = p1;
             if (n > m) {
                 float d = (float)(n * n - m * m);

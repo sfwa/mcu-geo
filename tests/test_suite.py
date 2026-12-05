@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build and run sfwa/mcu-geo unit tests across host (x86_64 / arm64, libm, zero-libm,
-soft-sqrt, ASan/UBSan) and ARM Cortex-M (cross-compile symbol checks + bare-metal
-QEMU execution on Cortex-M7, Cortex-M4F, and FPU-less Cortex-M3)."""
+soft-sqrt, ASan/UBSan), Makefile incremental/flag rebuilds, table-generator WMM validation,
+and ARM Cortex-M (cross-compile symbol checks + bare-metal QEMU execution on Cortex-M7,
+Cortex-M4F, and FPU-less Cortex-M3)."""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -58,12 +60,29 @@ def find_qemu_arm() -> str | None:
 
 def run_host_tests(tmp: Path, cc: str) -> None:
     configs = [
-        ("host-libm", ["-O2", "-DMCU_GEO_NO_LIBM=0"], ["-lm"]),
-        ("host-no-libm", ["-O2", "-DMCU_GEO_NO_LIBM=1"], []),
-        ("host-no-libm-soft-sqrt", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"], []),
-        ("host-asan-ubsan", ["-O1", "-g", "-fsanitize=address,undefined", "-DMCU_GEO_NO_LIBM=1"], ["-fsanitize=address,undefined"]),
+        ("host-libm", ["-O2", "-DMCU_GEO_NO_LIBM=0"], ["-lm"], {}),
+        ("host-no-libm", ["-O2", "-DMCU_GEO_NO_LIBM=1"], [], {}),
+        ("host-no-libm-soft-sqrt", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"], [], {}),
+        (
+            "host-asan-ubsan",
+            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
+            ["-fsanitize=address,undefined"],
+            {
+                "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1",
+                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+            },
+        ),
+        (
+            "host-asan-ubsan-libm",
+            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=0"],
+            ["-fsanitize=address,undefined", "-lm"],
+            {
+                "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1",
+                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+            },
+        ),
     ]
-    for name, cflags, ldflags in configs:
+    for name, cflags, ldflags, env_extra in configs:
         exe = tmp / name
         objs = []
         for s in SRCS:
@@ -72,9 +91,121 @@ def run_host_tests(tmp: Path, cc: str) -> None:
             objs.append(str(o))
         test_o = tmp / f"{name}_test.o"
         subprocess.check_call([cc] + STRICT_FLAGS + cflags + ["-c", str(ROOT / "tests" / "test_mcu_geo.c"), "-o", str(test_o)])
-        subprocess.check_call([cc] + objs + [str(test_o)] + ldflags + (["-lm"] if "-lm" not in ldflags else []) + ["-o", str(exe)])
-        out = subprocess.check_output([str(exe)], text=True).strip()
+        subprocess.check_call([cc] + objs + [str(test_o)] + ldflags + ["-o", str(exe)])
+        env = os.environ.copy()
+        env.update(env_extra)
+        out = subprocess.check_output([str(exe)], text=True, env=env).strip()
         print(f"[PASS] {cc} {name:24s}: {out}")
+
+
+def run_makefile_tests(tmp: Path, cc: str) -> None:
+    """Verify Makefile honors flag transitions (NO_LIBM=0 -> NO_LIBM=1) without cleaning
+    and generates header dependency files (.d)."""
+    if not shutil.which("make") or not shutil.which("nm"):
+        print("[SKIP] make/nm not available for Makefile rebuild checks")
+        return
+    build_dir = tmp / "mk_host"
+    base_cmd = ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={build_dir}"]
+
+    # 1. Build with default NO_LIBM=0
+    subprocess.check_call(base_cmd + ["all", "NO_LIBM=0"], stdout=subprocess.DEVNULL)
+    archive = build_dir / "libmcu_geo.a"
+    assert archive.exists()
+    # Verify .d dependency files include generated data and shared impl headers
+    dct15_dep = (build_dir / "egm2008_dct15.d").read_text(encoding="ascii")
+    assert "egm2008_dct_impl.h" in dct15_dep and "egm2008_dct15_data.h" in dct15_dep, dct15_dep
+    sweet_dep = (build_dir / "wmm2025_sweet.d").read_text(encoding="ascii")
+    assert "wmm2025_bitpack_impl.h" in sweet_dep and "wmm2025_sweet_data.h" in sweet_dep, sweet_dep
+
+    # 2. Switch to NO_LIBM=1 WITHOUT cleaning -> must rebuild and remove all libm trig symbols
+    subprocess.check_call(base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL)
+    nm_out = subprocess.check_output(["nm", "-u", str(archive)], text=True)
+    bad_syms = [
+        sym for sym in ("sinf", "cosf", "sincosf", "atan2f", "sqrtf")
+        if any(tok.lstrip("_").startswith(sym) for tok in nm_out.split())
+    ]
+    if bad_syms:
+        raise AssertionError(f"Makefile NO_LIBM=0->1 transition kept libm symbols: {bad_syms}\n{nm_out}")
+
+    # 3. Repeat NO_LIBM=1 -> must be a clean no-op
+    repeat_out = subprocess.check_output(base_cmd + ["all", "NO_LIBM=1"], text=True)
+    if " -c " in repeat_out:
+        raise AssertionError(f"Makefile repeated build unexpectedly recompiled:\n{repeat_out}")
+
+    print(f"[PASS] {'makefile':28s}: NO_LIBM=0->1 rebuild, .d deps, and idempotency verified")
+
+
+def run_generator_tests(tmp: Path) -> None:
+    """Verify generate_tables.py WMM parser accepts legal whitespace/COF and rejects bad inputs."""
+    spec = importlib.util.spec_from_file_location("generate_tables", ROOT / "tools" / "generate_tables.py")
+    assert spec and spec.loader
+    try:
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except ModuleNotFoundError:
+        print("[SKIP] numpy/scipy not available for generate_tables.py parser tests")
+        return
+
+    pairs = [(n, m) for n in range(1, 13) for m in range(0, n + 1)]
+    assert len(pairs) == 90
+
+    # 1. Valid C initializer with spaces after '{' and before '}' (must NOT drop (1, 0)!)
+    c_lines = [
+        f"{{ {n}, {m}, {-29351.8 if (n, m) == (1, 0) else 1.5}, 0.0, 12.0, 0.0 }},"
+        for n, m in pairs
+    ]
+    p_valid_c = tmp / "valid_c.inc"
+    p_valid_c.write_text("\n".join(c_lines) + "\n", encoding="ascii")
+    g, _, _, _ = mod.load_wmm(p_valid_c)
+    assert abs(g[1, 0] - (-29351.8)) < 1e-9, f"Expected g[1,0]=-29351.8, got {g[1, 0]}"
+
+    # 2. Valid NOAA WMM-2025 COF
+    cof_rows = [
+        f"{n:2d} {m:2d} {-29351.8 if (n, m) == (1, 0) else 1.5:8.1f} 0.0 12.0 0.0"
+        for n, m in pairs
+    ]
+    p_valid_cof = tmp / "valid.cof"
+    p_valid_cof.write_text(
+        "    2025.0            WMM-2025        11/13/2024\n"
+        + "\n".join(cof_rows)
+        + "\n999999999999999999999999999999999999999999999999\n",
+        encoding="ascii",
+    )
+    g2, _, _, _ = mod.load_wmm(p_valid_cof)
+    assert abs(g2[1, 0] - (-29351.8)) < 1e-9
+
+    # 3. Bad inputs that MUST raise ValueError
+    bad_cases = {
+        "missing_c_row": "\n".join(c_lines[1:]) + "\n",
+        "dup_c_row": "\n".join([c_lines[0], c_lines[0]] + c_lines[1:-1]) + "\n",
+        "malformed_c_row": "{ 1, 0, bad_float, 0.0, 12.0, 0.0 },\n" + "\n".join(c_lines[1:]) + "\n",
+        "dup_cof_row": (
+            "    2025.0            WMM-2025        11/13/2024\n"
+            + "\n".join([cof_rows[0], cof_rows[0]] + cof_rows[1:-1])
+            + "\n999999999999999999999999999999999999999999999999\n"
+        ),
+        "wrong_cof_model": (
+            "    2025.0            WMMHR-2025      11/13/2024\n"
+            + "\n".join(cof_rows)
+            + "\n999999999999999999999999999999999999999999999999\n"
+        ),
+        "wrong_cof_epoch": (
+            "    2020.0            WMM-2025        11/13/2024\n"
+            + "\n".join(cof_rows)
+            + "\n999999999999999999999999999999999999999999999999\n"
+        ),
+    }
+    for label, content in bad_cases.items():
+        p_bad = tmp / f"bad_{label}.txt"
+        p_bad.write_text(content, encoding="ascii")
+        try:
+            mod.load_wmm(p_bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"load_wmm unexpectedly accepted {label}")
+
+    print(f"[PASS] {'generate_tables':28s}: WMM2025 C/COF strict input validation verified")
 
 
 def run_qemu_target(
@@ -168,7 +299,7 @@ def run_arm_checks(tmp: Path, require_arm: bool) -> None:
     for s in SRCS:
         o = tmp / f"m0plus_{s.stem}.o"
         subprocess.check_call([
-            gcc, "-mcpu=cortex-m0plus", "-mthumb", "-Oz",
+            gcc, "-mcpu=cortex-m0plus", "-mthumb", "-mfloat-abi=soft", "-Oz",
             "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1",
             "-ffunction-sections", "-fdata-sections",
             *STRICT_FLAGS, "-c", str(s), "-o", str(o),
@@ -209,6 +340,8 @@ def main() -> int:
         tmp = Path(td)
         if not args.arm_only:
             run_host_tests(tmp, args.cc)
+            run_makefile_tests(tmp, args.cc)
+            run_generator_tests(tmp)
         if not args.host_only:
             run_arm_checks(tmp, require_arm=args.arm_only)
     return 0

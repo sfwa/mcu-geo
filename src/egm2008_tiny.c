@@ -1,5 +1,5 @@
 /*
- * EGM2008 ultra-tiny evaluator: 15 deg x 15 deg uint8 bilinear grid (~580 B total).
+ * EGM2008 ultra-tiny evaluator: 15 deg x 15 deg uint8 bilinear grid (~650 B total).
  * Zero trigonometry, zero square root, zero libm calls.  MIT licence.
  */
 #include "mcu_geo_internal.h"
@@ -14,17 +14,19 @@ float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg)
     float across = lon_deg * ((float)EGM2008_TINY_COLS / 360.0f);
 
     unsigned r = (unsigned)down;
-    if (r > EGM2008_TINY_ROWS - 2U) {
+    float v = down - (float)r;
+    if (r >= EGM2008_TINY_ROWS - 1U) {
         r = EGM2008_TINY_ROWS - 2U;
+        v = 1.0f;
     }
+
     unsigned c = (unsigned)across;
+    float u = across - (float)c;
     if (c >= EGM2008_TINY_COLS) {
         c = 0U;
+        u = 0.0f;
     }
     unsigned cn = (c + 1U == EGM2008_TINY_COLS) ? 0U : c + 1U;
-
-    float v = down - (float)r;
-    float u = across - (float)c;
 
     const uint8_t *p0 = egm2008_tiny_grid + r * EGM2008_TINY_COLS;
     const uint8_t *p1 = p0 + EGM2008_TINY_COLS;

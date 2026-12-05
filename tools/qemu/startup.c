@@ -61,10 +61,13 @@ void Fault_Handler(void)
 
 void qemu_timer_start(void)
 {
+    SYST_CSR = 0U;
     s_wraps = 0U;
     SYST_RVR = 0x00FFFFFFU;
     SYST_CVR = 0U;
     SYST_CSR = 7U;
+    while (SYST_CVR == 0U) {
+    }
 }
 
 uint64_t qemu_instructions(void)
@@ -80,7 +83,9 @@ uint64_t qemu_instructions(void)
 
 __attribute__((noinline)) void qemu_stack_paint(void)
 {
-    uint32_t *top = (uint32_t *)__builtin_frame_address(0) - 32;
+    uint32_t sp;
+    __asm__ volatile("mov %0, sp" : "=r"(sp));
+    uint32_t *top = (uint32_t *)(uintptr_t)sp;
     for (uint32_t *p = &_sstack; p < top; ++p) {
         *p = 0xA5A5A5A5U;
     }
@@ -93,7 +98,7 @@ __attribute__((noinline)) uint32_t qemu_stack_used(void)
     while (p < s_paint_top && *p == 0xA5A5A5A5U) {
         ++p;
     }
-    return (uint32_t)((uintptr_t)s_paint_top - (uintptr_t)p) + 128U;
+    return (uint32_t)((uintptr_t)s_paint_top - (uintptr_t)p);
 }
 
 void Reset_Handler(void)

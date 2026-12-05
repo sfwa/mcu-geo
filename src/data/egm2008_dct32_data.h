@@ -14,6 +14,8 @@
 #define EGM2008_DCT32_SUB_COUNT   15U
 #define EGM2008_DCT32_K_DC        7U
 #define EGM2008_DCT32_LNZ_BITS    10U
+#define EGM2008_DCT32_NPOLE_M     (14.8980f)
+#define EGM2008_DCT32_SPOLE_M     (-30.1500f)
 #define EGM2008_DCT32_SCALE_FINAL (9.375000000e-02f)
 
 /* 1366972 packed bits (170872 payload bytes + 3 zero guard bytes). */

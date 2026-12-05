@@ -20,7 +20,7 @@
 #if MCU_GEO_NO_LIBM
 
 /* sin(pi * x) with x in half-turns (deg / 180).  Degree-9 odd minimax polynomial on [-0.5, 0.5],
- * max error < 1e-8 across all finite angles with |x| < 2^23. */
+ * max error < 1e-8 for |x| <= 4 (callers reduce longitude into [0, 360) first). */
 static float mcu_geo_sin_ht(float x)
 {
     int32_t k = (int32_t)(x + (x >= 0.0f ? 0.5f : -0.5f));
@@ -82,7 +82,7 @@ static inline float mcu_geo_sqrtf(float x)
 #endif
 }
 
-/* Minimax degree-7 atan2 in degrees; max error ~0.011 deg, zero libm. */
+/* Minimax odd degree-7 atan2 in degrees on [0, 1]; peak error 0.0047 deg, zero libm. */
 static inline float mcu_geo_atan2_deg(float y, float x)
 {
     float ax = x < 0.0f ? -x : x;
@@ -94,7 +94,8 @@ static inline float mcu_geo_atan2_deg(float y, float x)
     float mn = ax < ay ? ax : ay;
     float a = mn / mx;
     float a2 = a * a;
-    float r = a * (57.2914f + a2 * (-18.9693f + a2 * (10.5067f + a2 * -3.8358f)));
+    float r = a * (5.72507553e+01f +
+                   a2 * (-1.84021778e+01f + a2 * (8.38084412e+00f + a2 * -2.23410344e+00f)));
     if (ay > ax) {
         r = 90.0f - r;
     }
@@ -138,7 +139,7 @@ static inline float mcu_geo_atan2_deg(float y, float x)
 
 #endif /* MCU_GEO_NO_LIBM */
 
-/* ---- Angle clamping and wrapping --------------------------------------------------------- */
+/* ---- Angle clamping and exact longitude reduction ---------------------------------------- */
 
 static inline float mcu_geo_clamp_lat(float lat_deg, float lim)
 {
@@ -151,17 +152,69 @@ static inline float mcu_geo_clamp_lat(float lat_deg, float lim)
     return lat_deg;
 }
 
+/* Cold path for exact float32 reduction modulo 360 for any finite |lon_deg| >= 720
+ * (all the way up to +/-FLT_MAX, without out-of-range float-to-int UB). */
+static float mcu_geo_wrap_lon_360_large(float lon_deg)
+{
+    union {
+        float f;
+        uint32_t u;
+    } v;
+    v.f = lon_deg;
+    uint32_t sign = v.u >> 31U;
+    v.u &= 0x7fffffffU;
+    uint32_t exp = v.u >> 23U;
+    if (exp == 0xffU) {
+        return 0.0f; /* NaN / Inf guard */
+    }
+    uint32_t iv;
+    uint32_t e = 0U;
+    float frac = 0.0f;
+    if (exp < 150U) {
+        /* |lon_deg| < 2^23: uint32 integer part and fractional remainder are exact. */
+        iv = (uint32_t)v.f;
+        frac = v.f - (float)iv;
+    } else {
+        /* |lon_deg| >= 2^23: every IEEE-754 float32 is an exact integer +/- mant * 2^e. */
+        iv = (v.u & 0x7fffffU) | 0x800000U;
+        e = exp - 150U;
+    }
+    uint32_t rem = iv % 360U;
+    while (e != 0U) {
+        rem <<= 1U;
+        if (rem >= 360U) {
+            rem -= 360U;
+        }
+        e--;
+    }
+    float r = (float)rem + frac;
+    if (sign != 0U && r > 0.0f) {
+        r = 360.0f - r;
+        if (r >= 360.0f) {
+            r = 0.0f;
+        }
+    }
+    return r;
+}
+
+/* Exact reduction into [0, 360) for any finite float32 longitude. */
 static inline float mcu_geo_wrap_lon_360(float lon_deg)
 {
-    int32_t wraps = (int32_t)(lon_deg * (1.0f / 360.0f));
-    lon_deg -= (float)wraps * 360.0f;
-    if (lon_deg < 0.0f) {
-        lon_deg += 360.0f;
+    if (lon_deg >= 0.0f && lon_deg < 360.0f) {
+        return lon_deg;
     }
-    if (lon_deg >= 360.0f) {
-        lon_deg -= 360.0f;
+    if (lon_deg >= -360.0f && lon_deg < 720.0f) {
+        if (lon_deg < 0.0f) {
+            lon_deg += 360.0f;
+        } else {
+            lon_deg -= 360.0f;
+        }
+        if (lon_deg >= 360.0f) {
+            lon_deg -= 360.0f;
+        }
+        return lon_deg;
     }
-    return lon_deg;
+    return mcu_geo_wrap_lon_360_large(lon_deg);
 }
 
 /* ---- Bitstream helpers (all packed arrays include 3 trailing zero guard bytes) ----------- */
@@ -243,6 +296,13 @@ static inline int32_t mcu_geo_read_eg0(const uint8_t *buf, uint32_t *pos)
     uint32_t rem = (v >> (z + 1U)) & ((1U << z) - 1U);
     *pos += 2U * z + 1U;
     return mcu_geo_unzigzag(((1U << z) | rem) - 1U);
+}
+
+/* Skip one Exp-Golomb order-0 value by bit length without reconstructing the signed integer. */
+static inline void mcu_geo_skip_eg0(const uint8_t *buf, uint32_t *pos)
+{
+    unsigned z = mcu_geo_ctz32(mcu_geo_peek25(buf, *pos));
+    *pos += 2U * z + 1U;
 }
 
 /* Reconstruct float 2^(exp_bias - 127) via IEEE-754 bit pattern. */

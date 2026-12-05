@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Measure accuracy, flash size (Cortex-M4F, Cortex-M7, WASM32, ARM64), stack RAM,
-and bare-metal Cortex-M7 instruction counts (QEMU mps2-an500 -icount shift=0) for all
-sfwa/mcu-geo models against uncompressed WMM2025 and EGM2008 baselines."""
+"""Measure accuracy (20k continuous off-grid + full 233.3M-node 1' EGM2008 global max,
+plus public mcu_geo_mag_elements angle accuracy under both libm and zero-libm),
+flash size (Cortex-M4F, Cortex-M7, WASM32, host A64/x86), exact static + dynamic stack RAM,
+and bare-metal Cortex-M7 instruction counts (QEMU mps2-an500 -icount shift=0, including
+DCT tile-seam and 4-tile-corner sweeps) against uncompressed WMM2025 and EGM2008 baselines."""
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import math
 import os
@@ -16,10 +19,16 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from scipy.fft import dctn, idctn
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from generate_tables import load_wmm, open_egm2008_memmap  # noqa: E402
+from generate_tables import (  # noqa: E402
+    bits_needed_signed,
+    compute_sht_egm2008,
+    load_wmm,
+    open_egm2008_memmap,
+)
 
 
 def find_tool(rel_path: str, fallback: str) -> str | None:
@@ -31,9 +40,10 @@ def find_tool(rel_path: str, fallback: str) -> str | None:
 
 ARM_GCC = find_tool(".toolchains/arm-none-eabi/bin/arm-none-eabi-gcc", "arm-none-eabi-gcc")
 ARM_SIZE = find_tool(".toolchains/arm-none-eabi/bin/arm-none-eabi-size", "arm-none-eabi-size")
-ARM_NM = find_tool(".toolchains/arm-none-eabi/bin/arm-none-eabi-nm", "arm-none-eabi-nm")
+ARM_OBJDUMP = find_tool(".toolchains/arm-none-eabi/bin/arm-none-eabi-objdump", "arm-none-eabi-objdump")
 QEMU_ARM = find_tool(".toolchains/qemu-arm/bin/qemu-system-arm", "qemu-system-arm")
 WASI_CLANG = find_tool(".toolchains/wasi-sdk/bin/clang", "wasm32-clang")
+HOST_CC = os.environ.get("CC", "cc")
 
 
 # ---- Reference double-precision WMM2025 evaluator in numpy -------------------------------
@@ -107,15 +117,13 @@ def eval_wmm_ref_batch(lat_deg, lon_deg, alt_m, year, g, h, gd, hd):
     return X, Y, Z
 
 
-def wmm_error_stats(X, Y, Z, Xr, Yr, Zr):
+def wmm_error_stats(X, Y, Z, D, I, Xr, Yr, Zr):
+    """Compare C vectors and public mcu_geo_mag_elements() angles against double-precision WMM."""
     dB = np.sqrt((X - Xr) ** 2 + (Y - Yr) ** 2 + (Z - Zr) ** 2)
     Hr = np.hypot(Xr, Yr)
-    H = np.hypot(X, Y)
     Ir = np.degrees(np.arctan2(Zr, Hr))
-    I = np.degrees(np.arctan2(Z, H))
-    dI = np.abs(I - Ir)
     Dr = np.degrees(np.arctan2(Yr, Xr))
-    D = np.degrees(np.arctan2(Y, X))
+    dI = np.abs(I - Ir)
     dD = np.abs((D - Dr + 180.0) % 360.0 - 180.0)
     m2k = Hr >= 2000.0
     m6k = Hr >= 6000.0
@@ -123,8 +131,10 @@ def wmm_error_stats(X, Y, Z, Xr, Yr, Zr):
         "B_rms": float(np.sqrt(np.mean(dB ** 2))),
         "B_max": float(np.max(dB)),
         "I_rms": float(np.sqrt(np.mean(dI ** 2))),
+        "I_max": float(np.max(dI)),
         "D2k_rms": float(np.sqrt(np.mean(dD[m2k] ** 2))),
         "D2k_p99": float(np.percentile(dD[m2k], 99)),
+        "D2k_max": float(np.max(dD[m2k])),
         "D6k_rms": float(np.sqrt(np.mean(dD[m6k] ** 2))),
     }
 
@@ -149,13 +159,205 @@ def eval_egm_grid_bilin(arr, lat_deg, lon_deg, offset=0.0, scale=1.0):
     return offset + scale * ((1.0 - v) * n + v * s)
 
 
+# ---- Exhaustive 233,301,600-node (10801 x 21600) 1' EGM2008 global max sweep --------------
+
+def sweep_bilinear_global_max(
+    coarse: np.ndarray, stride: int, mm, offset: float, scale: float, c_fn=None
+) -> tuple[float, float, float, float]:
+    """Compare a coarse grid (interpolated bilinearly) against all 10801 x 21600 1' PGM nodes.
+    Returns (grid_max_m, c_verified_max_m, lat_deg, lon_deg)."""
+    rows_c, cols_c = coarse.shape
+    assert (rows_c - 1) * stride == 10800 and cols_c * stride == 21600
+
+    # Precompute horizontal bilinear weights for one full 21600-column row
+    col_idx = np.arange(21600, dtype=np.int32)
+    c0 = col_idx // stride
+    c1 = (c0 + 1) % cols_c
+    u = (col_idx - c0 * stride).astype(np.float64) / stride
+    u0 = 1.0 - u
+
+    best_err = -1.0
+    best_r = best_c = 0
+    # Track top candidates across stripes so we can C-verify the true worst peak
+    candidates: list[tuple[float, int, int]] = []
+
+    for rc in range(rows_c - 1):
+        # Interpolate north and south coarse rows horizontally onto 21600 columns
+        north = u0 * coarse[rc, c0] + u * coarse[rc, c1]
+        south = u0 * coarse[rc + 1, c0] + u * coarse[rc + 1, c1]
+        r_start = rc * stride
+        n_sub = stride + (1 if rc == rows_c - 2 else 0)
+        ref_block = offset + scale * mm[r_start : r_start + n_sub, :].astype(np.float64)
+        v = np.arange(n_sub, dtype=np.float64)[:, None] / stride
+        est_block = (1.0 - v) * north[None, :] + v * south[None, :]
+        diff = np.abs(est_block - ref_block)
+        flat_idx = int(np.argmax(diff))
+        e = float(diff.ravel()[flat_idx])
+        dr, dc = divmod(flat_idx, 21600)
+        candidates.append((e, r_start + dr, dc))
+        if e > best_err:
+            best_err = e
+            best_r = r_start + dr
+            best_c = dc
+
+    lat_best = 90.0 - best_r / 60.0
+    lon_best = best_c / 60.0
+    if c_fn is None:
+        return best_err, best_err, lat_best, lon_best
+
+    # Re-evaluate top-30 stripe maxima through the actual public C function
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    c_best = -1.0
+    c_lat = lat_best
+    c_lon = lon_best
+    for _, r1, c1_i in candidates[:30]:
+        lat = 90.0 - r1 / 60.0
+        lon = c1_i / 60.0
+        ref_v = offset + scale * float(mm[r1, c1_i])
+        err_v = abs(float(c_fn(float(lat), float(lon))) - ref_v)
+        if err_v > c_best:
+            c_best = err_v
+            c_lat = lat
+            c_lon = lon
+    return best_err, c_best, c_lat, c_lon
+
+
+def sweep_sh_global_max(
+    g5: np.ndarray, mm, offset: float, scale: float, c_fn, q: float = 0.0625
+) -> tuple[float, float, float, float]:
+    """Evaluate quantized EGM2008 SH (L=106, M=83) on all 10801 x 21600 1' nodes via rfft."""
+    C, S = compute_sht_egm2008(g5, L_max=110)
+    widths = []
+    L_eff = 0
+    for n in range(C.shape[0]):
+        vals = np.concatenate([C[n, : n + 1], S[n, 1 : n + 1]])
+        qi = np.rint(vals / q).astype(np.int64)
+        if float(np.sum((qi * q - vals) ** 2)) < float(np.sum(vals ** 2)) and np.any(qi != 0):
+            widths.append(bits_needed_signed(qi))
+            L_eff = n
+        else:
+            widths.append(0)
+    widths = widths[: L_eff + 1]
+
+    Cq = np.zeros((L_eff + 1, L_eff + 1), dtype=np.float64)
+    Sq = np.zeros((L_eff + 1, L_eff + 1), dtype=np.float64)
+    for n in range(L_eff + 1):
+        if widths[n] > 0:
+            Cq[n, : n + 1] = np.rint(C[n, : n + 1] / q) * q
+            Sq[n, 1 : n + 1] = np.rint(S[n, 1 : n + 1] / q) * q
+
+    M_eff = 0
+    n_end = []
+    for m in range(L_eff + 1):
+        nz = [n for n in range(m, L_eff + 1) if Cq[n, m] != 0.0 or Sq[n, m] != 0.0]
+        if nz:
+            n_end.append(nz[-1])
+            M_eff = m
+        else:
+            n_end.append(-1)
+
+    # Precompute Legendre recurrence coefficients
+    a_nm = np.zeros((L_eff + 1, M_eff + 1), dtype=np.float64)
+    b_nm = np.zeros((L_eff + 1, M_eff + 1), dtype=np.float64)
+    for m in range(M_eff + 1):
+        for n in range(m + 1, L_eff + 1):
+            denom = (n - m) * (n + m)
+            a_nm[n, m] = math.sqrt((2 * n + 1) * (2 * n - 1) / denom)
+            if n > m + 1:
+                b_nm[n, m] = math.sqrt((2 * n + 1) * (n - m - 1) * (n + m - 1) / ((2 * n - 3) * denom))
+
+    best_err = -1.0
+    best_r = best_c = 0
+    candidates: list[tuple[float, int, int]] = []
+    stripe = 200
+    n_cols = 21600
+    half_cols = n_cols // 2 + 1
+
+    for r0 in range(0, 10801, stripe):
+        r1 = min(10801, r0 + stripe)
+        nr = r1 - r0
+        lat_rad = np.deg2rad(90.0 - np.arange(r0, r1, dtype=np.float64) / 60.0)
+        x = np.sin(lat_rad)
+        s = np.cos(lat_rad)
+
+        # Accumulate Fourier modes A[:, m], B[:, m] for m = 0..M_eff
+        A = np.zeros((nr, M_eff + 1), dtype=np.float64)
+        B = np.zeros((nr, M_eff + 1), dtype=np.float64)
+        p_mm = np.ones(nr, dtype=np.float64)
+        for m in range(M_eff + 1):
+            if m == 1:
+                p_mm = math.sqrt(3.0) * s
+            elif m >= 2:
+                p_mm = math.sqrt((2.0 * m + 1.0) / (2.0 * m)) * s * p_mm
+            ne = n_end[m]
+            if ne < m:
+                continue
+            p0 = np.zeros(nr, dtype=np.float64)
+            p1 = p_mm.copy()
+            am = Cq[m, m] * p1
+            bm = Sq[m, m] * p1 if m > 0 else None
+            for n in range(m + 1, ne + 1):
+                if n == m + 1:
+                    p = a_nm[n, m] * x * p1
+                else:
+                    p = a_nm[n, m] * x * p1 - b_nm[n, m] * p0
+                if Cq[n, m] != 0.0:
+                    am = am + Cq[n, m] * p
+                if m > 0 and Sq[n, m] != 0.0:
+                    bm = bm + Sq[n, m] * p
+                p0 = p1
+                p1 = p
+            A[:, m] = am
+            if m > 0:
+                B[:, m] = bm
+
+        # Synthesize all 21600 longitudes via irfft:
+        # irfft(F, n) = (1/n) * (F[0] + 2*sum_{m>=1} (Re(F[m])*cos(m*lon) - Im(F[m])*sin(m*lon)))
+        # We want A[0] + sum_{m>=1} (A[m]*cos(m*lon) + B[m]*sin(m*lon))
+        F = np.zeros((nr, half_cols), dtype=np.complex128)
+        F[:, 0] = A[:, 0] * n_cols
+        F[:, 1 : M_eff + 1] = 0.5 * n_cols * (A[:, 1 : M_eff + 1] - 1j * B[:, 1 : M_eff + 1])
+        est_block = np.fft.irfft(F, n=n_cols, axis=1)
+        ref_block = offset + scale * mm[r0:r1, :].astype(np.float64)
+        diff = np.abs(est_block - ref_block)
+        flat_idx = int(np.argmax(diff))
+        e = float(diff.ravel()[flat_idx])
+        dr, dc = divmod(flat_idx, n_cols)
+        candidates.append((e, r0 + dr, dc))
+        if e > best_err:
+            best_err = e
+            best_r = r0 + dr
+            best_c = dc
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    c_best = -1.0
+    c_lat = 90.0 - best_r / 60.0
+    c_lon = best_c / 60.0
+    for _, r_i, c_i in candidates[:30]:
+        lat = 90.0 - r_i / 60.0
+        lon = c_i / 60.0
+        ref_v = offset + scale * float(mm[r_i, c_i])
+        err_v = abs(float(c_fn(float(lat), float(lon))) - ref_v)
+        if err_v > c_best:
+            c_best = err_v
+            c_lat = lat
+            c_lon = lon
+    return best_err, c_best, c_lat, c_lon
+
+
 # ---- Generate uncompressed C baselines for size & QEMU cycle benchmarking ----------------
 
 def write_baselines_c(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float) -> Path:
     g, h, gd, hd = load_wmm(wmm_inc)
-    inc_text = wmm_inc.read_text(encoding="ascii")
+    # Emit clean C initializer rows directly from validated (g, h, gd, hd) so WMM.COF input also works
+    ref_rows = []
+    for n in range(1, 13):
+        for m in range(0, n + 1):
+            ref_rows.append(
+                f"    {{{n}, {m}, {g[n, m]:.1f}, {h[n, m]:.1f}, {gd[n, m]:.1f}, {hd[n, m]:.1f}}},"
+            )
+    inc_text = "\n".join(ref_rows)
 
-    # Dense float32 WMM2025 array in (m-outer, n-inner) order
     f32_m, f32_s = [], []
     for m in range(13):
         for n in range(max(m, 1), 13):
@@ -165,9 +367,7 @@ def write_baselines_c(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float)
                 f32_m.append(f"{h[n, m]:.1f}f")
                 f32_s.append(f"{hd[n, m]:.1f}f")
 
-    # 15' uncompressed uint16 grid from egm2008-1.pgm (721 x 1440 = 2,076,480 B!)
-    # Write as binary blob included via .incbin so GCC compiles in <0.1s!
-    g15_u16 = np.asarray(mm[::15, ::15], dtype="<u2")  # native little-endian uint16 for ARM
+    g15_u16 = np.asarray(mm[::15, ::15], dtype="<u2")
     blob_path = tmp / "egm2008_15_u16.bin"
     blob_path.write_bytes(g15_u16.tobytes())
 
@@ -289,10 +489,13 @@ float ref_egm2008_grid15_bilin(float lat_deg, float lon_deg) {{
     if (lon_deg >= 360.0f) lon_deg -= 360.0f;
     float down = (90.0f - lat_deg) * (720.0f / 180.0f);
     float across = lon_deg * (1440.0f / 360.0f);
-    unsigned r = (unsigned)down; if (r > 719U) r = 719U;
-    unsigned c = (unsigned)across; if (c >= 1440U) c = 0U;
+    unsigned r = (unsigned)down;
+    float v = down - (float)r;
+    if (r >= 720U) {{ r = 719U; v = 1.0f; }}
+    unsigned c = (unsigned)across;
+    float u = across - (float)c;
+    if (c >= 1440U) {{ c = 0U; u = 0.0f; }}
     unsigned cn = (c + 1U == 1440U) ? 0U : c + 1U;
-    float v = down - (float)r, u = across - (float)c;
     const uint16_t *p0 = kEgm15Grid + r * 1440U, *p1 = p0 + 1440U;
     float north = (float)p0[c] + u * (float)((int)p0[cn] - (int)p0[c]);
     float south = (float)p1[c] + u * (float)((int)p1[cn] - (int)p1[c]);
@@ -315,14 +518,80 @@ def parse_arm_sections(obj: Path):
     return text, rodata, text + rodata
 
 
-def parse_a64_size(obj: Path) -> int:
-    out = subprocess.check_output(["size", "-m", str(obj)], text=True)
+def parse_static_stack_chain(obj: Path, su_path: Path, entry_sym: str) -> int:
+    """Compute exact worst-case static call-chain stack bound from GCC .su + objdump call graph."""
+    frame: dict[str, int] = {}
+    for ln in su_path.read_text(encoding="ascii").splitlines():
+        parts = ln.split("\t")
+        if len(parts) >= 2:
+            fn = parts[0].rsplit(":", 1)[-1]
+            frame[fn] = int(parts[1])
+
+    # Build call graph from objdump relocations/branch targets inside this TU
+    edges: dict[str, set[str]] = {fn: set() for fn in frame}
+    if ARM_OBJDUMP:
+        dis = subprocess.check_output([ARM_OBJDUMP, "-dr", str(obj)], text=True)
+        cur_fn: str | None = None
+        for ln in dis.splitlines():
+            m_hdr = re.match(r"^[0-9a-f]+\s+<([^>]+)>:", ln)
+            if m_hdr:
+                sym = m_hdr.group(1)
+                # Strip GCC clone suffix like .constprop.0 -> .constprop matching .su
+                cur_fn = sym if sym in frame else re.sub(r"\.\d+$", "", sym)
+                if cur_fn not in edges:
+                    edges[cur_fn] = set()
+                continue
+            if cur_fn is None:
+                continue
+            m_rel = re.search(r"R_ARM_THM_(?:CALL|JUMP24|JUMP11)\s+(\S+)", ln)
+            if m_rel:
+                tgt = m_rel.group(1)
+                tgt_su = tgt if tgt in frame else re.sub(r"\.\d+$", "", tgt)
+                if tgt_su in frame and tgt_su != cur_fn:
+                    edges[cur_fn].add(tgt_su)
+
+    memo: dict[str, int] = {}
+
+    def dfs(fn: str, visiting: set[str]) -> int:
+        if fn in memo:
+            return memo[fn]
+        best_child = 0
+        for ch in edges.get(fn, ()):
+            if ch not in visiting:
+                best_child = max(best_child, dfs(ch, visiting | {ch}))
+        res = frame.get(fn, 0) + best_child
+        memo[fn] = res
+        return res
+
+    return dfs(entry_sym, {entry_sym})
+
+
+def parse_host_obj_size(obj: Path) -> int | None:
+    """Measure host object code+rodata size (Apple Mach-O `size -m` or GNU ELF `size -A`)."""
+    if not shutil.which("size"):
+        return None
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(["size", "-m", str(obj)], text=True)
+        except subprocess.CalledProcessError:
+            return None
+        tot = 0
+        for ln in out.splitlines():
+            m = re.search(r"Section \(__TEXT, (?:__text|__const|__literal\d+)\):\s+(\d+)", ln)
+            if m:
+                tot += int(m.group(1))
+        return tot
+    try:
+        out = subprocess.check_output(["size", "-A", str(obj)], text=True)
+    except subprocess.CalledProcessError:
+        return None
     tot = 0
     for ln in out.splitlines():
-        m = re.search(r"Section \(__TEXT, (?:__text|__const|__literal\d+)\):\s+(\d+)", ln)
-        if m:
-            tot += int(m.group(1))
-    return tot
+        p = ln.split()
+        if len(p) >= 2 and p[1].isdigit():
+            if p[0].startswith(".text") or p[0].startswith(".rodata") or p[0].startswith(".data"):
+                tot += int(p[1])
+    return tot if tot > 0 else None
 
 
 def measure_sizes(tmp: Path, base_c: Path):
@@ -345,10 +614,12 @@ def measure_sizes(tmp: Path, base_c: Path):
                 ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard",
                 "-Oz", "-std=c11", f"-I{ROOT / 'include'}",
                 "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
-                f"-DMCU_GEO_NO_LIBM={no_libm}", "-c", str(src), "-o", str(o)
+                "-fstack-usage", f"-DMCU_GEO_NO_LIBM={no_libm}", "-c", str(src), "-o", str(o)
             ])
             entry[key] = parse_arm_sections(o)
-        # Also Cortex-M4F standalone
+            if no_libm == 1:
+                entry["static_stack_b"] = parse_static_stack_chain(o, o.with_suffix(".su"), export_sym)
+
         o4 = tmp / f"{name}_m4_nolibm.o"
         subprocess.check_call([
             ARM_GCC, "-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard",
@@ -368,22 +639,23 @@ def measure_sizes(tmp: Path, base_c: Path):
             ])
             entry["wasm"] = w.stat().st_size
 
-        oa64 = tmp / f"{name}_a64.o"
+        ohost = tmp / f"{name}_host.o"
         subprocess.check_call([
-            "clang", "-Oz", "-std=c11", f"-I{ROOT / 'include'}",
+            HOST_CC, "-Oz", "-std=c11", f"-I{ROOT / 'include'}",
             "-fno-math-errno", "-fno-trapping-math", "-DMCU_GEO_NO_LIBM=1",
-            "-c", str(src), "-o", str(oa64)
+            "-c", str(src), "-o", str(ohost)
         ])
-        entry["a64"] = parse_a64_size(oa64)
+        hsz = parse_host_obj_size(ohost)
+        if hsz is not None:
+            entry["host"] = hsz
         sizes[name] = entry
 
-    # Measure baseline function sizes via individual section dump on Cortex-M7
     o_base = tmp / "baselines_m7.o"
     subprocess.check_call([
         ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
         "-Oz", "-std=c11", f"-I{ROOT / 'include'}",
         "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
-        "-c", str(base_c), "-o", str(o_base)
+        "-fstack-usage", "-c", str(base_c), "-o", str(o_base)
     ])
     sec_out = subprocess.check_output([ARM_SIZE, "-A", str(o_base)], text=True)
     sec_map = {}
@@ -391,68 +663,38 @@ def measure_sizes(tmp: Path, base_c: Path):
         p = ln.split()
         if len(p) >= 2 and p[1].isdigit():
             sec_map[p[0]] = int(p[1])
+    base_su = o_base.with_suffix(".su")
     sizes["wmm2025_ref_f64"] = {
         "m7_libm": (sec_map.get(".text.ref_wmm2025_f64", 0), sec_map.get(".rodata.kWmmF64", 0),
-                    sec_map.get(".text.ref_wmm2025_f64", 0) + sec_map.get(".rodata.kWmmF64", 0))
+                    sec_map.get(".text.ref_wmm2025_f64", 0) + sec_map.get(".rodata.kWmmF64", 0)),
+        "static_stack_b": parse_static_stack_chain(o_base, base_su, "ref_wmm2025_f64"),
     }
     sizes["wmm2025_ref_f32"] = {
         "m7_libm": (sec_map.get(".text.ref_wmm2025_f32", 0),
                     sec_map.get(".rodata.kWmmF32M", 0) + sec_map.get(".rodata.kWmmF32S", 0),
-                    sec_map.get(".text.ref_wmm2025_f32", 0) + sec_map.get(".rodata.kWmmF32M", 0) + sec_map.get(".rodata.kWmmF32S", 0))
+                    sec_map.get(".text.ref_wmm2025_f32", 0) + sec_map.get(".rodata.kWmmF32M", 0) + sec_map.get(".rodata.kWmmF32S", 0)),
+        "static_stack_b": parse_static_stack_chain(o_base, base_su, "ref_wmm2025_f32"),
     }
     sizes["egm2008_grid15_u16"] = {
         "m7_libm": (sec_map.get(".text.ref_egm2008_grid15_bilin", 0), sec_map.get(".rodata.egm15", 0),
-                    sec_map.get(".text.ref_egm2008_grid15_bilin", 0) + sec_map.get(".rodata.egm15", 0))
+                    sec_map.get(".text.ref_egm2008_grid15_bilin", 0) + sec_map.get(".rodata.egm15", 0)),
+        "static_stack_b": parse_static_stack_chain(o_base, base_su, "ref_egm2008_grid15_bilin"),
     }
     return sizes
 
 
 def run_qemu_benchmarks(tmp: Path, base_c: Path, no_libm: int, opt: str = "-Oz"):
     elf = tmp / f"bench_m7_nolibm{no_libm}_{opt.strip('-')}.elf"
-    srcs = [
-        ROOT / "tools" / "qemu" / "startup.c",
-        ROOT / "tools" / "qemu" / "bench_main.c",
-        base_c,
-        ROOT / "src" / "wmm2025_coarse.c",
-        ROOT / "src" / "wmm2025_sweet.c",
-        ROOT / "src" / "wmm2025_lossless.c",
-        ROOT / "src" / "egm2008_tiny.c",
-        ROOT / "src" / "egm2008_sh.c",
-        ROOT / "src" / "egm2008_dct15.c",
-        ROOT / "src" / "egm2008_dct32.c",
-    ]
-    # Note: link with fpv5-d16 so ref_wmm2025_f64 gets hardware double FPU too (fair baseline on Cortex-M7!)
-    # while all mcu-geo models are pure float32.
+    startup_o = tmp / f"startup_{no_libm}_{opt.strip('-')}.o"
     subprocess.check_call([
         ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
-        opt, "-std=c11", f"-I{ROOT / 'include'}",
-        "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
-        f"-DMCU_GEO_NO_LIBM={no_libm}",
-        "-nostartfiles", "--specs=nano.specs", "--specs=nosys.specs",
-        f"-T{ROOT / 'tools' / 'qemu' / 'link.ld'}",
-        "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
-        *[str(s) for s in srcs], "-lm", "-o", str(elf)
+        "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
+        "-ffunction-sections", "-fdata-sections",
+        "-c", str(ROOT / "tools" / "qemu" / "startup.c"), "-o", str(startup_o),
     ])
-    res = subprocess.run([
-        QEMU_ARM, "-M", "mps2-an500", "-icount", "shift=0",
-        "-semihosting-config", "enable=on,target=native",
-        "-nographic", "-monitor", "none", "-serial", "none",
-        "-kernel", str(elf)
-    ], capture_output=True, text=True, timeout=60, check=True)
-    out = res.stdout + res.stderr
-    assert "BENCH_DONE" in out, f"QEMU benchmark did not finish:\n{out}"
-    parsed = {}
-    for ln in out.splitlines():
-        m = re.match(r"BENCH\s+(\S+)\s+avg_inst=(\d+)\s+max_inst=(\d+)\s+stack_b=(\d+)", ln.strip())
-        if m:
-            parsed[m.group(1)] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
-    return parsed
-
-
-def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float):
-    # Compile all mcu-geo C models into a shared library (NO_LIBM=1 to verify standalone trig accuracy!)
-    so = tmp / "libmcu_geo.dylib"
     srcs = [
+        ROOT / "tools" / "qemu" / "bench_main.c",
+        base_c,
         ROOT / "src" / "mcu_geo_mag_elements.c",
         ROOT / "src" / "wmm2025_coarse.c",
         ROOT / "src" / "wmm2025_sweet.c",
@@ -463,15 +705,72 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float):
         ROOT / "src" / "egm2008_dct32.c",
     ]
     subprocess.check_call([
-        "clang", "-O2", "-std=c11", f"-I{ROOT / 'include'}", "-DMCU_GEO_NO_LIBM=1",
-        "-shared", "-fPIC", *[str(s) for s in srcs], "-o", str(so)
+        ARM_GCC, "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard",
+        opt, "-std=c11", f"-I{ROOT / 'include'}",
+        "-ffunction-sections", "-fdata-sections", "-fno-math-errno", "-fno-trapping-math",
+        f"-DMCU_GEO_NO_LIBM={no_libm}",
+        "-nostartfiles", "--specs=nano.specs", "--specs=nosys.specs",
+        f"-T{ROOT / 'tools' / 'qemu' / 'link.ld'}",
+        "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
+        str(startup_o), *[str(s) for s in srcs], "-lm", "-o", str(elf)
     ])
-    lib = ctypes.CDLL(str(so))
+    res = subprocess.run([
+        QEMU_ARM, "-M", "mps2-an500", "-icount", "shift=0",
+        "-semihosting-config", "enable=on,target=native",
+        "-nographic", "-monitor", "none", "-serial", "none",
+        "-kernel", str(elf)
+    ], capture_output=True, text=True, timeout=180, check=True)
+    out = res.stdout + res.stderr
+    assert "BENCH_DONE" in out, f"QEMU benchmark did not finish:\n{out}"
+    parsed = {}
+    for ln in out.splitlines():
+        m = re.match(r"BENCH\s+(\S+)\s+avg_inst=(\d+)\s+max_inst=(\d+)\s+stack_b=(\d+)", ln.strip())
+        if m:
+            parsed[m.group(1)] = (int(m.group(2)), int(m.group(3)), int(m.group(4)))
+    return parsed
+
+
+def load_shared_lib(tmp: Path, no_libm: int):
+    ext = ".dylib" if sys.platform == "darwin" else ".so"
+    so = tmp / f"libmcu_geo_nolibm{no_libm}{ext}"
+    srcs = [
+        ROOT / "src" / "mcu_geo_mag_elements.c",
+        ROOT / "src" / "wmm2025_coarse.c",
+        ROOT / "src" / "wmm2025_sweet.c",
+        ROOT / "src" / "wmm2025_lossless.c",
+        ROOT / "src" / "egm2008_tiny.c",
+        ROOT / "src" / "egm2008_sh.c",
+        ROOT / "src" / "egm2008_dct15.c",
+        ROOT / "src" / "egm2008_dct32.c",
+    ]
+    cmd = [
+        HOST_CC, "-O2", "-std=c11", f"-I{ROOT / 'include'}", f"-DMCU_GEO_NO_LIBM={no_libm}",
+        "-shared", "-fPIC", *[str(s) for s in srcs],
+    ]
+    if no_libm == 0:
+        cmd.append("-lm")
+    cmd += ["-o", str(so)]
+    subprocess.check_call(cmd)
+    return ctypes.CDLL(str(so))
+
+
+def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float, do_global_max: bool):
+    lib_nolibm = load_shared_lib(tmp, no_libm=1)
+    lib_libm = load_shared_lib(tmp, no_libm=0)
 
     class Mag(ctypes.Structure):
         _fields_ = [("north_nt", ctypes.c_float), ("east_nt", ctypes.c_float), ("down_nt", ctypes.c_float)]
 
-    # 1. WMM2025 accuracy: 2000 equal-area Fibonacci sphere points x 10 midpoint epochs = 20,000 points
+    class MagElements(ctypes.Structure):
+        _fields_ = [
+            ("horizontal_nt", ctypes.c_float),
+            ("total_nt", ctypes.c_float),
+            ("declination_deg", ctypes.c_float),
+            ("inclination_deg", ctypes.c_float),
+        ]
+
+    # 1. WMM2025 accuracy: 2000 equal-area Fibonacci points x 10 midpoint epochs = 20,000 points
+    #    Benchmark BOTH vector outputs AND public mcu_geo_mag_elements() in libm and zero-libm!
     g, h, gd, hd = load_wmm(wmm_inc)
     n_pts = 2000
     idx = np.arange(n_pts) + 0.5
@@ -485,32 +784,40 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float):
     alt_w = np.zeros_like(lat_w)
     Xr, Yr, Zr = eval_wmm_ref_batch(lat_w, lon_w, alt_w, yr_w, g, h, gd, hd)
 
-    wmm_acc = {}
-    for name, fn_name in [
-        ("wmm2025_coarse", "mcu_geo_wmm2025_coarse"),
-        ("wmm2025_sweet", "mcu_geo_wmm2025_sweet"),
-        ("wmm2025_lossless", "mcu_geo_wmm2025_lossless"),
-    ]:
-        fn = getattr(lib, fn_name)
-        fn.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.POINTER(Mag)]
-        fn.restype = None
-        X = np.empty(len(lat_w))
-        Y = np.empty(len(lat_w))
-        Z = np.empty(len(lat_w))
-        out = Mag()
-        for i in range(len(lat_w)):
-            fn(float(lat_w[i]), float(lon_w[i]), 0.0, float(yr_w[i]), ctypes.byref(out))
-            X[i], Y[i], Z[i] = out.north_nt, out.east_nt, out.down_nt
-        wmm_acc[name] = wmm_error_stats(X, Y, Z, Xr, Yr, Zr)
+    wmm_acc = {"nolibm": {}, "libm": {}}
+    for mode, lib in [("nolibm", lib_nolibm), ("libm", lib_libm)]:
+        el_fn = lib.mcu_geo_mag_elements
+        el_fn.argtypes = [ctypes.POINTER(Mag), ctypes.POINTER(MagElements)]
+        el_fn.restype = None
+        for name, fn_name in [
+            ("wmm2025_coarse", "mcu_geo_wmm2025_coarse"),
+            ("wmm2025_sweet", "mcu_geo_wmm2025_sweet"),
+            ("wmm2025_lossless", "mcu_geo_wmm2025_lossless"),
+        ]:
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.POINTER(Mag)]
+            fn.restype = None
+            X = np.empty(len(lat_w))
+            Y = np.empty(len(lat_w))
+            Z = np.empty(len(lat_w))
+            D = np.empty(len(lat_w))
+            I = np.empty(len(lat_w))
+            out = Mag()
+            el = MagElements()
+            for i in range(len(lat_w)):
+                fn(float(lat_w[i]), float(lon_w[i]), 0.0, float(yr_w[i]), ctypes.byref(out))
+                el_fn(ctypes.byref(out), ctypes.byref(el))
+                X[i], Y[i], Z[i] = out.north_nt, out.east_nt, out.down_nt
+                D[i], I[i] = el.declination_deg, el.inclination_deg
+            wmm_acc[mode][name] = wmm_error_stats(X, Y, Z, D, I, Xr, Yr, Zr)
 
-    # 2. EGM2008 accuracy: 20,000 continuous equal-area random off-grid points vs 1' egm2008-1.pgm!
+    # 2. EGM2008 20,000 continuous random off-grid points vs. 1' egm2008-1.pgm
     rng = np.random.default_rng(2008)
     lat_e = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=20000)))
     lon_e = rng.uniform(0.0, 360.0, size=20000)
     ref_e = eval_egm_grid_bilin(mm, lat_e, lon_e, offset=offset, scale=scale)
 
     egm_acc = {}
-    # Uncompressed 15' and 5' grids vs 1' reference
     g15 = offset + scale * mm[::15, ::15].astype(np.float64)
     g5 = offset + scale * mm[::5, ::5].astype(np.float64)
     for label, sub in [("egm2008_grid15_u16", g15), ("egm2008_grid5_u16", g5)]:
@@ -518,96 +825,200 @@ def measure_accuracy(tmp: Path, wmm_inc: Path, mm, offset: float, scale: float):
         egm_acc[label] = {
             "rms": float(np.sqrt(np.mean(d ** 2))),
             "p99": float(np.percentile(d, 99)),
-            "max": float(np.max(d)),
+            "sample_max": float(np.max(d)),
         }
 
+    c_fns = {}
     for name, fn_name in [
         ("egm2008_tiny", "mcu_geo_egm2008_tiny"),
         ("egm2008_sh", "mcu_geo_egm2008_sh"),
         ("egm2008_dct15", "mcu_geo_egm2008_dct15"),
         ("egm2008_dct32", "mcu_geo_egm2008_dct32"),
     ]:
-        fn = getattr(lib, fn_name)
+        fn = getattr(lib_nolibm, fn_name)
         fn.argtypes = [ctypes.c_float, ctypes.c_float]
         fn.restype = ctypes.c_float
+        c_fns[name] = fn
         est = np.array([fn(float(la), float(lo)) for la, lo in zip(lat_e, lon_e)], dtype=np.float64)
         d = np.abs(est - ref_e)
         egm_acc[name] = {
             "rms": float(np.sqrt(np.mean(d ** 2))),
             "p99": float(np.percentile(d, 99)),
-            "max": float(np.max(d)),
+            "sample_max": float(np.max(d)),
         }
+
+    # 3. Exhaustive full-grid global max across all 233,301,600 (10801 x 21600) 1' EGM2008 nodes
+    if do_global_max:
+        print("Sweeping all 233,301,600 1' EGM2008 nodes for global max errors...")
+        for label, sub, stride in [("egm2008_grid15_u16", g15, 15), ("egm2008_grid5_u16", g5, 5)]:
+            gmax, _, la, lo = sweep_bilinear_global_max(sub, stride, mm, offset, scale)
+            egm_acc[label]["global_max"] = gmax
+            egm_acc[label]["global_max_loc"] = (la, lo)
+
+        # Tiny (13 x 24 quantized uint8 grid, stride 900 = 15 deg)
+        sub_tiny = g5[::180, ::180]
+        q_tiny = -108.0 + 0.76 * np.clip(np.rint((sub_tiny + 108.0) / 0.76), 0, 255)
+        _, cmax, la, lo = sweep_bilinear_global_max(q_tiny, 900, mm, offset, scale, c_fns["egm2008_tiny"])
+        egm_acc["egm2008_tiny"]["global_max"] = cmax
+        egm_acc["egm2008_tiny"]["global_max_loc"] = (la, lo)
+
+        # DCT15 (361 x 720 reconstructed tiles + exact poles, stride 30 = 30')
+        g30 = g5[:2160:6, ::6]
+        t15 = g30.reshape(24, 15, 48, 15).transpose(0, 2, 1, 3)
+        r15 = idctn(np.rint(dctn(t15, axes=(2, 3), norm="ortho") / 4.0) * 4.0, axes=(2, 3), norm="ortho")
+        d15_grid = np.empty((361, 720), dtype=np.float64)
+        d15_grid[:360, :] = r15.transpose(0, 2, 1, 3).reshape(360, 720)
+        d15_grid[0, :] = float(g5[0, 0])
+        d15_grid[360, :] = float(g5[2160, 0])
+        _, cmax, la, lo = sweep_bilinear_global_max(d15_grid, 30, mm, offset, scale, c_fns["egm2008_dct15"])
+        egm_acc["egm2008_dct15"]["global_max"] = cmax
+        egm_acc["egm2008_dct15"]["global_max_loc"] = (la, lo)
+
+        # DCT32 (2161 x 4320 reconstructed tiles + exact poles, stride 5 = 5')
+        g5_pad = np.empty((2176, 4320), dtype=np.float64)
+        g5_pad[:2161, :] = g5
+        for k in range(1, 16):
+            g5_pad[2160 + k, :] = np.roll(g5[2160 - k, :], 2160)
+        t32 = g5_pad.reshape(68, 32, 135, 32).transpose(0, 2, 1, 3)
+        r32 = idctn(np.rint(dctn(t32, axes=(2, 3), norm="ortho") / 1.5) * 1.5, axes=(2, 3), norm="ortho")
+        d32_grid = r32.transpose(0, 2, 1, 3).reshape(2176, 4320)[:2161, :].copy()
+        d32_grid[0, :] = float(g5[0, 0])
+        d32_grid[2160, :] = float(g5[2160, 0])
+        _, cmax, la, lo = sweep_bilinear_global_max(d32_grid, 5, mm, offset, scale, c_fns["egm2008_dct32"])
+        egm_acc["egm2008_dct32"]["global_max"] = cmax
+        egm_acc["egm2008_dct32"]["global_max_loc"] = (la, lo)
+
+        # SH (L=106, M=83)
+        _, cmax, la, lo = sweep_sh_global_max(g5, mm, offset, scale, c_fns["egm2008_sh"])
+        egm_acc["egm2008_sh"]["global_max"] = cmax
+        egm_acc["egm2008_sh"]["global_max_loc"] = (la, lo)
 
     return wmm_acc, egm_acc
 
 
 def main() -> None:
-    wmm_inc = ROOT.parent / "flight-manager" / "core" / "src" / "wmm2025_coefficients.inc"
-    egm_pgm = ROOT.parent / "geoids" / "egm2008-1.pgm"
-    mm, offset, scale = open_egm2008_memmap(egm_pgm)
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--wmm", type=Path, default=ROOT.parent / "flight-manager" / "core" / "src" / "wmm2025_coefficients.inc")
+    ap.add_argument("--egm2008", type=Path, default=ROOT.parent / "geoids" / "egm2008-1.pgm")
+    ap.add_argument("--skip-global-max", action="store_true", help="Skip 233.3M-node 1' global max sweep")
+    args = ap.parse_args()
+
+    mm, offset, scale = open_egm2008_memmap(args.egm2008)
 
     with tempfile.TemporaryDirectory(prefix="mcu_geo_bench_") as td:
         tmp = Path(td)
-        base_c = write_baselines_c(tmp, wmm_inc, mm, offset, scale)
+        base_c = write_baselines_c(tmp, args.wmm, mm, offset, scale)
 
-        print("Measuring flash sizes...")
+        print("Measuring flash sizes and static call-chain stack bounds...")
         sizes = measure_sizes(tmp, base_c)
 
-        print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=1) cycle & stack benchmarks...")
+        print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=1) instruction & stack benchmarks...")
         q_nolibm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-Oz")
-        print("Running QEMU Cortex-M7 (-O2, NO_LIBM=1) cycle & stack benchmarks...")
+        print("Running QEMU Cortex-M7 (-O2, NO_LIBM=1) instruction & stack benchmarks...")
         q_nolibm_o2 = run_qemu_benchmarks(tmp, base_c, no_libm=1, opt="-O2")
-        print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=0/libm) cycle & stack benchmarks...")
+        print("Running QEMU Cortex-M7 (-Oz, NO_LIBM=0/libm) instruction & stack benchmarks...")
         q_libm_oz = run_qemu_benchmarks(tmp, base_c, no_libm=0, opt="-Oz")
 
-        print("Evaluating global accuracy (20,000 points each)...")
-        wmm_acc, egm_acc = measure_accuracy(tmp, wmm_inc, mm, offset, scale)
+        print("Evaluating global accuracy (20,000 points + public mcu_geo_mag_elements)...")
+        wmm_acc, egm_acc = measure_accuracy(
+            tmp, args.wmm, mm, offset, scale, do_global_max=not args.skip_global_max
+        )
 
-    print("\n================ WMM2025 BENCHMARK SUMMARY ================")
-    print(f"{'Model':20s} | {'M7 libm (T+R)':>15s} | {'M7 zero-libm':>15s} | {'WASM / A64':>13s} | {'B_rms (max)':>15s} | {'I_rms':>6s} | {'D2k/D6k':>13s} | {'QEMU -Oz (avg/max)':>20s} | {'QEMU -O2 avg':>12s} | {'Stack':>6s}")
+    print("\n================ WMM2025 BENCHMARK SUMMARY (zero-libm public API) ================")
+    print(f"{'Model':20s} | {'M7 libm (T+R)':>15s} | {'M7 zero-libm':>15s} | {'WASM / Host':>13s} | {'B_rms (max)':>15s} | {'I_rms':>7s} | {'D2k/D6k':>15s} | {'QEMU -Oz (avg/max)':>19s} | {'QEMU -O2 avg':>12s} | {'Stack (stat/dyn)':>16s}")
     for key in ["wmm2025_ref_f64", "wmm2025_ref_f32", "wmm2025_coarse", "wmm2025_sweet", "wmm2025_lossless"]:
         s = sizes[key]
         ml = s["m7_libm"]
         mn = s.get("m7_nolibm")
         mn_str = f"{mn[0]:4d}+{mn[1]:4d}={mn[2]:4d}" if mn else "n/a (uses libm)"
-        wa_str = f"{s.get('wasm',0):4d} / {s.get('a64',0):4d}" if "wasm" in s else "—"
-        if key in wmm_acc:
-            a = wmm_acc[key]
+        wa_str = f"{s.get('wasm',0):4d} / {s.get('host',0):4d}" if "wasm" in s else "n/a"
+        if key in wmm_acc["nolibm"]:
+            a = wmm_acc["nolibm"][key]
             acc_b = f"{a['B_rms']:6.2f} ({a['B_max']:6.1f})"
-            acc_i = f"{a['I_rms']:5.3f}°"
-            acc_d = f"{a['D2k_rms']:.3f}°/{a['D6k_rms']:.3f}°"
+            acc_i = f"{a['I_rms']:6.4f}°"
+            acc_d = f"{a['D2k_rms']:.4f}°/{a['D6k_rms']:.4f}°"
         elif key == "wmm2025_ref_f64":
-            acc_b, acc_i, acc_d = "0.00 (0.0)", "0.000°", "0.000°/0.000°"
+            acc_b, acc_i, acc_d = "0.00 (0.0)", "0.0000°", "0.0000°/0.0000°"
         else:
-            acc_b, acc_i, acc_d = "0.01 (0.1)", "0.000°", "0.000°/0.000°"
+            acc_b, acc_i, acc_d = "0.01 (0.1)", "0.0000°", "0.0000°/0.0000°"
         qz = q_nolibm_oz[key]
         q2 = q_nolibm_o2[key]
-        print(f"{key:20s} | {ml[0]:4d}+{ml[1]:4d}={ml[2]:4d} | {mn_str:>15s} | {wa_str:>13s} | {acc_b:>15s} | {acc_i:>6s} | {acc_d:>13s} | {qz[0]:8d} / {qz[1]:8d} | {q2[0]:12d} | {qz[2]:5d}B")
+        stk_str = f"{s['static_stack_b']:4d}B / {qz[2]:4d}B"
+        print(f"{key:20s} | {ml[0]:4d}+{ml[1]:4d}={ml[2]:4d} | {mn_str:>15s} | {wa_str:>13s} | {acc_b:>15s} | {acc_i:>7s} | {acc_d:>15s} | {qz[0]:8d} / {qz[1]:8d} | {q2[0]:12d} | {stk_str:>16s}")
+
+    print("\nWMM2025 public mcu_geo_mag_elements() angle accuracy (libm vs. zero-libm, 20,000 pts):")
+    for mode in ("libm", "nolibm"):
+        for key in ("wmm2025_coarse", "wmm2025_sweet", "wmm2025_lossless"):
+            a = wmm_acc[mode][key]
+            print(
+                f"  {mode:6s} {key:18s}: B_rms={a['B_rms']:7.3f} nT (max {a['B_max']:7.2f}) | "
+                f"I_rms={a['I_rms']:.5f}° (max {a['I_max']:.5f}°) | "
+                f"D2k_rms={a['D2k_rms']:.5f}° (p99 {a['D2k_p99']:.5f}°, max {a['D2k_max']:.5f}°) | "
+                f"D6k_rms={a['D6k_rms']:.5f}°"
+            )
 
     print("\n================ EGM2008 BENCHMARK SUMMARY ================")
-    print(f"{'Model':20s} | {'M7 libm (T+R)':>19s} | {'M7 zero-libm':>19s} | {'WASM / A64':>17s} | {'RMS (m)':>8s} | {'p99 (m)':>8s} | {'Max (m)':>8s} | {'QEMU -Oz (avg/max)':>20s} | {'QEMU -O2 avg':>12s} | {'Stack':>6s}")
+    print(f"{'Model':20s} | {'M7 libm (T+R)':>19s} | {'M7 zero-libm':>19s} | {'WASM / Host':>17s} | {'RMS':>7s} | {'p99':>7s} | {'20kMax':>7s} | {'GlobMax':>7s} | {'QEMU -Oz (avg/sMax)':>20s} | {'QEMU -O2 avg':>12s} | {'Stack (stat/dyn)':>16s}")
     for key in ["egm2008_grid15_u16", "egm2008_tiny", "egm2008_sh", "egm2008_dct15", "egm2008_dct32"]:
         s = sizes[key]
         ml = s["m7_libm"]
         mn = s.get("m7_nolibm")
         mn_str = f"{mn[0]:4d}+{mn[1]:6d}={mn[2]:6d}" if mn else f"{ml[0]:4d}+{ml[1]:7d}={ml[2]:7d}"
-        wa_str = f"{s.get('wasm',0):6d} / {s.get('a64',0):6d}" if "wasm" in s else "—"
+        wa_str = f"{s.get('wasm',0):6d} / {s.get('host',0):6d}" if "wasm" in s else "n/a"
         a = egm_acc[key]
+        gmax_s = f"{a['global_max']:7.3f}" if "global_max" in a else "    n/a"
         qz = q_nolibm_oz[key]
         q2 = q_nolibm_o2[key]
-        print(f"{key:20s} | {ml[0]:4d}+{ml[1]:7d}={ml[2]:7d} | {mn_str:>19s} | {wa_str:>17s} | {a['rms']:8.4f} | {a['p99']:8.3f} | {a['max']:8.3f} | {qz[0]:8d} / {qz[1]:8d} | {q2[0]:12d} | {qz[2]:5d}B")
+        stk_str = f"{s['static_stack_b']:4d}B / {qz[2]:4d}B"
+        print(f"{key:20s} | {ml[0]:4d}+{ml[1]:7d}={ml[2]:7d} | {mn_str:>19s} | {wa_str:>17s} | {a['rms']:7.4f} | {a['p99']:7.3f} | {a['sample_max']:7.3f} | {gmax_s} | {qz[0]:8d} / {qz[1]:9d} | {q2[0]:12d} | {stk_str:>16s}")
 
-    print("\nEGM2008 5' uncompressed baseline (18,671,040 B data; same O(1) bilinear code/cycles as grid15):")
+    if not args.skip_global_max:
+        print("\nFull 233,301,600-node (1' grid) global max locations (C-verified):")
+        for key in ["egm2008_grid15_u16", "egm2008_grid5_u16", "egm2008_tiny", "egm2008_sh", "egm2008_dct15", "egm2008_dct32"]:
+            a = egm_acc[key]
+            la, lo = a["global_max_loc"]
+            print(f"  {key:20s}: global_max={a['global_max']:7.3f} m at ({la:+.4f}°, {lo:.4f}°)")
+
+    print("\nDCT tile-seam & 4-tile-corner global sweeps (Cortex-M7 QEMU, NO_LIBM=1):")
+    for key in ["egm2008_dct15_seam2", "egm2008_dct15_corner4", "egm2008_dct32_seam2", "egm2008_dct32_corner4"]:
+        qz = q_nolibm_oz[key]
+        q2 = q_nolibm_o2[key]
+        print(f"  {key:22s}: -Oz avg={qz[0]:7d} max={qz[1]:7d} (dyn stack {qz[2]:3d}B) | -O2 avg={q2[0]:7d} max={q2[1]:7d}")
+
+    print("\nEGM2008 5' uncompressed baseline (18,671,040 B data; same O(1) bilinear code/instructions as grid15):")
     a5 = egm_acc["egm2008_grid5_u16"]
-    print(f"  egm2008_grid5_u16: RMS={a5['rms']:.4f} m, p99={a5['p99']:.4f} m, max={a5['max']:.3f} m")
+    print(f"  egm2008_grid5_u16: RMS={a5['rms']:.4f} m, p99={a5['p99']:.4f} m, 20k_max={a5['sample_max']:.3f} m, global_max={a5.get('global_max', float('nan')):.3f} m")
 
-    print("\nQEMU -Oz libm comparison (avg inst):")
+    print("\nQEMU -Oz libm vs. zero-libm comparison (64-pt avg inst):")
     for k, v in q_libm_oz.items():
-        print(f"  {k:20s}: libm={v[0]:8d}, nolibm={q_nolibm_oz[k][0]:8d}")
+        if k in q_nolibm_oz:
+            print(f"  {k:22s}: libm={v[0]:8d}, nolibm={q_nolibm_oz[k][0]:8d}")
+
+    print("\nCross-architecture footprint (MCU_GEO_NO_LIBM=1, -Oz):")
+    for key in [
+        "wmm2025_coarse", "wmm2025_sweet", "wmm2025_lossless", "mcu_geo_mag_elements",
+        "egm2008_tiny", "egm2008_sh", "egm2008_dct15", "egm2008_dct32",
+    ]:
+        s = sizes[key]
+        m7 = s["m7_nolibm"][2]
+        m4 = s["m4_nolibm"][2]
+        wa = s.get("wasm")
+        ho = s.get("host")
+        print(
+            f"  {key:22s}: M7={m7:7d} B | M4F={m4:7d} B | "
+            f"WASM={f'{wa:7d} B' if wa is not None else '    n/a'} | "
+            f"Host={f'{ho:7d} B' if ho is not None else '    n/a'}"
+        )
 
     print("\nOptional derived helper (mcu_geo_mag_elements):")
     me = sizes["mcu_geo_mag_elements"]
-    print(f"  M7 libm: {me['m7_libm']}, M7 zero-libm: {me['m7_nolibm']}, M4 zero-libm: {me['m4_nolibm']}")
+    qm = q_nolibm_oz["mcu_geo_mag_elements"]
+    qm2 = q_nolibm_o2["mcu_geo_mag_elements"]
+    print(
+        f"  M7 libm: {me['m7_libm']}, M7 zero-libm: {me['m7_nolibm']}, M4 zero-libm: {me['m4_nolibm']}, "
+        f"static stack: {me['static_stack_b']} B, dyn stack: {qm[2]} B, "
+        f"QEMU -Oz avg/max: {qm[0]}/{qm[1]} inst, -O2 avg: {qm2[0]} inst"
+    )
 
 
 if __name__ == "__main__":

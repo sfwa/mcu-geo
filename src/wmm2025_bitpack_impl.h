@@ -18,6 +18,7 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
 {
     float dts = (year - WMM_REF_YEAR) * WMM_SV_RATIO;
     lat_deg = mcu_geo_clamp_lat(lat_deg, 89.99f);
+    lon_deg = mcu_geo_wrap_lon_360(lon_deg);
 
     float slat = mcu_geo_sin_deg(lat_deg);
     float clat = mcu_geo_cos_deg(lat_deg);
@@ -37,6 +38,7 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
     float p_mm = 1.0f;
     float ratio_m = ar * ar * WMM_Q_MAIN;
     float br = 0.0f;
+    float bt_m0 = 0.0f;
     float bt_st = 0.0f;
     float bl_st = 0.0f;
     uint32_t pos = 0U;
@@ -52,14 +54,24 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
         }
         float p1 = p_mm;
         float p0 = 0.0f;
+        float dp1 = 0.0f;
+        float dp0 = 0.0f;
         float s_prev = 0.0f;
         float ratio = ratio_m;
         for (unsigned n = m; n <= WMM_NMAX; ++n) {
             float p = p1;
+            float dp = 0.0f;
             float s_nm = 0.0f;
             if (n > m) {
                 s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
-                p = ((float)(2U * n - 1U) * ct * p1 - s_prev * p0) / s_nm;
+                float f2n1 = (float)(2U * n - 1U);
+                p = (f2n1 * ct * p1 - s_prev * p0) / s_nm;
+                /* Order-0 derivative recurrence avoids O(1)-O(1) cancellation near +/-90 deg. */
+                if (m == 0U) {
+                    dp = (f2n1 * (ct * dp1 - st * p1) - s_prev * dp0) / s_nm;
+                    dp0 = dp1;
+                    dp1 = dp;
+                }
                 ratio *= ar;
             }
             float dp_st = (float)n * ct * p - s_nm * p1;
@@ -72,13 +84,17 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
                 float hv = m != 0U ? WMM_READ_COEFF(&pos, meta, dts) : 0.0f;
                 float rgc = ratio * (gv * cm + hv * sm);
                 br += (float)(n + 1U) * rgc * p;
-                bt_st -= rgc * dp_st;
-                bl_st += ratio * (float)m * (gv * sm - hv * cm) * p;
+                if (m == 0U) {
+                    bt_m0 -= rgc * dp;
+                } else {
+                    bt_st -= rgc * dp_st;
+                    bl_st += ratio * (float)m * (gv * sm - hv * cm) * p;
+                }
             }
         }
     }
 
-    float nc = -bt_st / st;
+    float nc = -bt_m0 - bt_st / st;
     float cr = st * clat + ct * slat;
     float sr = ct * clat - st * slat;
     out->north_nt = nc * cr + br * sr;
