@@ -11,6 +11,7 @@ int main(void);
 #define SYST_CSR (*(volatile uint32_t *)0xE000E010U)
 #define SYST_RVR (*(volatile uint32_t *)0xE000E014U)
 #define SYST_CVR (*(volatile uint32_t *)0xE000E018U)
+#define SCB_CCR  (*(volatile uint32_t *)0xE000ED14U)
 #define CPACR    (*(volatile uint32_t *)0xE000ED88U)
 
 static volatile uint32_t s_wraps;
@@ -103,6 +104,10 @@ __attribute__((noinline)) uint32_t qemu_stack_used(void)
 
 void Reset_Handler(void)
 {
+#ifdef MCU_GEO_QEMU_TRAP_UNALIGNED
+    SCB_CCR |= (1U << 3U); /* UNALIGN_TRP: trap any unaligned halfword/word access */
+    __asm__ volatile("dsb\n isb");
+#endif
 #if defined(__ARM_FP)
     CPACR |= (0xFU << 20U);
     __asm__ volatile("dsb\n isb");

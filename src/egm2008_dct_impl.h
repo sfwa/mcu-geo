@@ -4,7 +4,7 @@
  *
  * Uses:
  *   - Per-row uint32 bit offsets + sub-row uint16 checkpoint offsets (O(1) tile seek,
- *     walking at most DCT_SUB_STRIDE-1 tiles with Rice DC deltas and bit-length EG0 skips).
+ *     jumping over each intervening tile's AC payload in one addition via Rice-coded length).
  *   - On-the-fly 1D cosine basis via recurrence (zero DCT matrix LUT, zero 2D tile buffer).
  *   - Single-tile interior bilinear path and 2-tile single-axis seam paths by linearity of
  *     the separable IDCT; exact single-valued north/south pole constants.
@@ -64,27 +64,20 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
     unsigned start_tc = blk * DCT_SUB_STRIDE;
     for (unsigned t = start_tc; t < tc; ++t) {
         dc += mcu_geo_read_rice(DCT_BITS, &pos, DCT_K_DC);
-        if (mcu_geo_read_ubits(DCT_BITS, &pos, 1U) != 0U) {
-            unsigned lnz = (unsigned)mcu_geo_read_ubits(DCT_BITS, &pos, DCT_LNZ_BITS);
-            for (unsigned j = 0U; j < lnz; ++j) {
-                mcu_geo_skip_eg0(DCT_BITS, &pos);
-            }
-        }
+        pos += mcu_geo_read_urice(DCT_BITS, &pos, DCT_K_AC);
     }
 
     dc += mcu_geo_read_rice(DCT_BITS, &pos, DCT_K_DC);
     float sum = (float)dc * cy[0] * cx[0];
-    if (mcu_geo_read_ubits(DCT_BITS, &pos, 1U) != 0U) {
-        unsigned lnz = (unsigned)mcu_geo_read_ubits(DCT_BITS, &pos, DCT_LNZ_BITS);
-        unsigned idx = 0U;
-        for (unsigned d = 1U; d < 2U * DCT_B - 1U && idx < lnz; ++d) {
-            unsigned p0 = d < DCT_B ? 0U : d - (DCT_B - 1U);
-            unsigned p1 = d < DCT_B ? d : (DCT_B - 1U);
-            for (unsigned p = p0; p <= p1 && idx < lnz; ++p, ++idx) {
-                int32_t cv = mcu_geo_read_eg0(DCT_BITS, &pos);
-                if (cv != 0) {
-                    sum += (float)cv * cy[p] * cx[d - p];
-                }
+    uint32_t ac_bits = mcu_geo_read_urice(DCT_BITS, &pos, DCT_K_AC);
+    uint32_t end_pos = pos + ac_bits;
+    for (unsigned d = 1U; d < 2U * DCT_B - 1U && pos < end_pos; ++d) {
+        unsigned p0 = d < DCT_B ? 0U : d - (DCT_B - 1U);
+        unsigned p1 = d < DCT_B ? d : (DCT_B - 1U);
+        for (unsigned p = p0; p <= p1 && pos < end_pos; ++p) {
+            int32_t cv = mcu_geo_read_eg0(DCT_BITS, &pos);
+            if (cv != 0) {
+                sum += (float)cv * cy[p] * cx[d - p];
             }
         }
     }

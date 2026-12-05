@@ -37,7 +37,7 @@ jobs:
       - name: Run unit, Makefile, and generator tests (Clang)
         run: python3 tests/test_suite.py --host-only --require-generator-tests --cc clang
 
-      - name: Verify Makefile flag transition (NO_LIBM=0 -> 1) and header deps without clean
+      - name: Verify Makefile flag transition (NO_LIBM=0 -> 1), direct config-lib, and header deps
         run: |
           make all NO_LIBM=0
           make all NO_LIBM=1
@@ -45,6 +45,7 @@ jobs:
             echo "ERROR: libm symbols remained after NO_LIBM=0 -> 1 rebuild" >&2
             exit 1
           fi
+          make config-lib CFLAGS="-O2 -Iinclude"
           sleep 1
           touch src/data/egm2008_sh_data.h src/egm2008_dct_impl.h
           out="$(make all NO_LIBM=1)"
@@ -54,19 +55,19 @@ jobs:
           echo "$out" | grep -q 'src/egm2008_dct32.c'
 
   cortex-m:
-    name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+)
+    name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+, GCC + Clang)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Arm GNU toolchain and QEMU
+      - name: Install Arm GNU toolchain, Clang, and QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm make python3
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi clang qemu-system-arm make python3
 
-      - name: Verify zero-libm symbol isolation and run QEMU unit tests
-        run: python3 tests/test_suite.py --arm-only
+      - name: Verify zero-libm symbol isolation and run GCC + Clang QEMU unit tests (incl. UNALIGN_TRP)
+        run: python3 tests/test_suite.py --arm-only --require-arm-clang
 
       - name: Build Cortex-M7, Cortex-M4F, and Cortex-M0+ archives via Makefile
         run: |

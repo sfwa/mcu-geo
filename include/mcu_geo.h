@@ -38,7 +38,8 @@ extern "C" {
 
 /* Set to 1 on little-endian targets that permit unaligned 32-bit loads (e.g. Cortex-M7/M4F
  * with CCR.UNALIGN_TRP=0, x86, ARM64) to load packed bitstream words via a fixed 4-byte copy
- * instead of 4 byte loads.  Defaults to 0 (strictly aligned byte loads). */
+ * instead of aligned uint32_t word loads.  Defaults to 0 (4-byte-aligned uint32_t loads;
+ * firmware with CCR.UNALIGN_TRP=1 should still compile with -mno-unaligned-access). */
 #ifndef MCU_GEO_FAST_UNALIGNED_LE
 #define MCU_GEO_FAST_UNALIGNED_LE 0
 #endif

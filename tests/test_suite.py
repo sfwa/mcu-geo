@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Build and run sfwa/mcu-geo unit tests across host (x86_64 / arm64, libm, zero-libm,
-soft-sqrt, fast-unaligned-LE, ASan/UBSan), Makefile sequential & concurrent rebuilds,
-table-generator WMM validation / -O overflow guards / atomic staging / custom-q fidelity,
-and ARM Cortex-M (cross-compile symbol checks + bare-metal QEMU execution on Cortex-M7,
-Cortex-M4F, and FPU-less Cortex-M3)."""
+soft-sqrt, fast-unaligned-LE, ASan/UBSan), Makefile sequential/concurrent/pause-race/quote-hash
+builds, table-generator WMM validation / -O overflow & f32-bounds guards / atomic directory
+publication / fitted profiles / custom-q fidelity, and ARM Cortex-M (GCC + Clang cross-compile
+symbol checks + bare-metal QEMU execution including CCR.UNALIGN_TRP=1 alignment-trap tests)."""
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,6 +60,23 @@ def find_qemu_arm() -> str | None:
     if cand.exists():
         return str(cand)
     return shutil.which("qemu-system-arm")
+
+
+def find_arm_clang(tmp: Path) -> str | None:
+    cand = shutil.which("clang")
+    if not cand:
+        return None
+    probe_c = tmp / "_arm_probe.c"
+    probe_o = tmp / "_arm_probe.o"
+    probe_c.write_text("int probe(void) { return 0; }\n", encoding="ascii")
+    res = subprocess.run(
+        [
+            cand, "--target=arm-none-eabi", "-mcpu=cortex-m7", "-mthumb",
+            "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard", "-c", str(probe_c), "-o", str(probe_o),
+        ],
+        capture_output=True,
+    )
+    return cand if res.returncode == 0 else None
 
 
 def run_host_tests(tmp: Path, cc: str) -> None:
@@ -118,15 +138,31 @@ def _check_no_libm_syms(archive: Path) -> None:
 
 
 def run_makefile_tests(tmp: Path, cc: str) -> None:
-    """Verify Makefile honors sequential & concurrent flag transitions without cleaning
-    and generates header dependency files (.d)."""
+    """Verify Makefile sequential & concurrent transitions, warm pause race under lock,
+    quote-safe flag hashing, CFLAGS overrides without -MMD, direct config-lib, and .d deps."""
     if not shutil.which("make") or not shutil.which("nm"):
         print("[SKIP] make/nm not available for Makefile rebuild checks")
         return
     build_dir = tmp / "mk_host"
     base_cmd = ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={build_dir}"]
 
-    # 1. Sequential NO_LIBM=0 -> NO_LIBM=1 without cleaning
+    # 1. Quote-safe flag hashing (-include "config debug.h" != -include configdebug.h)
+    p1 = subprocess.check_output(
+        base_cmd + ['EXTRA_CFLAGS=-include "config debug.h"', "print-config-lib"], text=True
+    ).strip()
+    p2 = subprocess.check_output(
+        base_cmd + ["EXTRA_CFLAGS=-include configdebug.h", "print-config-lib"], text=True
+    ).strip()
+    assert p1 != p2, f"Quote collision in Makefile config ID: {p1} == {p2}"
+
+    # 2. Ordinary CFLAGS override without -MMD + direct config-lib target
+    ovr_dir = tmp / "mk_ovr"
+    ovr_cmd = ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={ovr_dir}", "CFLAGS=-O2 -Iinclude"]
+    subprocess.check_call(ovr_cmd + ["config-lib"], stdout=subprocess.DEVNULL)
+    ovr_lib = Path(subprocess.check_output(ovr_cmd + ["print-config-lib"], text=True).strip())
+    assert ovr_lib.exists() and not (ovr_dir / "libmcu_geo.a").exists()
+
+    # 3. Sequential NO_LIBM=0 -> NO_LIBM=1 without cleaning + .d dependency check
     subprocess.check_call(base_cmd + ["all", "NO_LIBM=0"], stdout=subprocess.DEVNULL)
     archive = build_dir / "libmcu_geo.a"
     assert archive.exists()
@@ -140,12 +176,28 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
     subprocess.check_call(base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL)
     _check_no_libm_syms(archive)
 
-    # 2. Repeat NO_LIBM=1 -> must be a clean no-op
+    # 4. Repeat NO_LIBM=1 -> zero recompilation
     repeat_out = subprocess.check_output(base_cmd + ["all", "NO_LIBM=1"], text=True)
     if " -c " in repeat_out:
         raise AssertionError(f"Makefile repeated build unexpectedly recompiled:\n{repeat_out}")
 
-    # 3. Concurrent builds sharing the same BUILD dir must never publish a corrupted/stale archive
+    # 5. Warm-build pause-and-resume race: hold .lock while NO_LIBM=1 enters publish-host,
+    #    publish NO_LIBM=0 under the lock, release .lock -> NO_LIBM=1 MUST republish cleanly!
+    lock = build_dir / ".lock"
+    os.mkdir(lock)
+    proc = subprocess.Popen(
+        base_cmd + ["all", "NO_LIBM=1"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+    )
+    time.sleep(0.2)
+    cfg0 = Path(subprocess.check_output(base_cmd + ["NO_LIBM=0", "print-config-lib"], text=True).strip())
+    shutil.copy2(cfg0, archive)
+    (build_dir / ".active").write_text(cfg0.parent.name.removeprefix("cfg-") + "\n", encoding="ascii")
+    os.rmdir(lock)
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, f"Warm pause race failed: {err}"
+    _check_no_libm_syms(archive)
+
+    # 6. Concurrent cold builds sharing the same BUILD dir
     race_dir = tmp / "mk_race"
     for r in range(3):
         if race_dir.exists():
@@ -162,19 +214,18 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
         _, e1 = p1.communicate()
         assert p0.returncode == 0, f"concurrent round {r} NO_LIBM=0 failed: {e0}"
         assert p1.returncode == 0, f"concurrent round {r} NO_LIBM=1 failed: {e1}"
-        # Subsequent make NO_LIBM=1 must always guarantee a pure zero-libm archive
         subprocess.check_call(
             ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={race_dir}", "all", "NO_LIBM=1"],
             stdout=subprocess.DEVNULL,
         )
         _check_no_libm_syms(race_dir / "libmcu_geo.a")
 
-    print(f"[PASS] {'makefile':28s}: sequential, concurrent race, .d deps, and idempotency verified")
+    print(f"[PASS] {'makefile':28s}: quote-hash, CFLAGS override, warm pause race & concurrent builds verified")
 
 
 def run_generator_tests(tmp: Path, cc: str, require: bool) -> None:
-    """Verify generate_tables.py WMM parser (including multi-row lines), python -O overflow
-    exceptions, atomic header staging, fitted tiny grid, and benchmark custom-table fidelity."""
+    """Verify generate_tables.py WMM parser, python -O limits & float32/int32 bounds,
+    atomic directory publication under concurrency, fitted profiles, and custom-q fidelity."""
     spec = importlib.util.spec_from_file_location("generate_tables", ROOT / "tools" / "generate_tables.py")
     assert spec and spec.loader
     try:
@@ -190,7 +241,7 @@ def run_generator_tests(tmp: Path, cc: str, require: bool) -> None:
     pairs = [(n, m) for n in range(1, 13) for m in range(0, n + 1)]
     assert len(pairs) == 90
 
-    # 1. Valid C initializer with spaces after '{' and before '}' (must NOT drop (1, 0)!)
+    # 1. Valid C initializer with spaces after '{' and before '}'
     c_items = [
         f"{{ {n}, {m}, {-29351.8 if (n, m) == (1, 0) else 1.5}, 0.0, 12.0, 0.0 }},"
         for n, m in pairs
@@ -198,9 +249,9 @@ def run_generator_tests(tmp: Path, cc: str, require: bool) -> None:
     p_valid_c = tmp / "valid_c.inc"
     p_valid_c.write_text("\n".join(c_items) + "\n", encoding="ascii")
     g, _, _, _ = mod.load_wmm(p_valid_c)
-    assert abs(g[1, 0] - (-29351.8)) < 1e-9, f"Expected g[1,0]=-29351.8, got {g[1, 0]}"
+    assert abs(g[1, 0] - (-29351.8)) < 1e-9
 
-    # 2. Valid C initializer with MULTIPLE rows on one line and multi-line formatted row
+    # 2. Valid C initializer with multiple rows on one line
     multi_lines = [f"{c_items[i]}  {c_items[i + 1]}" for i in range(0, len(c_items), 2)]
     p_multi_c = tmp / "valid_multi_c.inc"
     p_multi_c.write_text("/* multi-row C table */\n" + "\n".join(multi_lines) + "\n", encoding="ascii")
@@ -255,23 +306,31 @@ def run_generator_tests(tmp: Path, cc: str, require: bool) -> None:
         else:
             raise AssertionError(f"load_wmm unexpectedly accepted {label}")
 
-    # 5. Verify python -O STILL raises ValueError on uint16 checkpoint overflow, EG0 overflow, and bad q
+    # 5. Verify python -O enforces ALL numeric/encoding limits (including 1e100 & 1e-45 f32 bounds)
     opt_check = f"""
 import sys
 import numpy as np
 sys.path.insert(0, {str(ROOT / 'tools')!r})
 import generate_tables as gt
 
-# (a) Non-positive / non-finite q rejected under -O
-for bad_q in (0.0, -1.0, float('nan'), float('inf')):
+# (a) Non-positive, non-finite, float32-overflow (1e100), and float32-underflow (1e-45) q rejected under -O
+for bad_q in (0.0, -1.0, float('nan'), float('inf'), 1e100, 1e-45):
     try:
-        gt.generate_egm2008_dct('t.h', 'G', 'p', 'c', np.zeros((15, 30)), 15, 15, bad_q, 1, 8, 0.0, 0.0)
+        gt.generate_egm2008_dct('t.h', 'G', 'p', 'c', np.zeros((15, 30)), 15, 15, bad_q, 1, 0.0, 0.0)
     except ValueError:
         pass
     else:
         raise SystemExit(f'accepted bad_q={{bad_q}} under -O')
 
-# (b) EG0 overflow (z > 11) rejected under -O
+# (b) Coefficient overflow before int32 narrowing rejected under -O
+try:
+    gt.generate_egm2008_dct('t.h', 'G', 'p', 'c', np.full((15, 30), 1e10), 15, 15, 1.0, 1, 0.0, 0.0)
+except ValueError:
+    pass
+else:
+    raise SystemExit('accepted int32 overflow under -O')
+
+# (c) EG0 overflow (z > 11) rejected under -O
 bw = gt.BitWriter()
 try:
     bw.push_eg0(5000)
@@ -280,11 +339,11 @@ except ValueError:
 else:
     raise SystemExit('push_eg0(5000) accepted under -O')
 
-# (c) uint16 sub-row checkpoint overflow (> 65535 bits in one tile row) rejected under -O
+# (d) uint16 sub-row checkpoint overflow (> 65535 bits in one tile row) rejected under -O
 rng = np.random.default_rng(7)
 noisy = rng.uniform(-100.0, 100.0, size=(32, 32 * 45))
 try:
-    gt.generate_egm2008_dct('dct32.h', 'G', 'p', 'c', noisy, 32, 32, 0.25, 9, 10, 0.0, 0.0)
+    gt.generate_egm2008_dct('dct32.h', 'G', 'p', 'c', noisy, 32, 32, 0.25, 9, 0.0, 0.0)
 except ValueError as exc:
     assert '65535' in str(exc), str(exc)
 else:
@@ -292,31 +351,54 @@ else:
 """
     subprocess.check_call([sys.executable, "-O", "-c", opt_check])
 
-    # 6. Verify atomic header staging leaves pre-existing headers untouched when a later model fails
-    stage_dir = tmp / "stage_atomic"
-    stage_dir.mkdir()
-    sentinel = stage_dir / "wmm2025_coarse_data.h"
-    sentinel.write_text("ORIGINAL_SENTINEL\n", encoding="ascii")
-    try:
-        # Simulate failing commit (non-ASCII content on second header fails render_header before commit)
-        staged = [mod.generate_wmm_coarse(g, g * 0, g * 0, g * 0)]
-        mod.generate_egm2008_dct("bad.h", "G", "p", "c", np.zeros((15, 30)), 15, 15, -2.0, 1, 8, 0.0, 0.0)
-        mod.commit_staged_headers(stage_dir, staged)
-    except ValueError:
-        pass
-    assert sentinel.read_text(encoding="ascii") == "ORIGINAL_SENTINEL\n"
+    # 6. Verify atomic directory-swap publication never produces a mixture under concurrent writers
+    pub_dir = tmp / "atomic_pub"
+    names = [f"h{i}.h" for i in range(7)]
+    mod.commit_staged_headers(pub_dir, [(n, "GEN_0\n") for n in names])
+    errors: list[Exception] = []
 
-    # 7. Verify fitted tiny grid keeps fixed poles and improves RMS on a synthetic 5' field
+    def writer(tag: str) -> None:
+        try:
+            for k in range(15):
+                mod.commit_staged_headers(pub_dir, [(n, f"{tag}_{k}\n") for n in names])
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=writer, args=("PROF_A",))
+    t2 = threading.Thread(target=writer, args=("PROF_B",))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert not errors, f"Concurrent atomic publish failed: {errors}"
+    final_vals = {(pub_dir / n).read_text(encoding="ascii") for n in names}
+    assert len(final_vals) == 1, f"Mixed table generation published! {final_vals}"
+
+    # Also verify symlink-backed atomic switch
+    gen0 = tmp / ".sym_pub.gen.0"
+    gen0.mkdir()
+    for n in names:
+        (gen0 / n).write_text("SYM_0\n", encoding="ascii")
+    sym_pub = tmp / "sym_pub"
+    os.symlink(gen0.name, sym_pub)
+    mod.commit_staged_headers(sym_pub, [(n, "SYM_1\n") for n in names])
+    assert sym_pub.is_symlink()
+    assert {(sym_pub / n).read_text(encoding="ascii") for n in names} == {"SYM_1\n"}
+
+    # 7. Verify fitted tiny & fitted DCT15 preserve fixed poles
     lat5 = 90.0 - np.arange(2161, dtype=np.float64)[:, None] / 12.0
     lon5 = np.arange(4320, dtype=np.float64)[None, :] / 12.0
     synth5 = 40.0 * np.sin(np.deg2rad(2.0 * lat5)) * np.cos(np.deg2rad(3.0 * lon5)) + 15.0 * np.sin(np.deg2rad(lat5))
     synth5[0, :] = 14.898
     synth5[2160, :] = -30.150
-    fitted = mod.fit_egm2008_tiny_grid(synth5)
-    assert fitted.shape == (13, 24)
-    assert abs(float(fitted[0, 0]) - 14.898) < 1e-9 and abs(float(fitted[12, 0]) - (-30.150)) < 1e-9
+    fitted_tiny = mod.fit_egm2008_tiny_grid(synth5)
+    assert fitted_tiny.shape == (13, 24)
+    assert abs(float(fitted_tiny[0, 0]) - 14.898) < 1e-9 and abs(float(fitted_tiny[12, 0]) - (-30.150)) < 1e-9
+    fitted_d15 = mod.fit_egm2008_dct15_grid(synth5)
+    assert fitted_d15.shape == (360, 720)
+    assert abs(float(fitted_d15[0, 0]) - 14.898) < 1e-9
 
-    # 8. Verify benchmark.py compiled-table helper tracks a nondefault custom DCT15 table (q=16 vs default)
+    # 8. Verify benchmark.py compiled-table helper tracks a nondefault custom DCT15 table (q=16)
     bench_spec = importlib.util.spec_from_file_location("benchmark", ROOT / "tools" / "benchmark.py")
     assert bench_spec and bench_spec.loader
     bench_mod = importlib.util.module_from_spec(bench_spec)
@@ -327,28 +409,27 @@ else:
     custom_dir.mkdir()
     for h in (ROOT / "src" / "data").glob("*.h"):
         shutil.copy2(h, custom_dir / h.name)
-    # Replace egm2008_dct15_data.h with a synthetic constant +32.0 m table (q=16 -> DC=30)
     const_grid = np.full((360, 720), 32.0, dtype=np.float64)
     fn15, hdr15 = mod.generate_egm2008_dct(
         "egm2008_dct15_data.h", "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15",
         "Synthetic q=16 test table.", const_grid, lat_steps=360, B=15, q=16.0,
-        sub_stride=8, lnz_bits=8, npole_m=32.0, spole_m=32.0,
+        sub_stride=8, npole_m=32.0, spole_m=32.0,
     )
     (custom_dir / fn15).write_text(hdr15, encoding="ascii")
     lib_custom = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=custom_dir, with_helper=True)
-    import ctypes
     f_ptr = ctypes.POINTER(ctypes.c_double)
     grid_out = np.empty((361, 720), dtype=np.float64)
     lib_custom.bench_eval_dct15_grid.argtypes = [f_ptr]
     lib_custom.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
-    assert float(np.max(np.abs(grid_out - 32.0))) < 1e-3, f"Custom DCT15 table not reflected: min={grid_out.min()}, max={grid_out.max()}"
+    assert float(np.max(np.abs(grid_out - 32.0))) < 1e-3
 
-    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O limits, staging, fitted tiny, custom-q verified")
+    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O/f32 limits, atomic swap, fitted profiles & custom-q verified")
 
 
 def run_qemu_target(
-    tmp: Path, gcc: str, qemu: str, label: str, machine: str, cpu_flags: list[str],
-    no_libm: int, no_hw_sqrt: int, fast_unaligned: int = 0,
+    tmp: Path, link_gcc: str, compile_cc: str, qemu: str, label: str, machine: str,
+    compile_flags: list[str], link_cpu_flags: list[str], no_libm: int, no_hw_sqrt: int,
+    fast_unaligned: int = 0, trap_unaligned: bool = False, expect_fault: bool = False,
 ) -> None:
     elf = tmp / f"qemu_{label}.elf"
     extra_defs = [
@@ -359,32 +440,34 @@ def run_qemu_target(
     objs = []
 
     startup_o = tmp / f"qemu_{label}_startup.o"
-    subprocess.check_call([
-        gcc, *cpu_flags, "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
-        "-Wall", "-Wextra", "-Werror",
-        "-ffunction-sections", "-fdata-sections",
-        "-c", str(ROOT / "tools" / "qemu" / "startup.c"), "-o", str(startup_o),
-    ])
+    startup_cmd = [
+        link_gcc, *link_cpu_flags, "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
+        "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
+    ]
+    if trap_unaligned:
+        startup_cmd.append("-DMCU_GEO_QEMU_TRAP_UNALIGNED")
+    startup_cmd += ["-c", str(ROOT / "tools" / "qemu" / "startup.c"), "-o", str(startup_o)]
+    subprocess.check_call(startup_cmd)
     objs.append(str(startup_o))
 
     for s in SRCS:
         o = tmp / f"qemu_{label}_{s.stem}.o"
         subprocess.check_call([
-            gcc, *cpu_flags, "-Oz", "-ffunction-sections", "-fdata-sections",
+            compile_cc, *compile_flags, "-ffunction-sections", "-fdata-sections",
             *STRICT_FLAGS, *extra_defs, "-c", str(s), "-o", str(o),
         ])
         objs.append(str(o))
 
     test_o = tmp / f"qemu_{label}_test.o"
     subprocess.check_call([
-        gcc, *cpu_flags, "-Oz", "-ffunction-sections", "-fdata-sections",
+        compile_cc, *compile_flags, "-ffunction-sections", "-fdata-sections",
         *STRICT_FLAGS, *extra_defs, "-DMCU_GEO_QEMU_TEST",
         "-c", str(ROOT / "tests" / "test_mcu_geo.c"), "-o", str(test_o),
     ])
     objs.append(str(test_o))
 
     link_cmd = [
-        gcc, *cpu_flags, "-Oz", "-nostartfiles",
+        link_gcc, *link_cpu_flags, "-Oz", "-nostartfiles",
         f"-T{ROOT / 'tools' / 'qemu' / 'link.ld'}",
         "-Wl,--gc-sections", "-Wl,--no-warn-rwx-segments",
         *objs,
@@ -403,12 +486,17 @@ def run_qemu_target(
         "-kernel", str(elf),
     ], capture_output=True, text=True, timeout=60, check=True)
     out = (res.stdout + res.stderr).strip()
+    if expect_fault:
+        if "FAULT" not in out:
+            raise AssertionError(f"QEMU {label} expected FAULT under CCR.UNALIGN_TRP=1, got:\n{out}")
+        print(f"[PASS] qemu {label:24s} ({machine}): verified CCR.UNALIGN_TRP=1 traps ({out})")
+        return
     if "MCU_GEO_QEMU_PASS" not in out or "FAULT" in out or "FAIL" in out:
         raise AssertionError(f"QEMU {label} ({machine}) failed:\n{out}")
     print(f"[PASS] qemu {label:24s} ({machine}): {out}")
 
 
-def run_arm_checks(tmp: Path, require_arm: bool) -> None:
+def run_arm_checks(tmp: Path, require_arm: bool, require_arm_clang: bool) -> None:
     arm_bin = find_arm_toolchain()
     if arm_bin is None:
         if require_arm:
@@ -468,12 +556,31 @@ def run_arm_checks(tmp: Path, require_arm: bool) -> None:
         print("[SKIP] qemu-system-arm not found")
         return
 
-    run_qemu_target(tmp, gcc, qemu, "m7-nolibm", "mps2-an500", ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard"], no_libm=1, no_hw_sqrt=0)
-    run_qemu_target(tmp, gcc, qemu, "m7-nolibm-fastle", "mps2-an500", ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard"], no_libm=1, no_hw_sqrt=0, fast_unaligned=1)
-    run_qemu_target(tmp, gcc, qemu, "m7-libm", "mps2-an500", ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard"], no_libm=0, no_hw_sqrt=0)
-    run_qemu_target(tmp, gcc, qemu, "m4f-nolibm", "mps2-an386", ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"], no_libm=1, no_hw_sqrt=0)
-    run_qemu_target(tmp, gcc, qemu, "m4f-libm", "mps2-an386", ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"], no_libm=0, no_hw_sqrt=0)
-    run_qemu_target(tmp, gcc, qemu, "m3-softfloat-nolibm", "mps2-an385", ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"], no_libm=1, no_hw_sqrt=1)
+    m7_cpu = ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard"]
+    m4_cpu = ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"]
+    m3_cpu = ["-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft"]
+
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-nolibm", "mps2-an500", [*m7_cpu, "-Oz"], m7_cpu, no_libm=1, no_hw_sqrt=0)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-nolibm-fastle", "mps2-an500", [*m7_cpu, "-Oz"], m7_cpu, no_libm=1, no_hw_sqrt=0, fast_unaligned=1)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-nolibm-trap-Oz", "mps2-an500", [*m7_cpu, "-Oz"], m7_cpu, no_libm=1, no_hw_sqrt=0, trap_unaligned=True)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-nolibm-trap-O2", "mps2-an500", [*m7_cpu, "-O2"], m7_cpu, no_libm=1, no_hw_sqrt=0, trap_unaligned=True)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-fastle-trap-neg", "mps2-an500", [*m7_cpu, "-Oz"], m7_cpu, no_libm=1, no_hw_sqrt=0, fast_unaligned=1, trap_unaligned=True, expect_fault=True)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m7-libm", "mps2-an500", [*m7_cpu, "-Oz"], m7_cpu, no_libm=0, no_hw_sqrt=0)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m4f-nolibm", "mps2-an386", [*m4_cpu, "-Oz"], m4_cpu, no_libm=1, no_hw_sqrt=0)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m4f-libm", "mps2-an386", [*m4_cpu, "-Oz"], m4_cpu, no_libm=0, no_hw_sqrt=0)
+    run_qemu_target(tmp, gcc, gcc, qemu, "m3-softfloat-nolibm", "mps2-an385", [*m3_cpu, "-Oz"], m3_cpu, no_libm=1, no_hw_sqrt=1)
+
+    # 4. ARM Clang alignment-trap tests (CCR.UNALIGN_TRP=1, both -Oz and -O2, with and without -mno-unaligned-access)
+    arm_clang = find_arm_clang(tmp)
+    if arm_clang is None:
+        if require_arm_clang:
+            raise RuntimeError("ARM-capable clang not found (--require-arm-clang)")
+        print("[SKIP] ARM-capable clang not found for Cortex-M7 Clang alignment-trap tests")
+        return
+    clang_m7 = ["--target=arm-none-eabi", *m7_cpu, "-fshort-enums"]
+    run_qemu_target(tmp, gcc, arm_clang, qemu, "m7-clang-Oz-trap", "mps2-an500", [*clang_m7, "-Oz"], m7_cpu, no_libm=1, no_hw_sqrt=0, trap_unaligned=True)
+    run_qemu_target(tmp, gcc, arm_clang, qemu, "m7-clang-O2-trap", "mps2-an500", [*clang_m7, "-O2"], m7_cpu, no_libm=1, no_hw_sqrt=0, trap_unaligned=True)
+    run_qemu_target(tmp, gcc, arm_clang, qemu, "m7-clang-Oz-noalign", "mps2-an500", [*clang_m7, "-Oz", "-mno-unaligned-access"], m7_cpu, no_libm=1, no_hw_sqrt=0, trap_unaligned=True)
 
 
 def main() -> int:
@@ -483,6 +590,8 @@ def main() -> int:
     ap.add_argument("--arm-only", action="store_true", help="Run only ARM Cortex-M builds and QEMU tests")
     ap.add_argument("--require-generator-tests", action="store_true",
                     help="Fail instead of skipping if numpy/scipy are unavailable for generator tests")
+    ap.add_argument("--require-arm-clang", action="store_true",
+                    help="Fail instead of skipping if ARM-capable clang is unavailable")
     args = ap.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="mcu_geo_test_") as td:
@@ -492,7 +601,7 @@ def main() -> int:
             run_makefile_tests(tmp, args.cc)
             run_generator_tests(tmp, args.cc, require=args.require_generator_tests)
         if not args.host_only:
-            run_arm_checks(tmp, require_arm=args.arm_only)
+            run_arm_checks(tmp, require_arm=args.arm_only, require_arm_clang=args.require_arm_clang)
     return 0
 
 

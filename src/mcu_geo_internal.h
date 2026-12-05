@@ -20,7 +20,7 @@
 #if MCU_GEO_NO_LIBM
 
 /* sin(pi * x) with x in half-turns (deg / 180).  Degree-9 odd minimax polynomial on [-0.5, 0.5],
- * peak float32 absolute error <= 1.8e-7 on reduced inputs (callers reduce longitude into [0, 360)). */
+ * peak float32 absolute error <= 1.9e-7 on reduced inputs (1.87e-7 exhaustive non-FMA). */
 static float mcu_geo_sin_ht(float x)
 {
     int32_t k = (int32_t)(x + (x >= 0.0f ? 0.5f : -0.5f));
@@ -217,28 +217,32 @@ static inline float mcu_geo_wrap_lon_360(float lon_deg)
     return mcu_geo_wrap_lon_360_large(lon_deg);
 }
 
-/* ---- Bitstream helpers (all packed arrays include 3 trailing zero guard bytes) ----------- */
+/* ---- Bitstream helpers (all packed uint32_t arrays include 1 trailing zero guard word) --- */
 
-/* Peek at least 25 valid LSB-first bits starting at bit offset `pos`. */
-static inline uint32_t mcu_geo_peek25(const uint8_t *buf, uint32_t pos)
+/* Peek at least 25 valid LSB-first bits starting at bit offset `pos`.
+ * Default path uses two naturally aligned uint32_t loads (safe even under CCR.UNALIGN_TRP=1
+ * and big-endian targets); opt-in MCU_GEO_FAST_UNALIGNED_LE=1 uses a single 4-byte copy. */
+static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
 {
-    uint32_t bi = pos >> 3U;
-    unsigned sh = (unsigned)(pos & 7U);
-    uint32_t v;
 #if MCU_GEO_FAST_UNALIGNED_LE && (defined(__GNUC__) || defined(__clang__)) &&                     \
     defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                     \
     (defined(__ARM_FEATURE_UNALIGNED) || defined(__x86_64__) || defined(__i386__) ||              \
      defined(__aarch64__) || defined(__wasm__))
-    __builtin_memcpy(&v, buf + bi, sizeof(v));
+    const uint8_t *bytes = (const uint8_t *)buf;
+    uint32_t v;
+    __builtin_memcpy(&v, bytes + (pos >> 3U), sizeof(v));
+    return v >> (unsigned)(pos & 7U);
 #else
-    v = (uint32_t)buf[bi] | ((uint32_t)buf[bi + 1U] << 8U) |
-        ((uint32_t)buf[bi + 2U] << 16U) | ((uint32_t)buf[bi + 3U] << 24U);
+    uint32_t wi = pos >> 5U;
+    unsigned sh = (unsigned)(pos & 31U);
+    uint32_t lo = buf[wi];
+    uint32_t hi = buf[wi + 1U];
+    return (lo >> sh) | ((hi << (31U - sh)) << 1U);
 #endif
-    return v >> sh;
 }
 
 /* Read a signed two's-complement w-bit integer (1 <= w <= 24) in O(1), UB-free. */
-static inline int32_t mcu_geo_read_sbits(const uint8_t *buf, uint32_t *pos, unsigned w)
+static inline int32_t mcu_geo_read_sbits(const uint32_t *buf, uint32_t *pos, unsigned w)
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
     *pos += w;
@@ -263,7 +267,7 @@ static inline unsigned mcu_geo_ctz32(uint32_t v)
 }
 
 /* Read an unsigned w-bit integer (1 <= w <= 24). */
-static inline uint32_t mcu_geo_read_ubits(const uint8_t *buf, uint32_t *pos, unsigned w)
+static inline uint32_t mcu_geo_read_ubits(const uint32_t *buf, uint32_t *pos, unsigned w)
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
     *pos += w;
@@ -276,8 +280,8 @@ static inline int32_t mcu_geo_unzigzag(uint32_t u)
     return (int32_t)((u >> 1U) ^ (0U - (u & 1U)));
 }
 
-/* Read signed Golomb-Rice value (unary 1s terminated by 0, followed by k LSB-first bits). */
-static inline int32_t mcu_geo_read_rice(const uint8_t *buf, uint32_t *pos, unsigned k)
+/* Read unsigned Golomb-Rice value (unary 1s terminated by 0, followed by k LSB-first bits). */
+static inline uint32_t mcu_geo_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     uint32_t qv = 0U;
     for (;;) {
@@ -292,25 +296,24 @@ static inline int32_t mcu_geo_read_rice(const uint8_t *buf, uint32_t *pos, unsig
         *pos += 25U;
     }
     uint32_t rem = k ? mcu_geo_read_ubits(buf, pos, k) : 0U;
-    return mcu_geo_unzigzag((qv << k) | rem);
+    return (qv << k) | rem;
+}
+
+/* Read signed Golomb-Rice value (zigzag-encoded). */
+static inline int32_t mcu_geo_read_rice(const uint32_t *buf, uint32_t *pos, unsigned k)
+{
+    return mcu_geo_unzigzag(mcu_geo_read_urice(buf, pos, k));
 }
 
 /* Read signed Exp-Golomb order-0 value (z leading 0s, a 1, then z LSB-first remainder bits).
- * Requires z <= 12 (|val| <= 4095, guaranteed by generator). */
-static inline int32_t mcu_geo_read_eg0(const uint8_t *buf, uint32_t *pos)
+ * Requires z <= 11 (guaranteed by generator). */
+static inline int32_t mcu_geo_read_eg0(const uint32_t *buf, uint32_t *pos)
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
     unsigned z = mcu_geo_ctz32(v);
     uint32_t rem = (v >> (z + 1U)) & ((1U << z) - 1U);
     *pos += 2U * z + 1U;
     return mcu_geo_unzigzag(((1U << z) | rem) - 1U);
-}
-
-/* Skip one Exp-Golomb order-0 value by bit length without reconstructing the signed integer. */
-static inline void mcu_geo_skip_eg0(const uint8_t *buf, uint32_t *pos)
-{
-    unsigned z = mcu_geo_ctz32(mcu_geo_peek25(buf, *pos));
-    *pos += 2U * z + 1U;
 }
 
 /* Reconstruct float 2^(exp_bias - 127) via IEEE-754 bit pattern. */

@@ -746,17 +746,15 @@ void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
                 tile[i] = 0.0;
             }}
             tile[0] = (double)dc * q;
-            if (mcu_geo_read_ubits(egm2008_dct32_bits, &pos, 1U) != 0U) {{
-                unsigned lnz = (unsigned)mcu_geo_read_ubits(egm2008_dct32_bits, &pos, EGM2008_DCT32_LNZ_BITS);
-                unsigned idx = 0U;
-                for (unsigned d = 1U; d < 2U * B - 1U && idx < lnz; ++d) {{
-                    unsigned p0 = d < B ? 0U : d - (B - 1U);
-                    unsigned p1 = d < B ? d : (B - 1U);
-                    for (unsigned p = p0; p <= p1 && idx < lnz; ++p, ++idx) {{
-                        int32_t cv = mcu_geo_read_eg0(egm2008_dct32_bits, &pos);
-                        if (cv != 0) {{
-                            tile[p * B + (d - p)] = (double)cv * q;
-                        }}
+            uint32_t ac_bits = mcu_geo_read_urice(egm2008_dct32_bits, &pos, EGM2008_DCT32_K_AC);
+            uint32_t end_pos = pos + ac_bits;
+            for (unsigned d = 1U; d < 2U * B - 1U && pos < end_pos; ++d) {{
+                unsigned p0 = d < B ? 0U : d - (B - 1U);
+                unsigned p1 = d < B ? d : (B - 1U);
+                for (unsigned p = p0; p <= p1 && pos < end_pos; ++p) {{
+                    int32_t cv = mcu_geo_read_eg0(egm2008_dct32_bits, &pos);
+                    if (cv != 0) {{
+                        tile[p * B + (d - p)] = (double)cv * q;
                     }}
                 }}
             }}
