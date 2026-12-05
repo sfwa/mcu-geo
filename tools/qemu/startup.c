@@ -102,11 +102,11 @@ void Reset_Handler(void)
     CPACR |= (0xFU << 20U);
     __asm__ volatile("dsb\n isb");
 #endif
-    uint32_t *src = &_sidata;
-    for (uint32_t *dst = &_sdata; dst < &_edata; ++dst) {
+    const volatile uint32_t *src = &_sidata;
+    for (volatile uint32_t *dst = &_sdata; dst < &_edata; ++dst) {
         *dst = *src++;
     }
-    for (uint32_t *dst = &_sbss; dst < &_ebss; ++dst) {
+    for (volatile uint32_t *dst = &_sbss; dst < &_ebss; ++dst) {
         *dst = 0U;
     }
     (void)main();

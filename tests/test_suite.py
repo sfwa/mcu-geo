@@ -86,7 +86,8 @@ def run_qemu_target(
 
     startup_o = tmp / f"qemu_{label}_startup.o"
     subprocess.check_call([
-        gcc, *cpu_flags, "-Os", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        gcc, *cpu_flags, "-Os", "-std=c11", "-ffreestanding", "-fno-tree-loop-distribute-patterns",
+        "-Wall", "-Wextra", "-Werror",
         "-ffunction-sections", "-fdata-sections",
         "-c", str(ROOT / "tools" / "qemu" / "startup.c"), "-o", str(startup_o),
     ])
