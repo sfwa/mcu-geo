@@ -131,7 +131,7 @@ make                        # build host build/host/libmcu_geo.a (uses libm)
 make NO_LIBM=1              # build zero-libm host library
 make arm NO_LIBM=1          # build Cortex-M7 zero-libm archive and print sizes
 make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 NO_LIBM=1
-make test                   # host (libm, zero-libm, soft-sqrt, ASan/UBSan) + ARM M4F/M7/M0+ checks
+make test                   # host (libm, zero-libm, soft-sqrt, ASan/UBSan) + ARM M4F/M7/M0+ checks + QEMU M7/M4F/M3 tests
 ```
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`):

@@ -1,28 +1,64 @@
 /*
  * Unit and edge-case tests for sfwa/mcu-geo.  MIT licence.
+ *
+ * Builds both on host (standard libc) and bare-metal Cortex-M under QEMU
+ * (-DMCU_GEO_QEMU_TEST, linked with tools/qemu/startup.c).
  */
 #include "mcu_geo.h"
 
+#ifdef MCU_GEO_QEMU_TEST
+void qemu_print(const char *s);
+void qemu_print_u64(uint64_t v);
+
+static int test_isfinite(float x)
+{
+    union {
+        float f;
+        uint32_t u;
+    } v;
+    v.f = x;
+    return ((v.u >> 23U) & 0xffU) != 0xffU;
+}
+
+static float test_fabsf(float x)
+{
+    return x < 0.0f ? -x : x;
+}
+#else
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
+#define test_isfinite(x) isfinite(x)
+#define test_fabsf(x)    fabsf(x)
+#endif
 
 static int failures = 0;
 
 static void check_near(const char *label, float actual, float expected, float tol)
 {
-    float err = fabsf(actual - expected);
-    if (!isfinite(actual) || err > tol) {
+    float err = test_fabsf(actual - expected);
+    if (!test_isfinite(actual) || err > tol) {
+#ifdef MCU_GEO_QEMU_TEST
+        qemu_print("FAIL ");
+        qemu_print(label);
+        qemu_print("\n");
+#else
         fprintf(stderr, "FAIL %s: actual=%.6f expected=%.6f err=%.6f tol=%.6f\n",
                 label, (double)actual, (double)expected, (double)err, (double)tol);
+#endif
         failures++;
     }
 }
 
 static void check_finite(const char *label, float v)
 {
-    if (!isfinite(v)) {
+    if (!test_isfinite(v)) {
+#ifdef MCU_GEO_QEMU_TEST
+        qemu_print("FAIL ");
+        qemu_print(label);
+        qemu_print(" (non-finite)\n");
+#else
         fprintf(stderr, "FAIL %s: non-finite value\n", label);
+#endif
         failures++;
     }
 }
@@ -116,7 +152,6 @@ static void test_egm2008_edge_cases(void)
                mcu_geo_egm2008_dct32(-37.8136f, 144.9631f - 360.0f), 1e-4f);
 
     /* DCT interior fast-path vs. tile-boundary continuity check */
-    /* For dct15 (30' grid, B=15 -> tile boundary every 7.5 deg): test right across 7.5 deg */
     check_near("dct15 tile seam lat",
                mcu_geo_egm2008_dct15(90.0f - 7.499f, 15.1f),
                mcu_geo_egm2008_dct15(90.0f - 7.501f, 15.1f), 0.05f);
@@ -124,7 +159,6 @@ static void test_egm2008_edge_cases(void)
                mcu_geo_egm2008_dct15(10.1f, 7.499f),
                mcu_geo_egm2008_dct15(10.1f, 7.501f), 0.05f);
 
-    /* For dct32 (5' grid, B=32 -> tile boundary every 32/12 = 2.66667 deg) */
     float b32 = 32.0f / 12.0f;
     check_near("dct32 tile seam lat",
                mcu_geo_egm2008_dct32(90.0f - b32 + 0.001f, 10.1f),
@@ -133,7 +167,7 @@ static void test_egm2008_edge_cases(void)
                mcu_geo_egm2008_dct32(10.1f, b32 - 0.001f),
                mcu_geo_egm2008_dct32(10.1f, b32 + 0.001f), 0.05f);
 
-    /* Indian Ocean low (~-106 m) and Iceland high (~+65 m) sanity checks */
+    /* Indian Ocean low (~-106 m) and Iceland high (~+68 m) sanity checks */
     check_near("India low dct32", mcu_geo_egm2008_dct32(4.7f, 78.8f), -106.5f, 2.0f);
     check_near("Iceland high dct32", mcu_geo_egm2008_dct32(64.5f, -18.0f), 68.5f, 3.0f);
     check_near("India low dct15", mcu_geo_egm2008_dct15(4.7f, 78.8f), -106.5f, 3.0f);
@@ -146,9 +180,19 @@ int main(void)
     test_wmm2025_vectors();
     test_egm2008_edge_cases();
     if (failures != 0) {
+#ifdef MCU_GEO_QEMU_TEST
+        qemu_print("MCU_GEO_QEMU_FAIL count=");
+        qemu_print_u64((uint64_t)failures);
+        qemu_print("\n");
+#else
         fprintf(stderr, "%d test failure(s)\n", failures);
+#endif
         return 1;
     }
+#ifdef MCU_GEO_QEMU_TEST
+    qemu_print("MCU_GEO_QEMU_PASS\n");
+#else
     printf("All mcu-geo C tests passed.\n");
+#endif
     return 0;
 }

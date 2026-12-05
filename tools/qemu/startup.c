@@ -98,8 +98,10 @@ __attribute__((noinline)) uint32_t qemu_stack_used(void)
 
 void Reset_Handler(void)
 {
+#if defined(__ARM_FP)
     CPACR |= (0xFU << 20U);
     __asm__ volatile("dsb\n isb");
+#endif
     uint32_t *src = &_sidata;
     for (uint32_t *dst = &_sdata; dst < &_edata; ++dst) {
         *dst = *src++;

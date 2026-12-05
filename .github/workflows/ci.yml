@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: Host unit tests (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64
+            runner: ubuntu-24.04
+          - label: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GCC and Clang
+        run: sudo apt-get update && sudo apt-get install -y gcc clang make python3
+
+      - name: Run unit tests (GCC)
+        run: python3 tests/test_suite.py --host-only --cc gcc
+
+      - name: Run unit tests (Clang)
+        run: python3 tests/test_suite.py --host-only --cc clang
+
+      - name: Build static archive via Makefile (libm and zero-libm)
+        run: |
+          make all NO_LIBM=0
+          make clean
+          make all NO_LIBM=1
+
+  cortex-m:
+    name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arm GNU toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm make python3
+
+      - name: Verify zero-libm symbol isolation and run QEMU unit tests
+        run: python3 tests/test_suite.py --arm-only
+
+      - name: Build Cortex-M7 and Cortex-M4F archives via Makefile
+        run: |
+          make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 NO_LIBM=1
+          make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 NO_LIBM=1
