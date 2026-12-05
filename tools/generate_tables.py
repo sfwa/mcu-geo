@@ -288,7 +288,7 @@ def _atomic_swap_dirs(path_a: Path, path_b: Path) -> bool:
         if rc == 0:
             return True
         err = ctypes.get_errno()
-        if err in (errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+        if err in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
             return False
         raise OSError(err, os.strerror(err), str(path_a), None, str(path_b))
     if sys.platform.startswith("linux"):
@@ -304,7 +304,7 @@ def _atomic_swap_dirs(path_a: Path, path_b: Path) -> bool:
         if rc == 0:
             return True
         err = ctypes.get_errno()
-        if err in (errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+        if err in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
             return False
         raise OSError(err, os.strerror(err), str(path_a), None, str(path_b))
     return False
@@ -313,9 +313,10 @@ def _atomic_swap_dirs(path_a: Path, path_b: Path) -> bool:
 def commit_staged_headers(out_dir: Path, staged: list[tuple[str, str]]) -> None:
     """Publish a complete generation directory atomically (single directory swap or symlink
     switch) so concurrent generators or mid-publication failures can never mix header versions."""
-    out_dir = out_dir.resolve() if out_dir.is_absolute() else Path(os.path.abspath(out_dir))
-    parent = out_dir.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    out_abs = Path(os.path.abspath(out_dir))
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+    parent = out_abs.parent.resolve()
+    out_dir = parent / out_abs.name
     nonce = f"{os.getpid()}.{secrets.token_hex(6)}"
     stage_dir = parent / f".{out_dir.name}.stage.{nonce}"
     stage_dir.mkdir(mode=0o755)

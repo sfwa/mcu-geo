@@ -144,7 +144,7 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
         print("[SKIP] make/nm not available for Makefile rebuild checks")
         return
     build_dir = tmp / "mk_host"
-    base_cmd = ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={build_dir}"]
+    base_cmd = ["make", "--no-print-directory", "-C", str(ROOT), f"CC={cc}", f"BUILD={build_dir}"]
 
     # 1. Quote-safe flag hashing (-include "config debug.h" != -include configdebug.h)
     p1 = subprocess.check_output(
@@ -153,11 +153,12 @@ def run_makefile_tests(tmp: Path, cc: str) -> None:
     p2 = subprocess.check_output(
         base_cmd + ["EXTRA_CFLAGS=-include configdebug.h", "print-config-lib"], text=True
     ).strip()
+    assert len(p1.splitlines()) == 1 and len(p2.splitlines()) == 1, (p1, p2)
     assert p1 != p2, f"Quote collision in Makefile config ID: {p1} == {p2}"
 
     # 2. Ordinary CFLAGS override without -MMD + direct config-lib target
     ovr_dir = tmp / "mk_ovr"
-    ovr_cmd = ["make", "-C", str(ROOT), f"CC={cc}", f"BUILD={ovr_dir}", "CFLAGS=-O2 -Iinclude"]
+    ovr_cmd = ["make", "--no-print-directory", "-C", str(ROOT), f"CC={cc}", f"BUILD={ovr_dir}", "CFLAGS=-O2 -Iinclude"]
     subprocess.check_call(ovr_cmd + ["config-lib"], stdout=subprocess.DEVNULL)
     ovr_lib = Path(subprocess.check_output(ovr_cmd + ["print-config-lib"], text=True).strip())
     assert ovr_lib.exists() and not (ovr_dir / "libmcu_geo.a").exists()
@@ -383,6 +384,7 @@ else:
     os.symlink(gen0.name, sym_pub)
     mod.commit_staged_headers(sym_pub, [(n, "SYM_1\n") for n in names])
     assert sym_pub.is_symlink()
+    assert sym_pub.resolve() != gen0.resolve() and not gen0.exists()
     assert {(sym_pub / n).read_text(encoding="ascii") for n in names} == {"SYM_1\n"}
 
     # 7. Verify fitted tiny & fitted DCT15 preserve fixed poles

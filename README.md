@@ -158,7 +158,7 @@ The `Makefile` hashes compiler and flags literally (preserving quotes and spaces
 ```bash
 make                        # build & publish host build/host/libmcu_geo.a (uses libm)
 make NO_LIBM=1              # build & publish zero-libm host library
-make config-lib NO_LIBM=1   # build only the isolated per-config archive (path via `make print-config-lib`)
+make config-lib NO_LIBM=1   # build only the isolated per-config archive (path via `make -s print-config-lib NO_LIBM=1`)
 make arm NO_LIBM=1          # build Cortex-M7 zero-libm archive and print sizes
 make arm NO_LIBM=1 FAST_UNALIGNED_LE=1   # opt-in unaligned little-endian bit reader
 make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
