@@ -50,7 +50,14 @@ add_library(mcu_geo_nav STATIC
 add_library(mcu_geo::nav ALIAS mcu_geo_nav)
 mcu_geo_configure_target(mcu_geo_nav)
 
-# Full library containing all WMM2025 and EGM2008 variants.
+# Standalone MGT1 compressed WGS84 HAE terrain elevation decoder.
+add_library(mcu_geo_terrain STATIC
+    src/terrain.c
+)
+add_library(mcu_geo::terrain ALIAS mcu_geo_terrain)
+mcu_geo_configure_target(mcu_geo_terrain)
+
+# Full library containing all WMM2025, EGM2008, and MGT1 terrain decoders.
 add_library(mcu_geo STATIC
     src/mcu_geo_mag_elements.c
     src/wmm2025_coarse.c
@@ -60,6 +67,7 @@ add_library(mcu_geo STATIC
     src/egm2008_sh.c
     src/egm2008_dct15.c
     src/egm2008_dct32.c
+    src/terrain.c
 )
 add_library(mcu_geo::mcu_geo ALIAS mcu_geo)
 mcu_geo_configure_target(mcu_geo)

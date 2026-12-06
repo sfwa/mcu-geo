@@ -28,8 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GCC, Clang, and Python scientific stack
-        run: sudo apt-get update && sudo apt-get install -y gcc clang make python3 python3-numpy python3-scipy
+      - name: Install GCC, Clang, CMake, and Python scientific stack
+        run: sudo apt-get update && sudo apt-get install -y gcc clang make cmake python3 python3-numpy python3-scipy
 
       - name: Run unit, Makefile, and generator tests (GCC)
         run: python3 tests/test_suite.py --host-only --require-generator-tests --cc gcc
@@ -58,6 +58,19 @@ jobs:
           echo "$out" | grep -q 'src/egm2008_sh.c'
           echo "$out" | grep -q 'src/egm2008_dct15.c'
           echo "$out" | grep -q 'src/egm2008_dct32.c'
+
+      - name: Verify CMake targets (mcu_geo, mcu_geo_nav, mcu_geo_terrain)
+        run: |
+          cmake -S . -B build/cmake-nolibm -DMCU_GEO_NO_LIBM=ON -DCMAKE_C_FLAGS="-Werror"
+          cmake --build build/cmake-nolibm --parallel
+          if nm -u build/cmake-nolibm/libmcu_geo.a build/cmake-nolibm/libmcu_geo_nav.a build/cmake-nolibm/libmcu_geo_terrain.a | grep -E '\b(sinf|cosf|sincosf|atan2f|sqrtf)\b'; then
+            echo "ERROR: libm symbols found in CMake MCU_GEO_NO_LIBM=ON archives" >&2
+            exit 1
+          fi
+          nm -g build/cmake-nolibm/libmcu_geo.a | grep -Eq ' T _?mcu_geo_terrain_open$'
+          nm -g build/cmake-nolibm/libmcu_geo_terrain.a | grep -Eq ' T _?mcu_geo_terrain_open$'
+          cmake -S . -B build/cmake-libm -DMCU_GEO_NO_LIBM=OFF -DCMAKE_C_FLAGS="-Werror"
+          cmake --build build/cmake-libm --parallel
 
   cortex-m:
     name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+, GCC + Clang)

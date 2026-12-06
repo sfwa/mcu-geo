@@ -1,6 +1,6 @@
 # sfwa/mcu-geo
 
-Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)** and the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, written for Cortex-M microcontrollers. MIT licence.
+Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, and **compressed WGS84 HAE terrain elevation tiles (MGT1)**, written for Cortex-M microcontrollers. MIT licence.
 
 Every implementation lives in its own translation unit (`src/*.c`) with zero static RAM, zero heap allocation, and bounded stack usage. It needs only `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, plus `<math.h>` by default — or **zero `libm` and zero libc calls** when built with `-DMCU_GEO_NO_LIBM=1` (tested with `arm-none-eabi-nm -u` returning no undefined symbols on Cortex-M4F and Cortex-M7).
 
@@ -11,6 +11,7 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 - [Benchmarks](#benchmarks)
   - [WMM2025](#wmm2025-benchmarks)
   - [EGM2008](#egm2008-benchmarks)
+  - [Terrain elevation tiles (MGT1)](#terrain-elevation-tiles-mgt1)
   - [Optional unaligned little-endian bit reader](#optional-unaligned-little-endian-bit-reader)
   - [Cross-architecture footprint](#cross-architecture-footprint)
 - [How the encodings work](#how-the-encodings-work)
@@ -28,13 +29,14 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 | `mcu_geo_egm2008_sh` | `src/egm2008_sh.c` | EGM2008 bit-packed geodetic spherical harmonics ($L=106, M=83$, $q=0.0625\text{ m}$) |
 | `mcu_geo_egm2008_dct15` | `src/egm2008_dct15.c` | EGM2008 random-access 15×15 2D-DCT tiles on a 30′ grid ($q=4.0\text{ m}$, sparse v2) |
 | `mcu_geo_egm2008_dct32` | `src/egm2008_dct32.c` | EGM2008 random-access 32×32 2D-DCT tiles on a 5′ grid ($q=1.45\text{ m}$, sparse v2) |
+| `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `300 m` area-max TAWS base + `30 m` `B=30` residual/standalone, `q=2/8 m`, O(1) TAWS block/box max) |
 
 ## Usage
 
 Either build `libmcu_geo.a` (or an isolated per-configuration archive via `make config-lib`) and link with `-ffunction-sections -fdata-sections -Wl,--gc-sections`, or copy the source files for only the model(s) you need:
 
 - Always include `include/mcu_geo.h` and `src/mcu_geo_internal.h`.
-- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c`, which has no data header).
+- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c` and `src/terrain.c`, which have no compiled-in data header).
 - `src/wmm2025_sweet.c` and `src/wmm2025_lossless.c` also require `src/wmm2025_bitpack_impl.h`.
 - `src/egm2008_dct15.c` and `src/egm2008_dct32.c` also require `src/egm2008_dct_impl.h`.
 
@@ -48,6 +50,24 @@ mcu_geo_mag_elements(&b, &el);          /* declination_deg, inclination_deg, H, 
 
 float undulation_m = mcu_geo_egm2008_dct32(-37.8f, 144.9f);
 float alt_msl_m = alt_hae_m - undulation_m;   /* HAE = MSL + N */
+
+/* Compressed WGS84 HAE terrain tiles (4-byte-aligned .mgt blobs in flash/RAM, or windowed storage) */
+mcu_geo_terrain_t taws_300m, fine_30m;
+if (mcu_geo_terrain_verify_crc(base_300m_blob, base_300m_bytes) &&
+    mcu_geo_terrain_open(base_300m_blob, base_300m_bytes, &taws_300m)) {
+    float bmax_hae_m, corridor_max_m;
+    /* O(1) TAWS clearance queries directly on the 300 m area-max base tile */
+    mcu_geo_terrain_block_max_e7_m(&taws_300m, 344500000, -1197500000, &bmax_hae_m);
+    mcu_geo_terrain_box_max_e7_m(&taws_300m, 344200000, 344800000, -1197800000, -1197200000,
+                                 &corridor_max_m);
+
+    /* Optional: bind a 30 m residual tile (from memory-mapped flash, or windowed SD/QSPI via
+     * mcu_geo_terrain_open_with_base_reader() using a small caller scratch window >= 64 B) */
+    if (mcu_geo_terrain_open_with_base(res_30m_blob, res_30m_bytes, &taws_300m, NULL, &fine_30m)) {
+        float terrain_hae_m;
+        mcu_geo_terrain_hae_e7_m(&fine_30m, 344500000, -1197500000, &terrain_hae_m);
+    }
+}
 ```
 
 Build switches (define via `-D` or before `#include "mcu_geo.h"`):
@@ -99,22 +119,73 @@ Takeaways:
 | *Uncompressed `egm2008-15` (15′ PGM)* | `304 + 2,076,480` = **1.98 MiB** | **1.98 MiB** | 0.0785 m | 0.327 m | 1.155 m | **2.712 m** | 93 / 120 | 100 | 8 B |
 | **`egm2008_tiny`** (15° `u8` grid)§ | `452 + 312` = **764 B** | `452 + 312` = **764 B** | **4.668 m** | 14.85 m | 24.76 m | **30.54 m** | **85 / 120** | **97** | **8 B** |
 | **`egm2008_sh`** (SH bitpack, $L=106, M=83$) | `752 + 1,534` = **2,286 B** | `924 + 1,534` = **2,458 B** | **1.690 m** | 5.36 m | 14.01 m | **22.07 m** | **166,384 / 166,400** | **175,753** | **52 B** |
-| **`egm2008_dct15`** (30′ 15×15, $q=4$)‖ | `1,556 + 13,348` = **14.6 KiB** | `1,556 + 13,348` = **14.6 KiB** | **0.527 m** | 1.64 m | 4.52 m | **7.21 m** | **2,196 / 7,200** (**16,360**) | **1,903** (**13,840**) | **240 B** |
-| **`egm2008_dct32`** (5′ 32×32, $q=1.45$) | `1,568 + 164,748` = **162.4 KiB** | `1,568 + 164,748` = **162.4 KiB** | **0.107 m** | 0.32 m | 0.73 m | **1.39 m** | **3,370 / 10,080** (**25,360**) | **2,982** (**21,920**) | **384 B** |
+| **`egm2008_dct15`** (30′ 15×15, $q=4$)‖ | `1,584 + 13,348` = **14.6 KiB** | `1,584 + 13,348` = **14.6 KiB** | **0.527 m** | 1.64 m | 4.52 m | **7.21 m** | **2,105 / 7,040** (**15,800**) | **1,856** (**13,560**) | **240 B** |
+| **`egm2008_dct32`** (5′ 32×32, $q=1.45$) | `1,596 + 164,748` = **162.4 KiB** | `1,596 + 164,748` = **162.4 KiB** | **0.107 m** | 0.32 m | 0.73 m | **1.39 m** | **3,271 / 10,040** (**24,720**) | **2,931** (**21,560**) | **384 B** |
 
 *†`egm2008-1` and `egm2008-2_5` accuracy figures are GeographicLib's published bilinear errors vs. exact degree-2190 EGM2008 (cubic: `0.7 mm / 2.2 mm max` for `1'`, `0.8 mm / 31 mm max` for `2.5'`, `4.5 mm / 294 mm max` for `5'`).*
 *‡Identical O(1) bilinear lookup function as `egm2008-15` (measured in QEMU at 93 avg / 120 max instructions); larger PGM grids exceed QEMU `mps2-an500`'s 4 MiB ROM.*
 *§The checked-in `egm2008_tiny_data.h` uses exact 15° node sampling (`0.375 m` max error on the 15° nodes). Regenerating with `--tiny-mode fitted` fits the same 312-byte bilinear table via latitude-weighted least squares with fixed poles, lowering off-grid RMS from `4.668 m → 3.678 m`, p99 from `14.85 m → 11.93 m`, and 1′ global max from `30.54 m → 28.91 m` (at the trade-off of up to `11.57 m` error on the original 15° grid nodes).*
-*‖Optional `--dct15-mode fitted` fits the 30′ lattice before DCT quantization: at `q=4.0`, global max drops from `7.21 m → 5.99 m` (`0.514 m` RMS); at `q=4.5`, global max is `5.99 m` (`0.549 m` RMS). Regenerating with `--dct-format dense` selects v1 dense EG0 tables (decoded with `ctz` zero-run skipping: `2,251` `-Oz` / `1,925` `-O2` avg for DCT15 and `3,286` `-Oz` / `2,930` `-O2` avg for DCT32 at `q=1.5`).*
+*‖Optional `--dct15-mode fitted` fits the 30′ lattice before DCT quantization: at `q=4.0`, global max drops from `7.21 m → 5.99 m` (`0.514 m` RMS); at `q=4.5`, global max is `5.99 m` (`0.549 m` RMS). Regenerating with `--dct-format dense` selects v1 dense EG0 tables (decoded with `ctz` zero-run skipping).*
 
-Exhaustive 2-tile single-axis seam QEMU instruction maxima (sweeping every horizontal seam and every vertical seam across all tile rows and columns, including the final tile row): `8,560` (`-Oz`) / `7,320` (`-O2`) for `egm2008_dct15`, and `13,720` (`-Oz`) / `11,920` (`-O2`) for `egm2008_dct32`.
+Exhaustive 2-tile single-axis seam QEMU instruction maxima (sweeping every horizontal seam and every vertical seam across all tile rows and columns, including the final tile row): `8,280` (`-Oz`) / `7,160` (`-O2`) for `egm2008_dct15`, and `13,360` (`-Oz`) / `11,720` (`-O2`) for `egm2008_dct32`.
 
 Takeaways:
 
 - **`egm2008_tiny`** needs **764 B total**, **8 B** stack, zero `libm`, and **85 instructions** for coarse ~4.7 m RMS (or ~3.7 m RMS with `--tiny-mode fitted`).
 - **`egm2008_sh`** reaches **1.69 m RMS** in **2.40 KiB** (zero `libm`) and **52 B** stack; per-order truncation (`2,377` vs. `5,778` steps), 1-sqrt recurrence (`b = a / a_prev`), and paired single-peek coefficient decoding cut runtime to **166.4k instructions** at `-Oz`.
-- **`egm2008_dct15`** hits **0.53 m RMS** (`7.21 m` global max across 233.3M nodes) with zero trig calls in **14.6 KiB** (**139× smaller** than 15′ PGM, **1,253× smaller** than 5′ PGM), **240 B** stack, and **1.9k avg instructions** at `-O2` (`13.8k` exhaustive 4-tile corner max).
-- **`egm2008_dct32`** hits **10.7 cm RMS** (`1.39 m` global max across 233.3M nodes) — matching EGM2008's own real-world ~10 cm land accuracy — with zero trig calls in **162.4 KiB** (**112× smaller** than 5′ `egm2008-5.pgm` and **2,806× smaller** than 1′ `egm2008-1.pgm`), **384 B** stack, and **3.0k avg instructions** at `-O2` (`21.9k` exhaustive 4-tile corner max across all 9,045 tile corners; the 4-tile corner path triggers on only ~0.1% of random queries).
+- **`egm2008_dct15`** hits **0.53 m RMS** (`7.21 m` global max across 233.3M nodes) with zero trig calls in **14.6 KiB** (**139× smaller** than 15′ PGM, **1,253× smaller** than 5′ PGM), **240 B** stack, and **1.86k avg instructions** at `-O2` (`13.6k` exhaustive 4-tile corner max).
+- **`egm2008_dct32`** hits **10.7 cm RMS** (`1.39 m` global max across 233.3M nodes) — matching EGM2008's own real-world ~10 cm land accuracy — with zero trig calls in **162.4 KiB** (**112× smaller** than 5′ `egm2008-5.pgm` and **2,806× smaller** than 1′ `egm2008-1.pgm`), **384 B** stack, and **2.93k avg instructions** at `-O2` (`21.6k` exhaustive 4-tile corner max across all 9,045 tile corners; the 4-tile corner path triggers on only ~0.1% of random queries).
+
+### Terrain elevation tiles (MGT1)
+
+`tools/encode_terrain.py` encodes terrain grids (SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz`, Mapzen Terrarium PNGs, or cached `.npz` grids) into random-access **MGT1** binary tiles decoded by `src/terrain.c` (`11,886 B` flash on Cortex-M7, `11,912 B` on Cortex-M4F, `12,550 B` on Cortex-M0+, `0 B` static RAM, `896–1,104 B` dynamic stack, zero `libm`, safe under `CCR.UNALIGN_TRP=1`):
+
+- **Two-tier `300 m` TAWS base + `30 m` (`B=30`) pyramid:**
+  - **`1° × 1° @ 300 m` TAWS base (`360 × 360`, `10×10` area-max):** standalone DPCM tile (`CONST` / `DPCM_MED` / 6-neighbor `DPCM_SLOPE` with `SPARSE` or `RICE` coding) embedding per-block `block_max_q - dc_q` deltas (`HAS_BMAX=1`) so `mcu_geo_terrain_block_max_e7_m()` and `mcu_geo_terrain_box_max_e7_m()` return conservative clearance maxima in O(1) (~920–1,630 instructions) without decoding any pixels.
+  - **`1° × 1°` or `0.1° × 0.1° @ 30 m` detail (`B=30`, `q=2 m` or `q=8 m`):** binds to the `300 m` base tile via `mcu_geo_terrain_open_with_base()` (passing `NULL` for zero-RAM on-the-fly base decoding, or a caller-decoded `int16_t[360*360]` cache from `mcu_geo_terrain_decode_tile()` for O(1) bilinear base lookups). Each `30 × 30` residual block picks the smallest strictly bounded encoding among **SKIP** (`0` payload bits), **SPARSE_FIX** (half-step outlier fixes), **DCT_GUARD** (Chebyshev 2D-DCT with sparse half-step guard fixes guaranteeing `[0, +q)` strictly, with direct $O(\text{nnz})$ single-cell evaluation), **DPCM_MED**, and **DPCM_SLOPE**.
+- **Integrity, provenance, and windowed storage:**
+  - Every tile carries a **12-word (`48 B`) header** including source DEM / geoid model / dataset version provenance (`source_model`, `geoid_model`, `source_version` in word 10) and an **IEEE 802.3 CRC-32** (word 11) verified at provisioning, boot, or mount time via `mcu_geo_terrain_verify_crc()` or streaming `mcu_geo_terrain_verify_crc_reader()` (`256 B` stack, zero heap).
+  - For SD/NAND/SPI-flash global tilesets that do not fit whole in MCU SRAM, `mcu_geo_terrain_open_reader()` and `mcu_geo_terrain_open_with_base_reader()` stream random-access queries through a caller-provided read callback and scratch window (`>= 64 B`; `512 B–4 KiB` recommended so consecutive queries in a checkpoint run hit in RAM with zero storage reads).
+- **Explicit datum, conservative ordering, and void/water separation:**
+  - Requires explicit `--source-datum {egm96,egm2008,wgs84}` for MSL inputs (`egm96` for SRTM/Mapzen Skadi/Terrarium, `egm2008` for Copernicus GLO-30), rejects mismatched geoid PGM headers, and cross-checks standard `.hgt` filenames (e.g. `N34W119.hgt`) against `--lat`/`--lon`.
+  - Converts **every valid source post/pixel** to WGS84 HAE (`HAE = MSL + N`) *before* taking 4-corner cell maxima, pixel-edge overlap maxima (Terrarium), `10×10` area-max pooling, and upward `ceil` quantization — guaranteeing **0.00 m under-prediction** (`[0, +q)` error for both `q=2 m` and `q=8 m`) against every converted corner post.
+  - Preserves below-sea-level land by default (no silent negative clamping; use `--water-mask` for sea-surface clamping without altering below-sea-level land, or explicit `--clamp-negative-msl`), rejects `.hgt` voids loudly by default (`--void-policy {error,fill-hgt,fill-value}`), splits antimeridian-crossing Terrarium requests, and rejects Terrarium requests beyond Web Mercator latitude bounds (`±85.0511°`).
+  - Optional `--dted-lon-thin` applies conservative MIL-PRF-89020B area-max column thinning at `≥ 50°` latitude (`÷2/3/4/6`, all evenly divisible by `B=30`) with zero decoder changes.
+
+Measured on a real **1° × 1° Southern California coastal + mountain tile** (`N34W120.hgt.gz` from AWS Skadi, `34°N–35°N, 120°W–119°W` — Mt. Pinos up to `2,687 m` MSL with raw ocean bathymetry down to `-657 m` preserved, `--source-datum egm96 --geoid-pgm egm96-5.pgm`, `B=30, s=4`, `ceil` quantization, verified CRC-32 + `0.0000 m` under-prediction on **100% of cells** across every tile):
+
+| Tile profile (SoCal `N34W120`, `B=30, s=4`) | Grid | Raw `int16` | MGT1 Size | bpp (Ratio) | M7 `-Oz` `hae_e7` avg / max | M7 `-O2` `hae_e7` avg (`+FAST_LE`) | M7 `-Oz` `block_max` | M7 `-Oz` 5×5 km `box_max` | M7 `-Oz` `decode_block_m` | Stack |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`q=2 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **75.5 KiB** | 4.77 (`3.35×`) | **69,911** / 139,720 | **53,706** (`51,976`) | **920** | **1,630** | 131,392 | 912 B |
+| **`q=2 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **37.7 KiB** | 2.39 (`6.71×`) | **61,823** / 139,600 *(132,335)* | **47,385** (`45,778`) *(103,424)* | **1,221** | **2,036** | 290,580 | 912 B *(1,088 B)* |
+| **`q=2 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **47.4 KiB** | 3.00 (`5.33×`) | **71,942** / 139,920 *(142,034)* | **57,030** (`55,173`) *(112,782)* | **1,339** | **2,168** | 282,020 | 912 B *(1,088 B)* |
+| **`q=2 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **3.20 MiB** | 2.07 (`7.73×`) | **42,458** / 140,480 *(119,131)* | **33,259** (`32,189`) *(92,226)* | **920** | **1,630** | 285,571 | 912 B *(1,104 B)* |
+| **`q=8 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **50.9 KiB** | 3.22 (`4.97×`) | **66,235** / 139,720 | **49,961** (`48,434`) | **920** | **1,629** | 125,407 | 896 B |
+| **`q=8 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **18.2 KiB** | 1.15 (`13.94×`) | **30,444** / 134,520 *(100,335)* | **23,889** (`23,002`) *(79,230)* | **1,220** | **2,035** | 332,225 | 896 B *(1,088 B)* |
+| **`q=8 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **25.9 KiB** | 1.64 (`9.78×`) | **49,584** / 138,400 *(119,676)* | **38,169** (`36,730`) *(93,917)* | **1,339** | **2,167** | 337,505 | 912 B *(1,088 B)* |
+| **`q=8 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **1.70 MiB** | 1.10 (`14.54×`) | **32,785** / 139,480 *(105,621)* | **24,591** (`23,704`) *(79,647)* | **920** | **1,629** | 286,780 | 912 B *(1,088 B)* |
+
+*For residual rows, `block_max` and `5×5 km box_max` are queried directly on the bound `300 m` TAWS base tile; parenthesized values show zero-RAM (`base_cache_q = NULL`) uncached base lookup costs. Pairing `mcu_geo_terrain_decode_block_m()` with a small caller-owned LRU cache of decoded `float[900]` blocks amortizes decode cost across ~900 adjacent `30 m` cells (`900 m × 900 m`) along a flight track.*
+
+#### Prebuilt global `q=8 m` terrain tilesets
+
+Prebuilt global 1° × 1° land tilesets (`26,475` tiles, WGS84 HAE via `egm96-5.pgm`, DTED Level-2 longitude thinning, frozen 12-word MGT1 header with IEEE 802.3 CRC-32 and provenance, `[0, +8) m` zero under-prediction) are hosted at **https://terrain.e76.ch/**:
+
+| Tileset | Role & Coverage | Tiles | Archive Size | SHA-256 | Download |
+| --- | --- | ---: | ---: | --- | --- |
+| **`mgt1-300m-q8`** | Global `300 m` area-max TAWS base (standalone) | 26,475 | `480.2 MiB` (`503,531,131 B`) | `300327da52554428ac45069df89f70439637986ce907c2491e4d02f0097bd44c` | [mcu-geo-mgt1-300m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-300m-q8.tar.gz) |
+| **`mgt1-30m-q8`** | Global `30 m` pyramid residual (requires matching `300m-q8` base) | 26,475 | `8.865 GiB` (`9,518,735,591 B`) | `f83f35f808368071ae469d4ac58d49787e116c8082774fa608a506115037558c` | [mcu-geo-mgt1-30m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz) |
+
+```bash
+curl -fLO https://terrain.e76.ch/SHA256SUMS.txt
+curl -fLO https://terrain.e76.ch/mcu-geo-mgt1-300m-q8.tar.gz
+curl -fLO https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz   # optional 30 m detail (requires 300m-q8)
+shasum -a 256 -c SHA256SUMS.txt
+tar -xzf mcu-geo-mgt1-300m-q8.tar.gz
+tar -xzf mcu-geo-mgt1-30m-q8.tar.gz
+```
+
+Each archive includes a `README.md` with usage examples and full upstream attribution (also hosted at [terrain.e76.ch/README.md](https://terrain.e76.ch/README.md)). Source terrain data is derived from [Mapzen / Tilezen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (`skadi`, inheriting upstream attributions per [`tilezen/joerd/docs/attribution.md`](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): USGS 3DEP/NED/GMTED2010/SRTM, NOAA ETOPO1, Copernicus EU-DEM, ArcticDEM [NSF 1043681/1559691/1542736, DigitalGlobe], Geoscience Australia, Austria DGM, Open Government Licence – Canada, INEGI Mexico, LINZ New Zealand [CC BY 3.0 NZ], Kartverket Norway, UK Environment Agency) and converted to WGS84 HAE with NGA/NASA EGM96 via [GeographicLib](https://geographiclib.sourceforge.io/) (`egm96-5.pgm`, MIT). Provided as-is; **not** certified aviation terrain data. Below-sea-level land and source coastal ocean bathymetry are preserved without clamping.
 
 ### Optional unaligned little-endian bit reader (`MCU_GEO_FAST_UNALIGNED_LE=1`)
 
@@ -125,8 +196,8 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `wmm2025_sweet` | 8,223 avg | **7,720 avg** | **-6.1%** | -12 B |
 | `wmm2025_lossless` | 12,993 avg | **12,825 avg** | **-1.3%** | -16 B |
 | `egm2008_sh` | 166,384 avg | **154,631 avg** | **-7.1%** | -32 B |
-| `egm2008_dct15` | 2,196 avg (16,360 corner max) | **1,820 avg** (**13,120** corner max) | **-17.1%** | +8 B |
-| `egm2008_dct32` | 3,370 avg (25,360 corner max) | **2,867 avg** (**20,600** corner max) | **-14.9%** | +8 B |
+| `egm2008_dct15` | 2,105 avg (15,800 corner max) | **1,830 avg** (**13,200** corner max) | **-13.1%** | +12 B |
+| `egm2008_dct32` | 3,271 avg (24,720 corner max) | **2,876 avg** (**20,640** corner max) | **-12.1%** | +12 B |
 
 ### Cross-architecture footprint (`MCU_GEO_NO_LIBM=1`, `-Oz`)
 
@@ -138,10 +209,11 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `mcu_geo_mag_elements` | 320 B | 332 B | 369 B | 304 B |
 | `egm2008_tiny` | 764 B | 768 B | 1,030 B | 816 B |
 | `egm2008_sh` | 2,458 B | 2,462 B | 2,877 B | 2,624 B |
-| `egm2008_dct15` | 14,904 B | 14,904 B | 15,855 B | 15,440 B |
-| `egm2008_dct32` | 166,316 B | 166,320 B | 167,229 B | 166,816 B |
+| `egm2008_dct15` | 14,932 B | 14,936 B | 15,917 B | 15,476 B |
+| `egm2008_dct32` | 166,344 B | 166,352 B | 167,291 B | 166,852 B |
+| `terrain` (all 14 API fns) | 11,886 B | 11,912 B | 19,611 B | 16,560 B |
 
-On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_SQRT=1`), all 8 translation units build cleanly with zero `libm` symbols (linking IEEE-754 soft-float `__aeabi_*` helpers from `libgcc` adds ~4.5 KiB once), and optional `-DMCU_GEO_WMM_NORM_LUT=1` cuts Cortex-M3 `-Oz` instructions by 37–39% (`wmm2025_sweet` `150,680 → 91,688`, `wmm2025_lossless` `228,315 → 144,691`).
+On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_SQRT=1`), all 9 translation units build cleanly with zero `libm` symbols (linking IEEE-754 soft-float `__aeabi_*` helpers from `libgcc` adds ~4.5 KiB once), and optional `-DMCU_GEO_WMM_NORM_LUT=1` cuts Cortex-M3 `-Oz` instructions by 37–39% (`wmm2025_sweet` `150,680 → 91,688`, `wmm2025_lossless` `228,315 → 144,691`).
 
 ## How the encodings work
 
@@ -151,6 +223,8 @@ On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_
 - **WMM2025 packing:** `wmm2025_lossless` and `wmm2025_sweet` pack signed per-degree variable-width integers (from 20 bits at $n=1$ down to 6 bits at $n=12$; SV from 10 bits down to 2 bits) in $(m,n)$ traversal order with a 1-byte-per-degree nibble width table. On the default aligned 32-bit reader, every shipped `(main, SV)` pair (`≤ 29 bits` for lossless, `≤ 17 bits` for sweet) is decoded from a single aligned peek (falling back automatically on `FAST_UNALIGNED_LE=1` or wider custom tables). `wmm2025_coarse` pre-initializes the accumulators with the axial dipole $g_1^0$ (removing the 6.5× dynamic-range outlier from $n=1$) so every remaining coefficient fits in one `int8_t` array scaled per degree by an IEEE-754 exponent `((uint32_t)exp[n-1] << 23)`.
 - **EGM2008 spherical harmonics (`egm2008_sh`):** Projects geoid height directly onto 4π-orthonormal geodetic harmonics $Y_n^m(\phi,\lambda)$ from the 5′ subgrid (avoiding WGS84 conversion, normal gravity $\gamma(\phi)$, and `CORRCOEF`), quantized with a single global step $q = 0.0625\text{ m}$ (optimal under Parseval's theorem). A per-order last-nonzero-degree table `egm2008_sh_end[m]` ($M=83$) trims trailing zero tails from both flash and the inner loop (`2,377` recurrence steps vs. `5,778`), the algebraic identity $b_{n,m} = a_{n,m} / a_{n-1,m}$ eliminates the second square root per recurrence step, and each $(C_{n,m}, S_{n,m})$ coefficient pair ($w \le 12$, $2w \le 24$) is decoded from a single 25-bit aligned peek.
 - **EGM2008 random-access 2D-DCT tiles (`egm2008_dct15`, `egm2008_dct32`):** Divides the 30′ (`360×720`) or 5′ (`2161×4320`, smoothly pole-reflected to `2176×4320`) grid into $15\times 15$ or $32\times 32$ tiles, transforms each with an orthonormal 2D-DCT, quantizes uniformly by $q$, and entropy-codes per tile-row with Golomb-Rice DC deltas, an unsigned Golomb-Rice AC payload bit-length (`K_AC`), and versioned AC payloads: **v2 sparse** (default: unsigned Exp-Golomb-0 zero-gap + unsigned Exp-Golomb-0 `|v| - 1` + 1 sign bit, decoding most `(gap, value)` pairs in a single peek) or **v1 dense** (`--dct-format dense`: LSB-first Exp-Golomb-0 coefficients up to the last nonzero anti-diagonal, skipping runs of up to 32 consecutive 1-bit zeros via `ctz`). Sub-row `uint16_t` checkpoints every 8 (`dct15`) or 9 (`dct32`) tiles bound tile-seeking to at most 7–8 tiles, jumping past each intervening tile's AC payload in a single addition (`pos += ac_bits`). Exact single-valued north and south pole constants guarantee longitude-independent pole heights and continuous polar-band interpolation. Precomputed 15- or 32-entry starting cosines $\cos((i + \tfrac{1}{2})\pi/B)$ drive 2-term Chebyshev recurrences $T_k(c) = 2c\,T_{k-1}(c) - T_{k-2}(c)$ with zero trig calls, zero 2D DCT matrix LUT, and zero 2D tile buffer: queries strictly inside a tile (~87% for `dct15`, ~93.7% for `dct32`) blend both 1D bases in 1 tile pass; single-axis seam queries blend along the shared axis in 2 tile passes (1 pass in polar bands), falling back to 4 tiles only on tile corners.
+
+- **Terrain tiles (`src/terrain.c`, `tools/encode_terrain.py`, MGT1 format):** Stores a 12-word (`48 B`) header (`"MGT1"` magic, exact `int32_t` `1e-7°` bounds, grid dimensions, block size $B \in [1, 30]$, checkpoint stride, Rice parameters, flags `HAS_BMAX | CEIL_QUANT | MAX_POOLED | HAS_BASE`, global `tile_min_q`/`tile_max_q`, quantization step in mm, bitstream word count, optional DCT quantization step `q_dct_mm`, source/geoid/version provenance word, and IEEE 802.3 CRC-32 over words 0..10 + payload), a `uint32_t` checkpoint bit-offset table, and an aligned `uint32_t` bitstream ending in a zero guard word. Both memory-mapped flash/RAM buffers (`mcu_geo_terrain_open*`) and windowed storage callbacks (`mcu_geo_terrain_open*_reader` with a caller scratch window `>= 64 B`) share the same decoder. Standalone tiles (`!HAS_BASE`, e.g. `300 m` area-max TAWS tiles) store checkpoint-reset Rice DC deltas, optional unsigned Rice `block_max_q - dc_q` deltas for O(1) TAWS clearance queries, `ac_bits` (`0` = `CONST`), and per-block optimal **DPCM_MED** or 6-neighbor **DPCM_SLOPE** (`SPARSE` or `RICE`) residuals decoded in a rolling 3-row `int16_t[3][30]` stack buffer (`180 B`). Pyramid residual tiles (`HAS_BASE`) bind to a standalone `300 m` base tile using bit-exact FMA-invariant 1/128-weight integer bilinear interpolation (`base_cache_q` for O(1) lookups, or zero-RAM on-the-fly base block decoding) and choose per `30×30` block among `SKIP` (`ac_bits = 0`), `SPARSE_FIX` (half-step sparse corrections), `DCT_GUARD` (Chebyshev 2D-DCT using 88 B of cosine seeds + sparse half-step guard fixes, with direct $O(\text{nnz})$ single-cell evaluation and in-place symmetric separable full-block IDCT), `DPCM_MED`, and `DPCM_SLOPE`. Float degree queries keep longitudes already in `[-180, 180)` intact without wrapping through `[0, 360)` to preserve full 24-bit float32 precision near cell boundaries, and millimeter-to-meter scaling uses exact IEEE-754 `/ 1000.0f`.
 
 ## Building, testing and regenerating
 
@@ -166,6 +240,8 @@ make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
 make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1 WMM_NORM_LUT=1
 make test                   # host (libm, zero-libm, fast-LE, soft-sqrt, WMM LUT, ASan/UBSan), Makefile, generator + ARM GCC/Clang QEMU tests
 ```
+
+CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`).
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 
@@ -185,4 +261,28 @@ Running the full accuracy, flash size, stack and QEMU Cortex-M7/M4F/M3 benchmark
 make bench WMM=path/to/WMM.COF EGM2008=path/to/egm2008-1.pgm
 # or directly:
 python3 tools/benchmark.py --wmm path/to/WMM.COF --egm2008 path/to/egm2008-1.pgm
+```
+
+Encoding and benchmarking compressed WGS84 HAE terrain tiles from SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz` or Mapzen Terrarium (requires Python 3 and `numpy`; `--source-datum` is explicit for MSL inputs):
+
+```bash
+# Encode 1 deg @ 300 m area-max TAWS base (B=30, q=2 m or q=8 m ceil HAE from Skadi EGM96):
+python3 tools/encode_terrain.py \
+    --lat 34.0 --lon -120.0 --tile-deg 1.0 --posting 300m \
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 2 --out-bin socal_300m_q2.mgt --verify
+
+# Encode 1 deg @ 30 m (or 0.1 deg @ 30 m) residual over the 300 m TAWS base (q=2 m or q=8 m):
+python3 tools/encode_terrain.py \
+    --lat 34.0 --lon -120.0 --tile-deg 1.0 --posting 30m \
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 2 --base-tile socal_300m_q2.mgt --out-bin socal_30m_q2.mgt --verify
+python3 tools/encode_terrain.py \
+    --lat 34.4 --lon -119.8 --tile-deg 0.1 --posting 30m \
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 8 --base-tile socal_300m_q8.mgt --out-bin sb_30m_q8.mgt --verify
+
+# Run Cortex-M7 QEMU compression & instruction benchmarks (q=2 m & q=8 m, cached & 0-RAM):
+python3 tools/bench_terrain.py --hgt /path/to/N34W120.hgt.gz \
+    --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm
 ```

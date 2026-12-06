@@ -298,23 +298,40 @@ static inline int32_t mcu_geo_unzigzag(uint32_t u)
     return (int32_t)((u >> 1U) ^ (0U - (u & 1U)));
 }
 
-/* Read unsigned Golomb-Rice value (unary 1s terminated by 0, followed by k LSB-first bits). */
+/* Read unsigned Golomb-Rice value (unary 1s terminated by 0, followed by k LSB-first bits,
+ * 0 <= k <= 24).  Decodes unary and remainder from a single peek whenever both fit. */
 static inline uint32_t mcu_geo_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
+#if MCU_GEO_USE_UNALIGNED_LE
+    const unsigned avail = 25U;
+    const uint32_t valid_mask = 0x01ffffffU;
+#else
+    const unsigned avail = 32U;
+    const uint32_t valid_mask = 0xffffffffU;
+#endif
     uint32_t qv = 0U;
     for (;;) {
-        uint32_t inv = ~mcu_geo_peek25(buf, *pos) & 0x01ffffffU;
+        uint32_t w = mcu_geo_peek25(buf, *pos);
+        uint32_t inv = (~w) & valid_mask;
         if (inv != 0U) {
             unsigned z = mcu_geo_ctz32(inv);
             qv += z;
+            if (k == 0U) {
+                *pos += z + 1U;
+                return qv;
+            }
+            if (z + 1U + k <= avail) {
+                /* k >= 1 and z + 1 + k <= 32 guarantees z + 1 <= 31 (well-defined shift). */
+                uint32_t rem = (w >> (z + 1U)) & ((1U << k) - 1U);
+                *pos += z + 1U + k;
+                return (qv << k) | rem;
+            }
             *pos += z + 1U;
-            break;
+            return (qv << k) | mcu_geo_read_ubits(buf, pos, k);
         }
-        qv += 25U;
-        *pos += 25U;
+        qv += avail;
+        *pos += avail;
     }
-    uint32_t rem = k ? mcu_geo_read_ubits(buf, pos, k) : 0U;
-    return (qv << k) | rem;
 }
 
 /* Read signed Golomb-Rice value (zigzag-encoded). */
