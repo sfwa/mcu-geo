@@ -239,9 +239,38 @@ make arm NO_LIBM=1 FAST_UNALIGNED_LE=1   # opt-in unaligned little-endian bit re
 make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
 make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1 WMM_NORM_LUT=1
 make test                   # host (libm, zero-libm, fast-LE, soft-sqrt, WMM LUT, ASan/UBSan), Makefile, generator + ARM GCC/Clang QEMU tests
+make coverage               # Clang source-based code coverage + MC/DC across all 5 host build configs (build/coverage/)
+make COVERAGE=1 NO_LIBM=1 CC=clang config-lib   # isolated coverage-instrumented archive (-O0 -g + MC/DC)
 ```
 
-CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`).
+CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
+
+### Code coverage & MC/DC baseline (Clang)
+
+Both CMake (`cmake --build build-coverage --target coverage`) and `tools/coverage.py` (`make coverage`) instrument only the 9 library translation units (`src/*.c`) with `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` (keeping `tests/test_mcu_geo.c` uninstrumented), fail on any `llvm-cov` hash-mismatch warning, and emit unified artifacts (`coverage.profdata`, `report.txt`, `functions.txt`, `summary.json`, `coverage.json`, `mcdc.txt`, `html/index.html`):
+
+```bash
+# Single-configuration CMake target (matching sfwa/protocol):
+cmake -S . -B build-coverage -DCMAKE_C_COMPILER=clang -DMCU_GEO_COVERAGE=ON
+cmake --build build-coverage --target coverage
+
+# Multi-configuration matrix (all 5 host #if build switches) + baseline regression check:
+make coverage                                                          # all 5 configs (C unit suite) + HTML reports
+python3 tools/coverage.py --configs no-libm --no-html                  # fast single-config CLI run
+python3 tools/coverage.py --suite full                                 # include test_suite.py terrain encoder tests (needs numpy)
+python3 tools/coverage.py --check-baseline docs/coverage_baseline.json # check against committed baseline (same toolchain)
+```
+
+Baseline snapshot (Apple Clang 21.0.0; full per-file, MC/DC decision breakdown, per-function, and uncovered MC/DC gap tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
+
+| Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `unit` / `no-libm` (primary) | 1,888 / 2,302 (**82.02%**) | 80 / 85 (**94.12%**) | 2,192 / 2,684 (**81.67%**) | 942 / 1,256 (**75.00%**) | 77 / 212 (**36.32%**) |
+| `unit` / `libm` | 1,857 / 2,272 (**81.73%**) | 79 / 85 (**92.94%**) | 2,160 / 2,631 (**82.10%**) | 920 / 1,234 (**74.55%**) | 77 / 212 (**36.32%**) |
+| `unit` / `no-libm-fast-le` | 1,889 / 2,303 (**82.02%**) | 81 / 85 (**95.29%**) | 2,195 / 2,681 (**81.87%**) | 942 / 1,256 (**75.00%**) | 76 / 212 (**35.85%**) |
+| `unit` / `no-libm-soft-sqrt` | 1,888 / 2,302 (**82.02%**) | 80 / 85 (**94.12%**) | 2,201 / 2,684 (**82.00%**) | 942 / 1,256 (**75.00%**) | 77 / 212 (**36.32%**) |
+| `unit` / `no-libm-wmm-lut` | 1,890 / 2,304 (**82.03%**) | 80 / 85 (**94.12%**) | 2,195 / 2,687 (**81.69%**) | 942 / 1,256 (**75.00%**) | 77 / 212 (**36.32%**) |
+| `full` / `no-libm` (+ terrain encoder tests) | 1,929 / 2,302 (**83.80%**) | 80 / 85 (**94.12%**) | 2,244 / 2,684 (**83.61%**) | 977 / 1,256 (**77.79%**) | 92 / 212 (**43.40%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

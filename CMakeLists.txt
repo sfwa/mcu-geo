@@ -1,10 +1,105 @@
 cmake_minimum_required(VERSION 3.16)
 project(mcu_geo VERSION 0.1.0 LANGUAGES C)
 
+set(_mcu_geo_default_build_tests OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
+    set(_mcu_geo_default_build_tests ON)
+endif()
+
 option(MCU_GEO_NO_LIBM "Build without libm/libc math dependencies" ON)
 option(MCU_GEO_NO_HW_SQRT "Use software Newton-Raphson sqrtf instead of hardware sqrt" OFF)
 option(MCU_GEO_FAST_UNALIGNED_LE "Allow unaligned 32-bit bitstream loads on little-endian targets" OFF)
 option(MCU_GEO_WMM_NORM_LUT "Precompute WMM2025 Schmidt normalization sqrt LUT in flash" OFF)
+option(MCU_GEO_BUILD_TESTS "Build mcu-geo C unit tests (and CMake coverage target)" "${_mcu_geo_default_build_tests}")
+option(MCU_GEO_COVERAGE "Enable Clang source-based code coverage (including MC/DC)" OFF)
+option(MCU_GEO_COVERAGE_MCDC "Enable MC/DC instrumentation (-fcoverage-mcdc) when MCU_GEO_COVERAGE=ON" ON)
+option(MCU_GEO_COVERAGE_HTML "Generate interactive HTML coverage report in the CMake coverage target" ON)
+
+set(_mcu_geo_coverage_compile_options "")
+set(_mcu_geo_coverage_link_options "")
+
+function(_mcu_geo_find_llvm_tool out_var tool_name)
+    if(DEFINED ${out_var} AND EXISTS "${${out_var}}")
+        return()
+    endif()
+    set(_hints "")
+    execute_process(
+        COMMAND "${CMAKE_C_COMPILER}" --version
+        OUTPUT_VARIABLE _cc_ver_out
+        ERROR_QUIET
+        RESULT_VARIABLE _cc_ver_rc
+    )
+    if(_cc_ver_rc EQUAL 0 AND _cc_ver_out MATCHES "InstalledDir:[ \t]*([^\r\n]+)")
+        string(STRIP "${CMAKE_MATCH_1}" _installed_dir)
+        if(EXISTS "${_installed_dir}")
+            list(APPEND _hints "${_installed_dir}")
+        endif()
+    endif()
+    get_filename_component(_clang_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    if(NOT (APPLE AND _clang_dir STREQUAL "/usr/bin"))
+        list(APPEND _hints "${_clang_dir}")
+    endif()
+
+    string(REGEX MATCH "^[0-9]+" _clang_major "${CMAKE_C_COMPILER_VERSION}")
+    set(_names "${tool_name}")
+    if(_clang_major)
+        list(PREPEND _names "${tool_name}-${_clang_major}")
+    endif()
+
+    if(_hints)
+        find_program(${out_var}
+            NAMES ${_names}
+            HINTS ${_hints}
+            NO_DEFAULT_PATH
+        )
+    endif()
+    if(NOT ${out_var} AND APPLE)
+        execute_process(
+            COMMAND xcrun --find "${tool_name}"
+            OUTPUT_VARIABLE _xcrun_tool
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _xcrun_rc
+        )
+        if(_xcrun_rc EQUAL 0 AND EXISTS "${_xcrun_tool}")
+            set(${out_var} "${_xcrun_tool}" CACHE FILEPATH "Path to ${tool_name}" FORCE)
+        endif()
+    endif()
+    if(NOT ${out_var})
+        find_program(${out_var} NAMES ${_names})
+    endif()
+endfunction()
+
+if(MCU_GEO_COVERAGE)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+            "MCU_GEO_COVERAGE requires Clang or AppleClang (detected C compiler: ${CMAKE_C_COMPILER_ID})")
+    endif()
+    list(APPEND _mcu_geo_coverage_compile_options
+        -O0
+        -g
+        -fprofile-instr-generate
+        -fcoverage-mapping
+    )
+    list(APPEND _mcu_geo_coverage_link_options -fprofile-instr-generate)
+    if(MCU_GEO_COVERAGE_MCDC)
+        include(CheckCCompilerFlag)
+        set(_mcu_geo_saved_req_flags "${CMAKE_REQUIRED_FLAGS}")
+        set(_mcu_geo_saved_req_link_opts "${CMAKE_REQUIRED_LINK_OPTIONS}")
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -fprofile-instr-generate -fcoverage-mapping")
+        list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "-fprofile-instr-generate")
+        check_c_compiler_flag("-fcoverage-mcdc" MCU_GEO_HAVE_COVERAGE_MCDC)
+        set(CMAKE_REQUIRED_FLAGS "${_mcu_geo_saved_req_flags}")
+        set(CMAKE_REQUIRED_LINK_OPTIONS "${_mcu_geo_saved_req_link_opts}")
+        if(NOT MCU_GEO_HAVE_COVERAGE_MCDC)
+            message(FATAL_ERROR
+                "MCU_GEO_COVERAGE_MCDC=ON requires Clang >= 18 with -fcoverage-mcdc support")
+        endif()
+        list(APPEND _mcu_geo_coverage_compile_options -fcoverage-mcdc)
+    endif()
+    _mcu_geo_find_llvm_tool(MCU_GEO_LLVM_PROFDATA llvm-profdata)
+    _mcu_geo_find_llvm_tool(MCU_GEO_LLVM_COV llvm-cov)
+endif()
 
 set(_mcu_geo_math_lib "")
 if(NOT MCU_GEO_NO_LIBM AND NOT MSVC)
@@ -39,6 +134,17 @@ function(mcu_geo_configure_target target)
             -fno-math-errno -fno-trapping-math
         )
     endif()
+    if(_mcu_geo_coverage_compile_options)
+        target_compile_options(${target} PRIVATE ${_mcu_geo_coverage_compile_options})
+    endif()
+    if(_mcu_geo_coverage_link_options)
+        get_target_property(_mcu_geo_target_type ${target} TYPE)
+        if(_mcu_geo_target_type STREQUAL "EXECUTABLE")
+            target_link_options(${target} PRIVATE ${_mcu_geo_coverage_link_options})
+        else()
+            target_link_options(${target} INTERFACE ${_mcu_geo_coverage_link_options})
+        endif()
+    endif()
 endfunction()
 
 # Compact navigation subset: lossless WMM2025 + derived elements + EGM2008 DCT-15.
@@ -71,3 +177,74 @@ add_library(mcu_geo STATIC
 )
 add_library(mcu_geo::mcu_geo ALIAS mcu_geo)
 mcu_geo_configure_target(mcu_geo)
+
+if(MCU_GEO_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_mcu_geo tests/test_mcu_geo.c)
+    target_compile_features(test_mcu_geo PRIVATE c_std_11)
+    target_compile_definitions(test_mcu_geo PRIVATE
+        MCU_GEO_NO_LIBM=$<IF:$<BOOL:${MCU_GEO_NO_LIBM}>,1,0>
+        MCU_GEO_NO_HW_SQRT=$<IF:$<BOOL:${MCU_GEO_NO_HW_SQRT}>,1,0>
+        MCU_GEO_FAST_UNALIGNED_LE=$<IF:$<BOOL:${MCU_GEO_FAST_UNALIGNED_LE}>,1,0>
+        MCU_GEO_WMM_NORM_LUT=$<IF:$<BOOL:${MCU_GEO_WMM_NORM_LUT}>,1,0>
+    )
+    if(NOT MSVC)
+        target_compile_options(test_mcu_geo PRIVATE
+            -Wall -Wextra -Wshadow -Wundef
+            -Wconversion -Wno-sign-conversion -Wdouble-promotion
+            -fno-math-errno -fno-trapping-math
+        )
+    endif()
+    # Whole-archive link mcu_geo when coverage is enabled so every library TU under src/
+    # is present in coverage mapping even if unreferenced by tests.
+    if(MCU_GEO_COVERAGE)
+        target_compile_options(test_mcu_geo PRIVATE -O0 -g)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+            target_link_libraries(test_mcu_geo PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcu_geo>")
+            set_property(TARGET test_mcu_geo PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,mcu_geo")
+        elseif(APPLE)
+            add_dependencies(test_mcu_geo mcu_geo)
+            target_link_libraries(test_mcu_geo PRIVATE
+                "-Wl,-force_load,$<TARGET_FILE:mcu_geo>"
+                mcu_geo::mcu_geo
+            )
+        else()
+            target_link_libraries(test_mcu_geo PRIVATE
+                "-Wl,--whole-archive"
+                mcu_geo
+                "-Wl,--no-whole-archive"
+            )
+        endif()
+    else()
+        target_link_libraries(test_mcu_geo PRIVATE mcu_geo::mcu_geo)
+    endif()
+
+    add_test(NAME test_mcu_geo COMMAND test_mcu_geo)
+    if(MCU_GEO_COVERAGE)
+        set_tests_properties(test_mcu_geo PROPERTIES
+            ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/profraw/test_mcu_geo-%p.profraw"
+        )
+        if(MCU_GEO_LLVM_PROFDATA AND MCU_GEO_LLVM_COV)
+            add_custom_target(coverage
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DRUNNER=$<TARGET_FILE:test_mcu_geo>"
+                    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                    "-DOUT_DIR=${CMAKE_BINARY_DIR}/coverage"
+                    "-DLLVM_PROFDATA=${MCU_GEO_LLVM_PROFDATA}"
+                    "-DLLVM_COV=${MCU_GEO_LLVM_COV}"
+                    "-DMCDC=$<BOOL:${MCU_GEO_COVERAGE_MCDC}>"
+                    "-DNO_HTML=$<NOT:$<BOOL:${MCU_GEO_COVERAGE_HTML}>>"
+                    "-DPROJECT_TITLE=sfwa/mcu-geo"
+                    -P "${PROJECT_SOURCE_DIR}/cmake/run_coverage.cmake"
+                DEPENDS test_mcu_geo
+                USES_TERMINAL
+                COMMENT "Running mcu-geo tests and generating Clang coverage (MC/DC) report"
+            )
+        else()
+            message(WARNING
+                "MCU_GEO_COVERAGE=ON but llvm-profdata or llvm-cov was not found; "
+                "the `coverage` target will not be created. Set MCU_GEO_LLVM_PROFDATA "
+                "and MCU_GEO_LLVM_COV if installed in a non-standard location.")
+        endif()
+    endif()
+endif()

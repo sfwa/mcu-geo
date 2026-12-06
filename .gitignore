@@ -7,5 +7,7 @@ build/
 *.d
 *.dylib
 *.so
+*.profraw
+*.profdata
 __pycache__/
 .DS_Store

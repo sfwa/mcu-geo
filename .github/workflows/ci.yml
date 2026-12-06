@@ -28,8 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GCC, Clang, CMake, and Python scientific stack
-        run: sudo apt-get update && sudo apt-get install -y gcc clang make cmake python3 python3-numpy python3-scipy
+      - name: Install GCC, Clang, LLVM, CMake, and Python scientific stack
+        run: sudo apt-get update && sudo apt-get install -y gcc clang llvm make cmake python3 python3-numpy python3-scipy
 
       - name: Run unit, Makefile, and generator tests (GCC)
         run: python3 tests/test_suite.py --host-only --require-generator-tests --cc gcc
@@ -71,6 +71,16 @@ jobs:
           nm -g build/cmake-nolibm/libmcu_geo_terrain.a | grep -Eq ' T _?mcu_geo_terrain_open$'
           cmake -S . -B build/cmake-libm -DMCU_GEO_NO_LIBM=OFF -DCMAKE_C_FLAGS="-Werror"
           cmake --build build/cmake-libm --parallel
+
+      - name: Verify Clang source-based code coverage (incl. MC/DC)
+        run: |
+          make config-lib CC=clang NO_LIBM=1 COVERAGE=1
+          cmake -S . -B build/cmake-cov -DCMAKE_C_COMPILER=clang \
+            -DMCU_GEO_NO_LIBM=ON -DMCU_GEO_COVERAGE=ON -DCMAKE_C_FLAGS="-Werror"
+          cmake --build build/cmake-cov --parallel
+          cmake --build build/cmake-cov --target coverage
+          python3 tools/coverage.py --cc clang --no-html --out-dir build/coverage
+          python3 tools/coverage.py --cc clang --no-html --suite full --configs no-libm,no-libm-fast-le --out-dir build/coverage-full
 
   cortex-m:
     name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+, GCC + Clang)
