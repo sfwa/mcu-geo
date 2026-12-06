@@ -219,19 +219,36 @@ class BitWriter:
         u = (sval << 1) if sval >= 0 else ((-sval << 1) - 1)
         self.push_urice(u, k)
 
-    def push_eg0(self, sval: int) -> None:
-        u = (sval << 1) if sval >= 0 else ((-sval << 1) - 1)
-        x = u + 1
+    def push_ueg0(self, uval: int) -> None:
+        if uval < 0:
+            raise ValueError(f"Unsigned Exp-Golomb-0 value must be >= 0, got {uval}")
+        x = uval + 1
         z = x.bit_length() - 1
         if z > 11:
             raise ValueError(
-                f"Exp-Golomb-0 prefix length z={z} exceeds guaranteed 25-bit peek window (val={sval})"
+                f"Unsigned Exp-Golomb-0 prefix length z={z} exceeds guaranteed 25-bit peek window (uval={uval})"
             )
         rem = x - (1 << z)
         for _ in range(z):
             self.bits.append(0)
         self.bits.append(1)
         self.push_ubits(rem, z)
+
+    def push_eg0(self, sval: int) -> None:
+        u = (sval << 1) if sval >= 0 else ((-sval << 1) - 1)
+        self.push_ueg0(u)
+
+    def push_nz_magsign(self, sval: int) -> None:
+        if sval == 0:
+            raise ValueError("Sparse nonzero value encoder received 0")
+        mag = abs(sval)
+        z = mag.bit_length() - 1
+        if z > 11:
+            raise ValueError(
+                f"Sparse nonzero magnitude prefix z={z} exceeds guaranteed 25-bit peek window (val={sval})"
+            )
+        self.push_ueg0(mag - 1)
+        self.push_bit(1 if sval < 0 else 0)
 
     def to_u32_words_padded(self, guard_words: int = 1) -> list[int]:
         nwords = (len(self.bits) + 31) // 32
@@ -534,12 +551,14 @@ def generate_wmm_bitpack(
 
     P = prefix.upper()
     p = prefix.lower()
+    max_pair_bits = max(bm[i] + bs[i] for i in range(N))
     body = (
-        f"#define {P}_NMAX     {N}U\n"
-        f"#define {P}_BASE_M   {base_m}U\n"
-        f"#define {P}_Q_MAIN   ({qm:.9e}f)\n"
-        f"#define {P}_REF_YEAR ({ref_yr:.1f}f)\n"
-        f"#define {P}_SV_RATIO ({qs / qm:.9e}f)\n\n"
+        f"#define {P}_NMAX          {N}U\n"
+        f"#define {P}_BASE_M        {base_m}U\n"
+        f"#define {P}_MAX_PAIR_BITS {max_pair_bits}U\n"
+        f"#define {P}_Q_MAIN        ({qm:.9e}f)\n"
+        f"#define {P}_REF_YEAR      ({ref_yr:.1f}f)\n"
+        f"#define {P}_SV_RATIO      ({qs / qm:.9e}f)\n\n"
         f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word). */\n"
         f"static const uint32_t {p}_data[{len(words)}] = {{\n{fmt_u32_array(words, 8)}\n}};\n\n"
         f"static const uint8_t {p}_meta[{len(meta)}] = {{\n{fmt_c_array(meta, 16, hex_fmt=True)}\n}};\n"
@@ -818,14 +837,26 @@ def generate_egm2008_sh(g5: np.ndarray, q: float = 0.0625) -> tuple[str, str]:
     return "egm2008_sh_data.h", content
 
 
-def _eg0_bit_len(sval: int) -> int:
-    u = (sval << 1) if sval >= 0 else ((-sval << 1) - 1)
-    z = (u + 1).bit_length() - 1
+def _ueg0_bit_len(uval: int) -> int:
+    if uval < 0:
+        raise ValueError(f"Unsigned Exp-Golomb-0 value must be >= 0, got {uval}")
+    z = (uval + 1).bit_length() - 1
     if z > 11:
         raise ValueError(
-            f"Exp-Golomb-0 prefix length z={z} exceeds guaranteed 25-bit peek window (val={sval})"
+            f"Unsigned Exp-Golomb-0 prefix length z={z} exceeds guaranteed 25-bit peek window (uval={uval})"
         )
     return 2 * z + 1
+
+
+def _eg0_bit_len(sval: int) -> int:
+    u = (sval << 1) if sval >= 0 else ((-sval << 1) - 1)
+    return _ueg0_bit_len(u)
+
+
+def _nz_magsign_bit_len(sval: int) -> int:
+    if sval == 0:
+        raise ValueError("Sparse nonzero value encoder received 0")
+    return _ueg0_bit_len(abs(sval) - 1) + 1
 
 
 def generate_egm2008_dct(
@@ -840,7 +871,11 @@ def generate_egm2008_dct(
     sub_stride: int,
     npole_m: float,
     spole_m: float,
+    dct_format: str = "sparse",
 ) -> tuple[str, str]:
+    if dct_format not in ("dense", "sparse"):
+        raise ValueError(f"{filename}: unsupported dct_format={dct_format!r} (expected 'dense' or 'sparse')")
+    fmt_ver = 1 if dct_format == "dense" else 2
     validate_f32_positive(q, f"{filename} q")
     scale_final = q * (2.0 / B)
     validate_f32_positive(scale_final, f"{filename} scale_final")
@@ -888,9 +923,19 @@ def generate_egm2008_dct(
             row_ac = ac[tr, tc]
             nz = np.nonzero(row_ac)[0]
             if len(nz) > 0:
-                lnz = int(nz[-1]) + 1
-                ac_lnz[tr, tc] = lnz
-                ac_lens[tr, tc] = sum(_eg0_bit_len(int(row_ac[j])) for j in range(lnz))
+                if fmt_ver == 1:
+                    lnz = int(nz[-1]) + 1
+                    ac_lnz[tr, tc] = lnz
+                    ac_lens[tr, tc] = sum(_eg0_bit_len(int(row_ac[j])) for j in range(lnz))
+                else:
+                    prev = -1
+                    bits_ac = 0
+                    for idx in nz:
+                        ii = int(idx)
+                        bits_ac += _ueg0_bit_len(ii - prev - 1) + _nz_magsign_bit_len(int(row_ac[ii]))
+                        prev = ii
+                    ac_lnz[tr, tc] = len(nz)
+                    ac_lens[tr, tc] = bits_ac
     k_ac = min(range(14), key=lambda k: int(np.sum((ac_lens >> k) + 1 + k)))
 
     bw = BitWriter()
@@ -923,8 +968,16 @@ def generate_egm2008_dct(
             if lnz > 0:
                 ac_start = len(bw)
                 row_ac = ac[tr, tc]
-                for j in range(lnz):
-                    bw.push_eg0(int(row_ac[j]))
+                if fmt_ver == 1:
+                    for j in range(lnz):
+                        bw.push_eg0(int(row_ac[j]))
+                else:
+                    prev = -1
+                    for idx in np.nonzero(row_ac)[0]:
+                        ii = int(idx)
+                        bw.push_ueg0(ii - prev - 1)
+                        bw.push_nz_magsign(int(row_ac[ii]))
+                        prev = ii
                 if len(bw) - ac_start != ac_bits:
                     raise ValueError(f"{filename}: internal AC bit length mismatch at tile ({tr}, {tc})")
 
@@ -932,6 +985,7 @@ def generate_egm2008_dct(
     P = prefix.upper()
     p = prefix.lower()
     body = (
+        f"#define {P}_FORMAT      {fmt_ver}U\n"
         f"#define {P}_B           {B}U\n"
         f"#define {P}_LAT_STEPS   {lat_steps}U\n"
         f"#define {P}_GRID_COLS   {sc}U\n"
@@ -942,7 +996,7 @@ def generate_egm2008_dct(
         f"#define {P}_NPOLE_M     ({npole_m:.4f}f)\n"
         f"#define {P}_SPOLE_M     ({spole_m:.4f}f)\n"
         f"#define {P}_SCALE_FINAL ({scale_final:.9e}f)\n\n"
-        f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word). */\n"
+        f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word, format v{fmt_ver} {dct_format}). */\n"
         f"static const uint32_t {p}_bits[{len(words)}] = {{\n{fmt_u32_array(words, 8)}\n}};\n\n"
         f"static const uint32_t {p}_row_off[{len(row_off)}] = {{\n{fmt_c_array(row_off, 10)}\n}};\n\n"
         f"static const uint16_t {p}_sub_off[{len(sub_off)}] = {{\n{fmt_c_array(sub_off, 12)}\n}};\n"
@@ -950,7 +1004,7 @@ def generate_egm2008_dct(
     content = render_header(guard, comment, body)
     idx_b = len(row_off) * 4 + len(sub_off) * 2
     print(
-        f"  {filename} (k_dc={k_dc}, k_ac={k_ac}): "
+        f"  {filename} (fmt={dct_format}, k_dc={k_dc}, k_ac={k_ac}): "
         f"{len(words) * 4} B payload (+1 guard u32) + {idx_b} B index = {len(words) * 4 + idx_b} B"
     )
     return filename, content
@@ -970,8 +1024,10 @@ def main() -> None:
                     help="15 deg tiny grid mode: exact 15 deg node sampling or weighted least-squares fit")
     ap.add_argument("--dct15-mode", choices=("sampled", "fitted"), default="sampled",
                     help="30' DCT15 lattice mode: direct 30' sampling or weighted least-squares fit")
+    ap.add_argument("--dct-format", choices=("sparse", "dense"), default="sparse",
+                    help="DCT AC bitstream encoding: v2 sparse gap+magnitude-sign (default) or v1 dense EG0")
     ap.add_argument("--dct15-q", type=float, default=4.0)
-    ap.add_argument("--dct32-q", type=float, default=1.5)
+    ap.add_argument("--dct32-q", type=float, default=1.45)
     args = ap.parse_args()
 
     validate_f32_positive(args.wmm_sweet_qm, "--wmm-sweet-qm")
@@ -1035,7 +1091,7 @@ def main() -> None:
             "egm2008_dct15",
             dct15_desc,
             g30, lat_steps=360, B=15, q=args.dct15_q, sub_stride=8,
-            npole_m=npole_m, spole_m=spole_m,
+            npole_m=npole_m, spole_m=spole_m, dct_format=args.dct_format,
         )
     )
 
@@ -1050,7 +1106,7 @@ def main() -> None:
             "egm2008_dct32",
             f"EGM2008 32x32 2D-DCT on 5' grid (q={args.dct32_q} m).",
             g5_pad, lat_steps=2160, B=32, q=args.dct32_q, sub_stride=9,
-            npole_m=npole_m, spole_m=spole_m,
+            npole_m=npole_m, spole_m=spole_m, dct_format=args.dct_format,
         )
     )
 

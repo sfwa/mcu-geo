@@ -775,6 +775,10 @@ void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
             tile[0] = (double)dc * q;
             uint32_t ac_bits = mcu_geo_read_urice(egm2008_dct32_bits, &pos, EGM2008_DCT32_K_AC);
             uint32_t end_pos = pos + ac_bits;
+#ifndef EGM2008_DCT32_FORMAT
+#define EGM2008_DCT32_FORMAT 1U
+#endif
+#if EGM2008_DCT32_FORMAT == 1U
             for (unsigned d = 1U; d < 2U * B - 1U && pos < end_pos; ++d) {{
                 unsigned p0 = d < B ? 0U : d - (B - 1U);
                 unsigned p1 = d < B ? d : (B - 1U);
@@ -785,6 +789,34 @@ void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
                     }}
                 }}
             }}
+#elif EGM2008_DCT32_FORMAT == 2U
+            unsigned d = 0U, p1 = 0U, p = 0U;
+            while (pos < end_pos) {{
+                uint32_t w = mcu_geo_peek25(egm2008_dct32_bits, pos);
+                unsigned gz = mcu_geo_ctz32(w);
+                unsigned step = (1U << gz) | ((w >> (gz + 1U)) & ((1U << gz) - 1U));
+                pos += 2U * gz + 1U;
+                p += step;
+                while (p > p1) {{
+                    unsigned over = p - p1 - 1U;
+                    d++;
+                    if (d >= 2U * B - 1U) {{ pos = end_pos; break; }}
+                    unsigned p0 = (d < B) ? 0U : d - (B - 1U);
+                    p1 = (d < B) ? d : (B - 1U);
+                    p = p0 + over;
+                }}
+                if (pos >= end_pos) break;
+                uint32_t vw = mcu_geo_peek25(egm2008_dct32_bits, pos);
+                unsigned vz = mcu_geo_ctz32(vw);
+                uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
+                uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
+                pos += 2U * vz + 2U;
+                int32_t cv = neg ? -(int32_t)mag : (int32_t)mag;
+                tile[p * B + (d - p)] = (double)cv * q;
+            }}
+#else
+#error "Unsupported EGM2008_DCT32_FORMAT"
+#endif
         }}
     }}
 }}
@@ -825,7 +857,13 @@ void bench_decode_sh_coeffs(double *C_out, double *S_out, int *end_out) {{
     return helper
 
 
-def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_helper: bool = False):
+def load_shared_lib(
+    tmp: Path,
+    no_libm: int,
+    data_dir: Path | None = None,
+    with_helper: bool = False,
+    extra_defs: list[str] | None = None,
+):
     ext = ".dylib" if sys.platform == "darwin" else ".so"
     # Always give each build its own staging directory and unique shared-library filename so
     # repeated calls in the same Python process and tmp dir never hit dlopen's path cache.
@@ -862,7 +900,7 @@ def load_shared_lib(tmp: Path, no_libm: int, data_dir: Path | None = None, with_
         srcs.append(write_compiled_table_helper(build_dir, resolved_data))
     cmd = [
         HOST_CC, "-O2", "-std=c11", f"-I{ROOT / 'include'}", f"-I{src_root}",
-        f"-DMCU_GEO_NO_LIBM={no_libm}",
+        f"-DMCU_GEO_NO_LIBM={no_libm}", *(extra_defs or []),
         "-shared", "-fPIC", *[str(s) for s in srcs],
     ]
     if no_libm == 0:

@@ -1,6 +1,6 @@
 /*
- * EGM2008 random-access 32x32 2D-DCT evaluator on a 5' grid (q=1.5 m, bilinear).
- * ~170 KiB flash, ~350 B stack RAM, ~0.11 m RMS vs. 1' EGM2008.  MIT licence.
+ * EGM2008 random-access 32x32 2D-DCT evaluator on a 5' grid (q=1.45 m, bilinear).
+ * ~162 KiB flash, ~392 B stack RAM, ~0.11 m RMS vs. 1' EGM2008.  MIT licence.
  */
 #include "mcu_geo_internal.h"
 #include "data/egm2008_dct32_data.h"
@@ -29,6 +29,9 @@ static const float egm2008_dct32_cos1[32] = {
 #define DCT_SUB_COUNT      EGM2008_DCT32_SUB_COUNT
 #define DCT_K_DC           EGM2008_DCT32_K_DC
 #define DCT_K_AC           EGM2008_DCT32_K_AC
+#ifdef EGM2008_DCT32_FORMAT
+#define DCT_FORMAT         EGM2008_DCT32_FORMAT
+#endif
 #define DCT_NPOLE_M        EGM2008_DCT32_NPOLE_M
 #define DCT_SPOLE_M        EGM2008_DCT32_SPOLE_M
 #define DCT_SCALE_FINAL    EGM2008_DCT32_SCALE_FINAL

@@ -7,11 +7,12 @@
 
 #include <stdint.h>
 
-#define WMM2025_LOSSLESS_NMAX     12U
-#define WMM2025_LOSSLESS_BASE_M   5U
-#define WMM2025_LOSSLESS_Q_MAIN   (1.000000000e-01f)
-#define WMM2025_LOSSLESS_REF_YEAR (2025.0f)
-#define WMM2025_LOSSLESS_SV_RATIO (1.000000000e+00f)
+#define WMM2025_LOSSLESS_NMAX          12U
+#define WMM2025_LOSSLESS_BASE_M        5U
+#define WMM2025_LOSSLESS_MAX_PAIR_BITS 29U
+#define WMM2025_LOSSLESS_Q_MAIN        (1.000000000e-01f)
+#define WMM2025_LOSSLESS_REF_YEAR      (2025.0f)
+#define WMM2025_LOSSLESS_SV_RATIO      (1.000000000e+00f)
 
 /* 2352 packed bits (74 u32 words + 1 zero guard word). */
 static const uint32_t wmm2025_lossless_data[75] = {

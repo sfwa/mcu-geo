@@ -390,7 +390,7 @@ except ValueError as exc:
     assert '65535' in str(exc), str(exc)
 else:
     raise SystemExit('uint16 checkpoint overflow accepted under -O')
-# (e) WMM bitpack invalid qm/qs/zero-width rejected under -O
+# (e) WMM bitpack invalid qm/qs/zero-width and sparse DCT coder bounds rejected under -O
 g_z = np.zeros((13, 13))
 g_z[1, 0] = -29351.8
 for bad_qm, bad_qs in ((1e-45, 3.0), (1e100, 3.0), (8.0, 1e-45), (1e6, 3.0)):
@@ -400,6 +400,19 @@ for bad_qm, bad_qs in ((1e-45, 3.0), (1e100, 3.0), (8.0, 1e-45), (1e6, 3.0)):
         pass
     else:
         raise SystemExit(f'accepted bad WMM sweet qm={{bad_qm}}, qs={{bad_qs}} under -O')
+for fn_call in (lambda: bw.push_ueg0(-1), lambda: bw.push_ueg0(5000), lambda: bw.push_nz_magsign(0), lambda: bw.push_nz_magsign(5000)):
+    try:
+        fn_call()
+    except ValueError:
+        pass
+    else:
+        raise SystemExit('accepted invalid ueg0/magsign under -O')
+try:
+    gt.generate_egm2008_dct('t.h', 'G', 'p', 'c', np.zeros((15, 30)), 15, 15, 1.0, 1, 0.0, 0.0, dct_format='bogus')
+except ValueError:
+    pass
+else:
+    raise SystemExit('accepted invalid dct_format under -O')
 """
     subprocess.check_call([sys.executable, "-O", "-c", opt_check])
 
@@ -526,7 +539,121 @@ for bad_qm, bad_qs in ((1e-45, 3.0), (1e100, 3.0), (8.0, 1e-45), (1e6, 3.0)):
         lib_custom.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
         assert float(np.max(np.abs(grid_out - const_m))) < 1e-3
 
-    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O/f32 limits, caller-file guard, atomic/fallback & repeat-load verified")
+    # 9. Verify v1 dense (zero-run skip), legacy v1 (no FORMAT macro), and v2 sparse DCT formats
+    #    produce bit-identical outputs on nontrivial multi-frequency grids (aligned & fast-LE).
+    lat30 = 90.0 - np.arange(360, dtype=np.float64)[:, None] * 0.5
+    lon30 = np.arange(720, dtype=np.float64)[None, :] * 0.5
+    rich_g30 = (
+        45.0 * np.sin(np.deg2rad(2.0 * lat30)) * np.cos(np.deg2rad(3.0 * lon30))
+        + 12.0 * np.cos(np.deg2rad(11.0 * lat30 + 7.0 * lon30))
+        + 4.0 * np.sin(np.deg2rad(29.0 * lat30 - 17.0 * lon30))
+    )
+    fn_d, hdr_dense = mod.generate_egm2008_dct(
+        "egm2008_dct15_data.h", "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15",
+        "Dense v1 test.", rich_g30, lat_steps=360, B=15, q=2.0,
+        sub_stride=8, npole_m=14.5, spole_m=-29.5, dct_format="dense",
+    )
+    _, hdr_sparse = mod.generate_egm2008_dct(
+        "egm2008_dct15_data.h", "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15",
+        "Sparse v2 test.", rich_g30, lat_steps=360, B=15, q=2.0,
+        sub_stride=8, npole_m=14.5, spole_m=-29.5, dct_format="sparse",
+    )
+    hdr_legacy = "\n".join(ln for ln in hdr_dense.splitlines() if "_FORMAT" not in ln) + "\n"
+    dct_libs = {}
+    for tag, hdr_txt, fast_le in (
+        ("dense_aln", hdr_dense, 0),
+        ("dense_fle", hdr_dense, 1),
+        ("legacy_aln", hdr_legacy, 0),
+        ("sparse_aln", hdr_sparse, 0),
+        ("sparse_fle", hdr_sparse, 1),
+    ):
+        ddir = tmp / f"dct_fmt_{tag}"
+        ddir.mkdir()
+        for h in (ROOT / "src" / "data").glob("*.h"):
+            shutil.copy2(h, ddir / h.name)
+        (ddir / fn_d).write_text(hdr_txt, encoding="ascii")
+        lib = bench_mod.load_shared_lib(
+            tmp, no_libm=1, data_dir=ddir,
+            extra_defs=[f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_le}"],
+        )
+        fn = lib.mcu_geo_egm2008_dct15
+        fn.argtypes = [ctypes.c_float, ctypes.c_float]
+        fn.restype = ctypes.c_float
+        dct_libs[tag] = fn
+
+    # Check interior, H-seams, V-seams, 4-tile corners, Greenwich wrap, and poles
+    test_coords = [
+        (90.0, 0.0), (-90.0, 123.0), (89.75, 359.75), (-89.75, 0.0),
+        (15.25, 22.25), (15.25, 29.75), (-37.8, 144.9), (0.0, 359.8),
+    ]
+    rng = np.random.default_rng(42)
+    for la, lo in zip(rng.uniform(-89.9, 89.9, size=150), rng.uniform(-180.0, 540.0, size=150)):
+        test_coords.append((float(la), float(lo)))
+    for la, lo in test_coords:
+        ref_v = float(dct_libs["dense_aln"](la, lo))
+        for tag, fn in dct_libs.items():
+            got = float(fn(la, lo))
+            assert got == ref_v, f"DCT format mismatch ({tag}) at ({la}, {lo}): {got} != {ref_v}"
+
+    # 10. Verify combined aligned WMM read matches unaligned path bit-for-bit on shipped tables
+    #     AND on a synthetic wide custom table (MAX_PAIR_BITS > 32).
+    class Mag(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_float), ("e", ctypes.c_float), ("d", ctypes.c_float)]
+
+    lib_wmm_aln = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
+    lib_wmm_fle = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
+    for fn_name in ("mcu_geo_wmm2025_sweet", "mcu_geo_wmm2025_lossless"):
+        f0 = getattr(lib_wmm_aln, fn_name)
+        f1 = getattr(lib_wmm_fle, fn_name)
+        for f in (f0, f1):
+            f.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.POINTER(Mag)]
+            f.restype = None
+        m0, m1 = Mag(), Mag()
+        for la, lo, alt, yr in zip(
+            rng.uniform(-90.0, 90.0, size=100),
+            rng.uniform(-360.0, 720.0, size=100),
+            rng.uniform(-1000.0, 100000.0, size=100),
+            rng.uniform(2025.0, 2030.0, size=100),
+        ):
+            f0(float(la), float(lo), float(alt), float(yr), ctypes.byref(m0))
+            f1(float(la), float(lo), float(alt), float(yr), ctypes.byref(m1))
+            assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"{fn_name} aligned/fast-LE mismatch"
+
+    wide_dir = tmp / "wide_wmm"
+    wide_dir.mkdir()
+    for h in (ROOT / "src" / "data").glob("*.h"):
+        shutil.copy2(h, wide_dir / h.name)
+    gw = np.zeros((13, 13))
+    hw = np.zeros((13, 13))
+    gdw = np.zeros((13, 13))
+    hdw = np.zeros((13, 13))
+    for n in range(1, 13):
+        gw[n, 0] = -29351.8 if n == 1 else 25.0 / n
+        gdw[n, 0] = 30.0 if n == 1 else 1.5 / n
+        for m in range(1, n + 1):
+            gw[n, m] = 10.0 / n
+            hw[n, m] = -8.0 / n
+            gdw[n, m] = 1.0 / n
+            hdw[n, m] = -0.5 / n
+    fn_w, hdr_w = mod.generate_wmm_bitpack(
+        "wmm2025_lossless_data.h", "MCU_GEO_WMM2025_LOSSLESS_DATA_H", "wmm2025_lossless",
+        "Wide >32-bit pair test.", gw, hw, gdw, hdw, N=12, Nsv=12, qm=0.01, qs=0.01, ref_yr=2025.0,
+    )
+    assert "WMM2025_LOSSLESS_MAX_PAIR_BITS 3" in hdr_w, "Expected MAX_PAIR_BITS > 32 in wide test"
+    (wide_dir / fn_w).write_text(hdr_w, encoding="ascii")
+    lw0 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
+    lw1 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
+    fw0, fw1 = lw0.mcu_geo_wmm2025_lossless, lw1.mcu_geo_wmm2025_lossless
+    for f in (fw0, fw1):
+        f.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.POINTER(Mag)]
+        f.restype = None
+    m0, m1 = Mag(), Mag()
+    for la, lo, yr in ((-37.8, 144.9, 2026.5), (80.0, 0.0, 2025.0), (90.0, 45.0, 2029.0)):
+        fw0(la, lo, 0.0, yr, ctypes.byref(m0))
+        fw1(la, lo, 0.0, yr, ctypes.byref(m1))
+        assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"Wide WMM >32b pair mismatch: {m0} != {m1}"
+
+    print(f"[PASS] {'generate_tables':28s}: WMM parser, -O bounds, caller guard, atomic/fallback, DCT v1/v2 & WMM wide verified")
 
 
 def run_qemu_target(
@@ -610,6 +737,49 @@ def run_arm_checks(tmp: Path, require_arm: bool, require_arm_clang: bool) -> Non
         return
     gcc = str(arm_bin / "arm-none-eabi-gcc")
     nm = str(arm_bin / "arm-none-eabi-nm")
+    readelf = str(arm_bin / "arm-none-eabi-readelf")
+
+    # 0. Verify Makefile ARM_CFLAGS override keeps target/ABI/Thumb/FPU ELF attributes & NO_LIBM=1
+    if shutil.which("make") and Path(readelf).exists():
+        m7_mk = tmp / "mk_arm_m7"
+        m7_base = [
+            "make", "--no-print-directory", "-C", str(ROOT),
+            f"TOOLCHAIN={arm_bin}", f"ARM_BUILD={m7_mk}",
+            "ARM_CPU=cortex-m7", "ARM_CFLAGS=-O2",
+        ]
+        m7_lib0 = Path(subprocess.check_output(m7_base + ["NO_LIBM=0", "print-arm-config-lib"], text=True).strip())
+        m7_lib1 = Path(subprocess.check_output(m7_base + ["NO_LIBM=1", "print-arm-config-lib"], text=True).strip())
+        assert m7_lib0 != m7_lib1, f"ARM_CFLAGS override collapsed NO_LIBM=0/1 IDs: {m7_lib0}"
+        subprocess.check_call(m7_base + ["NO_LIBM=1", "arm-config-lib"], stdout=subprocess.DEVNULL)
+        m7_tiny_o = m7_lib1.parent / "egm2008_tiny.o"
+        assert m7_lib1.exists() and m7_tiny_o.exists()
+        attrs_m7 = subprocess.check_output([readelf, "-A", str(m7_tiny_o)], text=True)
+        assert "Tag_CPU_arch: v7E-M" in attrs_m7, attrs_m7
+        assert "Tag_THUMB_ISA_use: Thumb-2" in attrs_m7, attrs_m7
+        assert "Tag_ABI_VFP_args: VFP registers" in attrs_m7, attrs_m7
+        assert "Tag_ARM_ISA_use: Yes" not in attrs_m7, f"Unexpected ARM-state ISA in Cortex-M7 object:\n{attrs_m7}"
+        m7_undefs = [
+            ln.strip().split()[-1]
+            for ln in subprocess.check_output([nm, "-u", str(m7_lib1)], text=True).splitlines()
+            if ln.strip() and not ln.strip().endswith(":")
+        ]
+        assert not m7_undefs, f"Cortex-M7 ARM_CFLAGS=-O2 NO_LIBM=1 has undefined symbols: {m7_undefs}"
+
+        m0_mk = tmp / "mk_arm_m0"
+        m0_cmd = [
+            "make", "--no-print-directory", "-C", str(ROOT),
+            f"TOOLCHAIN={arm_bin}", f"ARM_BUILD={m0_mk}",
+            "ARM_CPU=cortex-m0plus", "ARM_FLOAT_ABI=soft", "ARM_FPU=",
+            "ARM_CFLAGS=-O2", "NO_LIBM=1", "NO_HW_SQRT=1",
+        ]
+        m0_lib = Path(subprocess.check_output(m0_cmd + ["print-arm-config-lib"], text=True).strip())
+        subprocess.check_call(m0_cmd + ["arm-config-lib"], stdout=subprocess.DEVNULL)
+        attrs_m0 = subprocess.check_output([readelf, "-A", str(m0_lib.parent / "egm2008_tiny.o")], text=True)
+        assert "Tag_CPU_arch: v6S-M" in attrs_m0, attrs_m0
+        assert "Tag_THUMB_ISA_use: Thumb-1" in attrs_m0, attrs_m0
+        assert "Tag_ARM_ISA_use: Yes" not in attrs_m0, attrs_m0
+        assert "Tag_ABI_VFP_args" not in attrs_m0, attrs_m0
+        print(f"[PASS] {'arm-makefile-elf':28s}: ARM_CFLAGS=-O2 preserves Cortex-M7/M0+ Thumb & VFP ELF attributes + NO_LIBM=1")
 
     # 1. Verify zero undefined symbols for every TU under MCU_GEO_NO_LIBM=1 (both aligned & fast-LE)
     for cpu, fpu in [("cortex-m4", "fpv4-sp-d16"), ("cortex-m7", "fpv5-sp-d16")]:

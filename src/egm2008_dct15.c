@@ -25,6 +25,9 @@ static const float egm2008_dct15_cos1[15] = {
 #define DCT_SUB_COUNT      EGM2008_DCT15_SUB_COUNT
 #define DCT_K_DC           EGM2008_DCT15_K_DC
 #define DCT_K_AC           EGM2008_DCT15_K_AC
+#ifdef EGM2008_DCT15_FORMAT
+#define DCT_FORMAT         EGM2008_DCT15_FORMAT
+#endif
 #define DCT_NPOLE_M        EGM2008_DCT15_NPOLE_M
 #define DCT_SPOLE_M        EGM2008_DCT15_SPOLE_M
 #define DCT_SCALE_FINAL    EGM2008_DCT15_SCALE_FINAL

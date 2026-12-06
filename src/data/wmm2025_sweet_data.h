@@ -7,11 +7,12 @@
 
 #include <stdint.h>
 
-#define WMM2025_SWEET_NMAX     10U
-#define WMM2025_SWEET_BASE_M   0U
-#define WMM2025_SWEET_Q_MAIN   (8.000000000e+00f)
-#define WMM2025_SWEET_REF_YEAR (2027.5f)
-#define WMM2025_SWEET_SV_RATIO (3.750000000e-01f)
+#define WMM2025_SWEET_NMAX          10U
+#define WMM2025_SWEET_BASE_M        0U
+#define WMM2025_SWEET_MAX_PAIR_BITS 17U
+#define WMM2025_SWEET_Q_MAIN        (8.000000000e+00f)
+#define WMM2025_SWEET_REF_YEAR      (2027.5f)
+#define WMM2025_SWEET_SV_RATIO      (3.750000000e-01f)
 
 /* 690 packed bits (22 u32 words + 1 zero guard word). */
 static const uint32_t wmm2025_sweet_data[23] = {

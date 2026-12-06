@@ -84,5 +84,13 @@ jobs:
             exit 1
           fi
           make arm ARM_CPU=cortex-m7 ARM_FPU=fpv5-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1 FAST_UNALIGNED_LE=1
+          make arm-config-lib ARM_CPU=cortex-m7 ARM_CFLAGS=-O2 NO_LIBM=1
+          m7_o2_lib="$(make -s print-arm-config-lib ARM_CPU=cortex-m7 ARM_CFLAGS=-O2 NO_LIBM=1)"
+          arm-none-eabi-readelf -A "$(dirname "$m7_o2_lib")/egm2008_tiny.o" | grep -q 'Tag_CPU_arch: v7E-M'
+          arm-none-eabi-readelf -A "$(dirname "$m7_o2_lib")/egm2008_tiny.o" | grep -q 'Tag_THUMB_ISA_use: Thumb-2'
+          if arm-none-eabi-readelf -A "$(dirname "$m7_o2_lib")/egm2008_tiny.o" | grep -q 'Tag_ARM_ISA_use: Yes'; then
+            echo "ERROR: ARM-state ISA emitted under ARM_CFLAGS=-O2" >&2
+            exit 1
+          fi
           make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
           make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1

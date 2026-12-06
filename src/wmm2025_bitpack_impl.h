@@ -7,11 +7,35 @@ static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
 {
     unsigned wm = (unsigned)(meta >> 4U) + WMM_BASE_M;
     unsigned ws = (unsigned)(meta & 0x0fU);
+#if !MCU_GEO_USE_UNALIGNED_LE && defined(WMM_MAX_PAIR_BITS) && (WMM_MAX_PAIR_BITS <= 32U)
+    /* Default aligned reader supplies all 32 bits: every (main, SV) pair fits in one peek. */
+    uint32_t raw = mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+    *pos += wm;
+    float v = (float)mcu_geo_sext(raw, wm);
+    if (ws != 0U) {
+        *pos += ws;
+        v += dts * (float)mcu_geo_sext(raw >> wm, ws);
+    }
+    return v;
+#elif !MCU_GEO_USE_UNALIGNED_LE
+    /* Wider custom tables: combine when wm + ws <= 32, fall back to second read otherwise. */
+    uint32_t raw = mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+    *pos += wm;
+    float v = (float)mcu_geo_sext(raw, wm);
+    if (ws != 0U) {
+        uint32_t sraw =
+            (wm + ws <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+        *pos += ws;
+        v += dts * (float)mcu_geo_sext(sraw, ws);
+    }
+    return v;
+#else
     float v = (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, wm);
     if (ws != 0U) {
         v += dts * (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, ws);
     }
     return v;
+#endif
 }
 
 void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_geo_mag_t *out)

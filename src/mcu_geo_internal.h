@@ -219,26 +219,47 @@ static inline float mcu_geo_wrap_lon_360(float lon_deg)
 
 /* ---- Bitstream helpers (all packed uint32_t arrays include 1 trailing zero guard word) --- */
 
-/* Peek at least 25 valid LSB-first bits starting at bit offset `pos`.
- * Default path uses two naturally aligned uint32_t loads (safe even under CCR.UNALIGN_TRP=1
- * and big-endian targets); opt-in MCU_GEO_FAST_UNALIGNED_LE=1 uses a single 4-byte copy. */
-static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
-{
 #if MCU_GEO_FAST_UNALIGNED_LE && (defined(__GNUC__) || defined(__clang__)) &&                     \
     defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&                     \
     (defined(__ARM_FEATURE_UNALIGNED) || defined(__x86_64__) || defined(__i386__) ||              \
      defined(__aarch64__) || defined(__wasm__))
-    const uint8_t *bytes = (const uint8_t *)buf;
-    uint32_t v;
-    __builtin_memcpy(&v, bytes + (pos >> 3U), sizeof(v));
-    return v >> (unsigned)(pos & 7U);
+#define MCU_GEO_USE_UNALIGNED_LE 1
 #else
+#define MCU_GEO_USE_UNALIGNED_LE 0
+#endif
+
+/* Peek 32 valid LSB-first bits from two naturally aligned uint32_t words (safe under
+ * CCR.UNALIGN_TRP=1 and big-endian targets).  Requires 1 trailing zero guard word. */
+static inline uint32_t mcu_geo_peek32_aligned(const uint32_t *buf, uint32_t pos)
+{
     uint32_t wi = pos >> 5U;
     unsigned sh = (unsigned)(pos & 31U);
     uint32_t lo = buf[wi];
     uint32_t hi = buf[wi + 1U];
     return (lo >> sh) | ((hi << (31U - sh)) << 1U);
+}
+
+/* Peek at least 25 valid LSB-first bits starting at bit offset `pos`.
+ * Default path delegates to mcu_geo_peek32_aligned; opt-in MCU_GEO_FAST_UNALIGNED_LE=1
+ * uses a single 4-byte unaligned copy (25..32 valid bits). */
+static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
+{
+#if MCU_GEO_USE_UNALIGNED_LE
+    const uint8_t *bytes = (const uint8_t *)buf;
+    uint32_t v;
+    __builtin_memcpy(&v, bytes + (pos >> 3U), sizeof(v));
+    return v >> (unsigned)(pos & 7U);
+#else
+    return mcu_geo_peek32_aligned(buf, pos);
 #endif
+}
+
+/* Sign-extend the low w bits of u (1 <= w <= 24) to int32_t, UB-free. */
+static inline int32_t mcu_geo_sext(uint32_t u, unsigned w)
+{
+    uint32_t mask = (1U << w) - 1U;
+    uint32_t sign = 1U << (w - 1U);
+    return (int32_t)(((u & mask) ^ sign) - sign);
 }
 
 /* Read a signed two's-complement w-bit integer (1 <= w <= 24) in O(1), UB-free. */
@@ -246,10 +267,7 @@ static inline int32_t mcu_geo_read_sbits(const uint32_t *buf, uint32_t *pos, uns
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
     *pos += w;
-    uint32_t mask = (1U << w) - 1U;
-    uint32_t sign = 1U << (w - 1U);
-    uint32_t u = v & mask;
-    return (int32_t)((u ^ sign) - sign);
+    return mcu_geo_sext(v, w);
 }
 
 static inline unsigned mcu_geo_ctz32(uint32_t v)

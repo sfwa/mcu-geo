@@ -51,6 +51,10 @@ static void DCT_FILL_COS_BLEND(float out[DCT_B], unsigned idx, float frac)
     }
 }
 
+#ifndef DCT_FORMAT
+#define DCT_FORMAT 1U
+#endif
+
 static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], const float cx[DCT_B])
 {
     unsigned blk = tc / DCT_SUB_STRIDE;
@@ -70,16 +74,113 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
     float sum = (float)dc * cy[0] * cx[0];
     uint32_t ac_bits = mcu_geo_read_urice(DCT_BITS, &pos, DCT_K_AC);
     uint32_t end_pos = pos + ac_bits;
-    for (unsigned d = 1U; d < 2U * DCT_B - 1U && pos < end_pos; ++d) {
-        unsigned p0 = d < DCT_B ? 0U : d - (DCT_B - 1U);
-        unsigned p1 = d < DCT_B ? d : (DCT_B - 1U);
-        for (unsigned p = p0; p <= p1 && pos < end_pos; ++p) {
-            int32_t cv = mcu_geo_read_eg0(DCT_BITS, &pos);
-            if (cv != 0) {
-                sum += (float)cv * cy[p] * cx[d - p];
+
+#if DCT_FORMAT == 1U
+    /* Format 1 (dense EG0): each zero is a 1-bit code; skip runs of up to 25/32 zeros at once. */
+    unsigned d = 1U;
+    unsigned p1 = 1U;
+    unsigned p = 0U;
+    while (pos < end_pos) {
+        uint32_t w = mcu_geo_peek25(DCT_BITS, pos);
+#if MCU_GEO_USE_UNALIGNED_LE
+        uint32_t inv = ~w & 0x01ffffffU;
+        const unsigned max_run = 25U;
+#else
+        uint32_t inv = ~w;
+        const unsigned max_run = 32U;
+#endif
+        if ((w & 1U) != 0U) {
+            unsigned zrun = (inv != 0U) ? mcu_geo_ctz32(inv) : max_run;
+            uint32_t rem_bits = end_pos - pos;
+            if (zrun > rem_bits) {
+                zrun = (unsigned)rem_bits;
             }
+            pos += zrun;
+            p += zrun;
+            while (p > p1) {
+                unsigned over = p - p1 - 1U;
+                d++;
+                if (d >= 2U * DCT_B - 1U) {
+                    pos = end_pos;
+                    break;
+                }
+                unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+                p1 = (d < DCT_B) ? d : (DCT_B - 1U);
+                p = p0 + over;
+            }
+            continue;
+        }
+        /* Next bit is 0: guaranteed nonzero EG0 coefficient (1 <= z <= 11). */
+        unsigned z = mcu_geo_ctz32(w);
+        uint32_t rem = (w >> (z + 1U)) & ((1U << z) - 1U);
+        pos += 2U * z + 1U;
+        int32_t cv = mcu_geo_unzigzag(((1U << z) | rem) - 1U);
+        sum += (float)cv * cy[p] * cx[d - p];
+        if (++p > p1) {
+            d++;
+            if (d >= 2U * DCT_B - 1U) {
+                break;
+            }
+            p = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+            p1 = (d < DCT_B) ? d : (DCT_B - 1U);
         }
     }
+#elif DCT_FORMAT == 2U
+    /* Format 2 (sparse): each nonzero AC coeff stores ueg0(gap) + ueg0(|v|-1) + 1 sign bit. */
+    unsigned d = 0U;
+    unsigned p1 = 0U;
+    unsigned p = 0U;
+    while (pos < end_pos) {
+        uint32_t w = mcu_geo_peek25(DCT_BITS, pos);
+#if MCU_GEO_USE_UNALIGNED_LE
+        const unsigned avail = 25U;
+#else
+        const unsigned avail = 32U;
+#endif
+        unsigned gbits;
+        unsigned step;
+        if ((w & 1U) != 0U) {
+            gbits = 1U;
+            step = 1U;
+        } else {
+            unsigned gz = mcu_geo_ctz32(w);
+            gbits = 2U * gz + 1U;
+            step = (1U << gz) | ((w >> (gz + 1U)) & ((1U << gz) - 1U));
+        }
+        pos += gbits;
+        p += step;
+        while (p > p1) {
+            unsigned over = p - p1 - 1U;
+            d++;
+            if (d >= 2U * DCT_B - 1U) {
+                return sum * DCT_SCALE_FINAL;
+            }
+            unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+            p1 = (d < DCT_B) ? d : (DCT_B - 1U);
+            p = p0 + over;
+        }
+        uint32_t vw = w >> gbits;
+        int32_t cv;
+        if ((vw & 1U) != 0U) {
+            /* |cv| == 1 (most common nonzero magnitude); gz <= 11 => gbits <= 23 <= avail - 2. */
+            cv = (vw & 2U) ? -1 : 1;
+            pos += 2U;
+        } else {
+            unsigned vz = (vw != 0U) ? mcu_geo_ctz32(vw) : 16U;
+            if (2U * vz + 2U > avail - gbits) {
+                vw = mcu_geo_peek25(DCT_BITS, pos);
+                vz = mcu_geo_ctz32(vw);
+            }
+            uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
+            uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
+            pos += 2U * vz + 2U;
+            cv = neg ? -(int32_t)mag : (int32_t)mag;
+        }
+        sum += (float)cv * cy[p] * cx[d - p];
+    }
+#else
+#error "Unsupported DCT_FORMAT (expected 1U or 2U)"
+#endif
     return sum * DCT_SCALE_FINAL;
 }
 
