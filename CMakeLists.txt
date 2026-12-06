@@ -6,6 +6,16 @@ option(MCU_GEO_NO_HW_SQRT "Use software Newton-Raphson sqrtf instead of hardware
 option(MCU_GEO_FAST_UNALIGNED_LE "Allow unaligned 32-bit bitstream loads on little-endian targets" OFF)
 option(MCU_GEO_WMM_NORM_LUT "Precompute WMM2025 Schmidt normalization sqrt LUT in flash" OFF)
 
+set(_mcu_geo_math_lib "")
+if(NOT MCU_GEO_NO_LIBM AND NOT MSVC)
+    find_library(MCU_GEO_LIBM m)
+    if(MCU_GEO_LIBM)
+        set(_mcu_geo_math_lib "${MCU_GEO_LIBM}")
+    elseif(UNIX OR CMAKE_CROSSCOMPILING)
+        set(_mcu_geo_math_lib m)
+    endif()
+endif()
+
 function(mcu_geo_configure_target target)
     target_compile_features(${target} PRIVATE c_std_11)
     target_include_directories(${target} PUBLIC
@@ -18,6 +28,9 @@ function(mcu_geo_configure_target target)
         MCU_GEO_FAST_UNALIGNED_LE=$<IF:$<BOOL:${MCU_GEO_FAST_UNALIGNED_LE}>,1,0>
         MCU_GEO_WMM_NORM_LUT=$<IF:$<BOOL:${MCU_GEO_WMM_NORM_LUT}>,1,0>
     )
+    if(_mcu_geo_math_lib)
+        target_link_libraries(${target} PUBLIC ${_mcu_geo_math_lib})
+    endif()
     if(NOT MSVC)
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wshadow -Wundef
