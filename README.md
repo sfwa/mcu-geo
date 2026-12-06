@@ -241,6 +241,8 @@ make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=
 make test                   # host (libm, zero-libm, fast-LE, soft-sqrt, WMM LUT, ASan/UBSan), Makefile, generator + ARM GCC/Clang QEMU tests
 ```
 
+CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`).
+
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 
 ```bash
