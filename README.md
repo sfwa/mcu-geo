@@ -167,6 +167,26 @@ Measured on a real **1° × 1° Southern California coastal + mountain tile** (`
 
 *For residual rows, `block_max` and `5×5 km box_max` are queried directly on the bound `300 m` TAWS base tile; parenthesized values show zero-RAM (`base_cache_q = NULL`) uncached base lookup costs. Pairing `mcu_geo_terrain_decode_block_m()` with a small caller-owned LRU cache of decoded `float[900]` blocks amortizes decode cost across ~900 adjacent `30 m` cells (`900 m × 900 m`) along a flight track.*
 
+#### Prebuilt global `q=8 m` terrain tilesets
+
+Prebuilt global 1° × 1° land tilesets (`26,475` tiles, WGS84 HAE via `egm96-5.pgm`, DTED Level-2 longitude thinning, frozen 12-word MGT1 header with IEEE 802.3 CRC-32 and provenance, `[0, +8) m` zero under-prediction) are hosted at **https://terrain.e76.ch/**:
+
+| Tileset | Role & Coverage | Tiles | Archive Size | SHA-256 | Download |
+| --- | --- | ---: | ---: | --- | --- |
+| **`mgt1-300m-q8`** | Global `300 m` area-max TAWS base (standalone) | 26,475 | `480.2 MiB` (`503,531,131 B`) | `300327da52554428ac45069df89f70439637986ce907c2491e4d02f0097bd44c` | [mcu-geo-mgt1-300m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-300m-q8.tar.gz) |
+| **`mgt1-30m-q8`** | Global `30 m` pyramid residual (requires matching `300m-q8` base) | 26,475 | `8.865 GiB` (`9,518,735,591 B`) | `f83f35f808368071ae469d4ac58d49787e116c8082774fa608a506115037558c` | [mcu-geo-mgt1-30m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz) |
+
+```bash
+curl -fLO https://terrain.e76.ch/SHA256SUMS.txt
+curl -fLO https://terrain.e76.ch/mcu-geo-mgt1-300m-q8.tar.gz
+curl -fLO https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz   # optional 30 m detail (requires 300m-q8)
+shasum -a 256 -c SHA256SUMS.txt
+tar -xzf mcu-geo-mgt1-300m-q8.tar.gz
+tar -xzf mcu-geo-mgt1-30m-q8.tar.gz
+```
+
+Each archive includes a `README.md` with usage examples and full upstream attribution (also hosted at [terrain.e76.ch/README.md](https://terrain.e76.ch/README.md)). Source terrain data is derived from [Mapzen / Tilezen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (`skadi`, inheriting upstream attributions per [`tilezen/joerd/docs/attribution.md`](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): USGS 3DEP/NED/GMTED2010/SRTM, NOAA ETOPO1, Copernicus EU-DEM, ArcticDEM [NSF 1043681/1559691/1542736, DigitalGlobe], Geoscience Australia, Austria DGM, Open Government Licence – Canada, INEGI Mexico, LINZ New Zealand [CC BY 3.0 NZ], Kartverket Norway, UK Environment Agency) and converted to WGS84 HAE with NGA/NASA EGM96 via [GeographicLib](https://geographiclib.sourceforge.io/) (`egm96-5.pgm`, MIT). Provided as-is; **not** certified aviation terrain data. Below-sea-level land and source coastal ocean bathymetry are preserved without clamping.
+
 ### Optional unaligned little-endian bit reader (`MCU_GEO_FAST_UNALIGNED_LE=1`)
 
 On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex-M7/M4F with `CCR.UNALIGN_TRP=0`), compiling with `-DMCU_GEO_FAST_UNALIGNED_LE=1` replaces the aligned 2-word `uint32_t` peek in `mcu_geo_peek25` with a single 4-byte `__builtin_memcpy` (zero `libc` dependency). Measured QEMU Cortex-M7 (`-Oz`, `MCU_GEO_NO_LIBM=1`) instruction counts:
