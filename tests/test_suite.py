@@ -34,6 +34,7 @@ SRCS = [
     ROOT / "src" / "egm2008_sh.c",
     ROOT / "src" / "egm2008_dct15.c",
     ROOT / "src" / "egm2008_dct32.c",
+    ROOT / "src" / "terrain.c",
 ]
 
 STRICT_FLAGS = [
@@ -656,6 +657,264 @@ else:
     print(f"[PASS] {'generate_tables':28s}: WMM parser, -O bounds, caller guard, atomic/fallback, DCT v1/v2 & WMM wide verified")
 
 
+def _write_test_png_rgb(path: Path, rgb: "np.ndarray", filter_types: list[int]) -> None:  # type: ignore[name-defined]
+    """Write an uncompressed/zlib 8-bit RGB PNG using the specified per-row filter types (0..4)."""
+    import struct
+    import zlib
+
+    h, w, _ = rgb.shape
+    bpp = 3
+    raw_rows = bytearray()
+    prev = bytes(w * bpp)
+    for y in range(h):
+        ft = filter_types[y % len(filter_types)]
+        cur = rgb[y].reshape(-1).tobytes()
+        raw_rows.append(ft)
+        if ft == 0:
+            raw_rows.extend(cur)
+        elif ft == 1:
+            out = bytearray(len(cur))
+            for i, v in enumerate(cur):
+                a = cur[i - bpp] if i >= bpp else 0
+                out[i] = (v - a) & 0xFF
+            raw_rows.extend(out)
+        elif ft == 2:
+            raw_rows.extend((cur[i] - prev[i]) & 0xFF for i in range(len(cur)))
+        elif ft == 3:
+            out = bytearray(len(cur))
+            for i, v in enumerate(cur):
+                a = cur[i - bpp] if i >= bpp else 0
+                out[i] = (v - ((a + prev[i]) >> 1)) & 0xFF
+            raw_rows.extend(out)
+        elif ft == 4:
+            out = bytearray(len(cur))
+            for i, v in enumerate(cur):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                out[i] = (v - pr) & 0xFF
+            raw_rows.extend(out)
+        else:
+            raise ValueError(ft)
+        prev = cur
+
+    def _chunk(ctype: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(ctype + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + ctype + body + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw_rows), level=1))
+        + _chunk(b"IEND", b"")
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png)
+
+
+def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
+    """Verify tools/encode_terrain.py across profiles, modes, FAST_UNALIGNED_LE parity,
+    PNG filter decoding, area-max pooling, built-in EGM2008 HAE conversion, and -O guards."""
+    try:
+        import numpy as np
+    except ImportError:
+        if require:
+            raise RuntimeError("numpy required for --require-generator-tests")
+        print("[SKIP] numpy not installed; skipping terrain encoder tests")
+        return
+
+    spec = importlib.util.spec_from_file_location("encode_terrain", ROOT / "tools" / "encode_terrain.py")
+    assert spec and spec.loader
+    et = importlib.util.module_from_spec(spec)
+    sys.modules["encode_terrain"] = et
+    spec.loader.exec_module(et)
+
+    # Compile src/terrain.c in both aligned (FAST_UNALIGNED_LE=0) and fast-LE (=1) modes
+    class TerrainHandle(ctypes.Structure):
+        _fields_ = [("opaque", ctypes.c_uint64 * 16)]
+
+    libs = []
+    for fast_le in (0, 1):
+        so = tmp / f"libterrain_f{fast_le}.so"
+        subprocess.check_call([
+            cc, *STRICT_FLAGS, "-O2", "-shared", "-fPIC",
+            "-DMCU_GEO_NO_LIBM=1", f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_le}",
+            str(ROOT / "src" / "terrain.c"), "-o", str(so),
+        ])
+        lib = ctypes.CDLL(str(so))
+        lib.mcu_geo_terrain_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        lib.mcu_geo_terrain_open.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_decode_block.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int16),
+        ]
+        lib.mcu_geo_terrain_decode_block.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_hae_e7_m.argtypes = [
+            ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.mcu_geo_terrain_hae_e7_m.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_block_max_e7_m.argtypes = [
+            ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.mcu_geo_terrain_block_max_e7_m.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_box_max_e7_m.argtypes = [
+            ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.mcu_geo_terrain_box_max_e7_m.restype = ctypes.c_bool
+        libs.append(lib)
+
+    # 1. Round-trip multiple profiles, block sizes (12, 15, 1), strides, ceil/nearest, HAS_BMAX=0/1,
+    #    including a huge cliff |e| > 4095 (forces RICE instead of SPARSE) and FAST_LE=0/1 parity.
+    rng = np.random.default_rng(1234)
+    yy, xx = np.mgrid[0:360, 0:360]
+    synth = (
+        -35.0
+        + np.where(xx > 90, 900.0 * np.sin(yy / 45.0) * np.sin(xx / 60.0) + 1200.0, 0.0)
+        + np.where(xx > 120, rng.normal(0.0, 12.0, size=(360, 360)), 0.0)
+    ).astype(np.float32)
+    synth[15:30, 15:30] = -35.0
+    synth[20, 20] = 8900.0  # residual > 4095 q-steps: verifies encoder guards SPARSE max_abs <= 4095
+
+    cases = [
+        (360, 10_000_000, 15, 4, "ceil", True, True),
+        (360, 1_000_000, 12, 5, "ceil", True, False),
+        (360, 10_000_000, 15, 8, "nearest", False, True),
+        (24, 1_000_000, 1, 3, "ceil", True, False),
+    ]
+    for side, span_e7, b, stride, qmode, inc_bmax, pooled in cases:
+        grid = synth[:side, :side]
+        blob, q_grid, _ = et.encode_hae_grid(
+            grid, 340_000_000, -1_200_000_000, span_e7,
+            q_step_mm=2000, quant_mode=qmode, block_size=b, sub_stride=stride,
+            include_bmax=inc_bmax, max_pooled=pooled,
+        )
+        words = np.frombuffer(blob, dtype="<u4").copy()
+        handles = []
+        for lib in libs:
+            h = TerrainHandle()
+            assert lib.mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(h))
+            handles.append(h)
+
+        nt = side // b
+        buf0 = (ctypes.c_int16 * (b * b))()
+        buf1 = (ctypes.c_int16 * (b * b))()
+        for tr in range(nt):
+            for tc in range(nt):
+                assert libs[0].mcu_geo_terrain_decode_block(ctypes.byref(handles[0]), tr, tc, buf0)
+                assert libs[1].mcu_geo_terrain_decode_block(ctypes.byref(handles[1]), tr, tc, buf1)
+                a0 = np.ctypeslib.as_array(buf0).reshape(b, b)
+                a1 = np.ctypeslib.as_array(buf1).reshape(b, b)
+                exp = q_grid[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b]
+                assert np.array_equal(a0, exp) and np.array_equal(a1, exp)
+
+        # Verify ceil zero under-prediction
+        if qmode == "ceil":
+            err = q_grid.astype(np.float64) * 2.0 - grid.astype(np.float64)
+            assert float(err.min()) >= -1e-5 and float(err.max()) <= 2.0 + 1e-5
+
+        # Parity on 80 random point, block_max, and box_max queries
+        lat_n = 340_000_000 + span_e7
+        f0, f1 = ctypes.c_float(), ctypes.c_float()
+        for _ in range(80):
+            la = int(rng.integers(340_000_000, lat_n + 1))
+            lo = int(rng.integers(-1_200_000_000, -1_200_000_000 + span_e7 + 1))
+            assert libs[0].mcu_geo_terrain_hae_e7_m(ctypes.byref(handles[0]), la, lo, ctypes.byref(f0))
+            assert libs[1].mcu_geo_terrain_hae_e7_m(ctypes.byref(handles[1]), la, lo, ctypes.byref(f1))
+            assert f0.value == f1.value
+            assert libs[0].mcu_geo_terrain_block_max_e7_m(ctypes.byref(handles[0]), la, lo, ctypes.byref(f0))
+            assert libs[1].mcu_geo_terrain_block_max_e7_m(ctypes.byref(handles[1]), la, lo, ctypes.byref(f1))
+            assert f0.value == f1.value
+        assert libs[0].mcu_geo_terrain_box_max_e7_m(
+            ctypes.byref(handles[0]), 340_000_000, 340_000_000 + span_e7 // 2,
+            -1_200_000_000, -1_200_000_000 + span_e7 // 2, ctypes.byref(f0),
+        )
+        assert libs[1].mcu_geo_terrain_box_max_e7_m(
+            ctypes.byref(handles[1]), 340_000_000, 340_000_000 + span_e7 // 2,
+            -1_200_000_000, -1_200_000_000 + span_e7 // 2, ctypes.byref(f1),
+        )
+        assert f0.value == f1.value
+
+    # 2. Pure-stdlib PNG decoder exercises all 5 PNG filter types (0..4) + end-to-end Terrarium CLI
+    #    with --egm2008-builtin, ocean clamping, area-max pooling, C header output, and python3 -O.
+    tdir = tmp / "terrarium_synth"
+    zoom = 9  # 2x2 tiles cover [34..35N, -120..-119E] quickly for unit tests
+    x0, x1, y0, y1 = et.terrarium_tile_bounds(34.0, 35.0, -120.0, -119.0, zoom)
+    for tx in range(x0, x1 + 1):
+        for ty in range(y0, y1 + 1):
+            # Create MSL pattern: west ocean (-500 m, must clamp to 0), east slope + 1850 m spire
+            msl = np.full((256, 256), -500.0, dtype=np.float64)
+            msl[:, 128:] = 200.0 + np.arange(128)[None, :] * 3.0
+            msl[100, 180] = 1850.0  # Isolated single-pixel spire: area-max must preserve it!
+            val = np.clip(np.rint((msl + 32768.0) * 256.0).astype(np.int64), 0, (1 << 24) - 1)
+            rgb = np.stack([(val >> 16) & 255, (val >> 8) & 255, val & 255], axis=-1).astype(np.uint8)
+            png_path = tdir / str(zoom) / str(tx) / f"{ty}.png"
+            _write_test_png_rgb(png_path, rgb, filter_types=[0, 1, 2, 3, 4])
+            # Verify stdlib PNG decoder reproduces rgb bit-for-bit
+            dec_rgb = et._decode_png_rgb_stdlib(png_path.read_bytes())
+            assert np.array_equal(dec_rgb, rgb), "PNG stdlib filter 0..4 decode mismatch"
+
+    out_bin = tmp / "socal_synth_300m.mgt"
+    out_hdr = tmp / "socal_synth_300m.h"
+    subprocess.check_call([
+        sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"),
+        "--lat", "34.0", "--lon", "-120.0", "--tile-deg", "1.0", "--posting", "300m",
+        "--terrarium-dir", str(tdir), "--zoom", str(zoom), "--egm2008-builtin",
+        "--out-bin", str(out_bin), "--out-header", str(out_hdr), "--symbol", "synth_tile_300m",
+        "--verify",
+    ], stdout=subprocess.DEVNULL)
+
+    # Verify generated C header compiles cleanly under STRICT_FLAGS and spire max was preserved
+    hdr_bytes = out_bin.read_bytes()
+    words = np.frombuffer(hdr_bytes, dtype="<u4").copy()
+    h = TerrainHandle()
+    assert libs[0].mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(h))
+    tile_max_f = ctypes.c_float()
+    assert libs[0].mcu_geo_terrain_box_max_e7_m(
+        ctypes.byref(h), 340_000_000, 350_000_000, -1_200_000_000, -1_190_000_000, ctypes.byref(tile_max_f)
+    )
+    # 1850 m MSL + (~-34 m EGM2008 geoid) ~= 1816 m HAE (would be < 600 m if averaged instead of max-pooled!)
+    assert 1800.0 <= tile_max_f.value <= 1840.0, f"Area-max spire not preserved: {tile_max_f.value}"
+
+    hdr_check_c = tmp / "check_terrain_hdr.c"
+    hdr_check_c.write_text(
+        f'#include "mcu_geo.h"\n#include "{out_hdr.name}"\n'
+        "int check_hdr(void) {\n"
+        "    mcu_geo_terrain_t t;\n"
+        "    return mcu_geo_terrain_open(synth_tile_300m, sizeof(synth_tile_300m), &t) ? 0 : 1;\n"
+        "}\n",
+        encoding="ascii",
+    )
+    subprocess.check_call([
+        cc, *STRICT_FLAGS, f"-I{tmp}", "-O2", "-c", str(hdr_check_c), "-o", str(tmp / "check_terrain_hdr.o"),
+    ])
+
+    # 3. Verify -O validation guards reject invalid profiles, NaN, int16 overflow, bad block size
+    bad_profile = subprocess.run([
+        sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"),
+        "--lat", "34.4", "--lon", "-119.8", "--tile-deg", "0.1", "--posting", "300m",
+        "--terrarium-dir", str(tdir),
+    ], capture_output=True, text=True)
+    assert bad_profile.returncode != 0, "Expected 0.1 deg @ 300m profile to be rejected"
+
+    for bad_fn, msg in [
+        (lambda: et.encode_hae_grid(np.full((15, 15), np.nan, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000), "NaN"),
+        (lambda: et.encode_hae_grid(np.full((15, 15), 100_000.0, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=2000), "int16 overflow"),
+        (lambda: et.encode_hae_grid(np.zeros((15, 15), dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, block_size=12), "non-divisible B"),
+    ]:
+        try:
+            bad_fn()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected encode_hae_grid to reject {msg}")
+
+    print(f"[PASS] {'encode_terrain':28s}: profiles, FAST_LE=0/1 parity, PNG filters 0-4, area-max spire, HAE & -O guards verified")
+
+
 def run_qemu_target(
     tmp: Path, link_gcc: str, compile_cc: str, qemu: str, label: str, machine: str,
     compile_flags: list[str], link_cpu_flags: list[str], no_libm: int, no_hw_sqrt: int,
@@ -801,7 +1060,7 @@ def run_arm_checks(tmp: Path, require_arm: bool, require_arm_clang: bool) -> Non
                     raise AssertionError(
                         f"{cpu} {s.name} (NO_LIBM=1, FAST_LE={fast_le}) has undefined symbols: {undefs}"
                     )
-        print(f"[PASS] {cpu:28s}: all 8 TUs build cleanly with zero undefined symbols (NO_LIBM=1, fast_le=0/1)")
+        print(f"[PASS] {cpu:28s}: all {len(SRCS)} TUs build cleanly with zero undefined symbols (NO_LIBM=1, fast_le=0/1)")
 
     # 2. Verify Cortex-M0+ soft-float build has zero libm symbols (even when FAST_LE=1 falls back safely)
     for fast_le in (0, 1):
@@ -821,7 +1080,7 @@ def run_arm_checks(tmp: Path, require_arm: bool, require_arm_clang: bool) -> Non
             bad = [u for u in undefs if not u.startswith("__aeabi_")]
             if bad:
                 raise AssertionError(f"cortex-m0plus {s.name} has non-aeabi undefined symbols: {bad}")
-    print(f"[PASS] {'cortex-m0plus':28s}: all 8 TUs build cleanly with zero libm symbols")
+    print(f"[PASS] {'cortex-m0plus':28s}: all {len(SRCS)} TUs build cleanly with zero libm symbols")
 
     # 3. Execute full unit test suite on bare-metal Cortex-M7, Cortex-M4F, and Cortex-M3 under QEMU
     qemu = find_qemu_arm()
@@ -876,6 +1135,7 @@ def main() -> int:
             run_host_tests(tmp, args.cc)
             run_makefile_tests(tmp, args.cc)
             run_generator_tests(tmp, args.cc, require=args.require_generator_tests)
+            run_terrain_encoder_tests(tmp, args.cc, require=args.require_generator_tests)
         if not args.host_only:
             run_arm_checks(tmp, require_arm=args.arm_only, require_arm_clang=args.require_arm_clang)
     return 0

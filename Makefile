@@ -47,7 +47,8 @@ SRCS := \
 	src/egm2008_tiny.c \
 	src/egm2008_sh.c \
 	src/egm2008_dct15.c \
-	src/egm2008_dct32.c
+	src/egm2008_dct32.c \
+	src/terrain.c
 
 # Hash (compiler, model defs, flags) literally via single-quote escaping without $(strip ...)
 # so quotes, repeated spaces inside quoted names, and shell metacharacters stay distinct.
