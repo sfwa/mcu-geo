@@ -225,12 +225,17 @@ def validate_hgt_coords(
     if coords is None:
         return
     f_lat, f_lon = coords
-    eps = 1e-6
+    lat_s_e7 = int(round(lat_s * 1e7))
+    lat_n_e7 = int(round(lat_n * 1e7))
+    lon_w_e7 = int(round(lon_w * 1e7))
+    lon_e_e7 = int(round(lon_e * 1e7))
+    f_lat_e7 = f_lat * 10_000_000
+    f_lon_e7 = f_lon * 10_000_000
     if (
-        lat_s < f_lat - eps
-        or lat_n > f_lat + 1.0 + eps
-        or lon_w < f_lon - eps
-        or lon_e > f_lon + 1.0 + eps
+        lat_s_e7 < f_lat_e7
+        or lat_n_e7 > f_lat_e7 + 10_000_000
+        or lon_w_e7 < f_lon_e7
+        or lon_e_e7 > f_lon_e7 + 10_000_000
     ):
         raise ValueError(
             f"HGT filename {path.name!r} implies 1 deg footprint "
@@ -238,6 +243,108 @@ def validate_hgt_coords(
             f"requested tile [{lat_s:g}..{lat_n:g}N, {lon_w:g}..{lon_e:g}E] "
             f"(pass --allow-hgt-coord-mismatch to override)"
         )
+
+
+def compute_aligned_subgrid_slice(
+    src_lat_s_e7: int,
+    src_lon_w_e7: int,
+    src_span_lat_e7: int,
+    src_span_lon_e7: int,
+    src_rows: int,
+    src_cols: int,
+    req_lat_s_e7: int,
+    req_lat_n_e7: int,
+    req_lon_w_e7: int,
+    req_lon_e_e7: int,
+    source_label: str,
+) -> tuple[int, int, int, int]:
+    """Return exact (r0, r1, c0, c1) cell indices for an aligned sub-grid slice.
+
+    Raises ValueError if the requested bounds fall outside the source footprint or do not
+    align exactly to source cell/post boundaries (preventing silent footprint shift).
+    """
+    if src_span_lat_e7 <= 0 or src_span_lon_e7 <= 0 or src_rows <= 0 or src_cols <= 0:
+        raise ValueError(f"Invalid source grid metadata for {source_label}")
+    if req_lat_n_e7 <= req_lat_s_e7 or req_lon_e_e7 <= req_lon_w_e7:
+        raise ValueError(f"Invalid requested bounds for {source_label}")
+    src_lat_n_e7 = src_lat_s_e7 + src_span_lat_e7
+    src_lon_e_e7 = src_lon_w_e7 + src_span_lon_e7
+    if (
+        req_lat_s_e7 < src_lat_s_e7
+        or req_lat_n_e7 > src_lat_n_e7
+        or req_lon_w_e7 < src_lon_w_e7
+        or req_lon_e_e7 > src_lon_e_e7
+    ):
+        raise ValueError(
+            f"Requested tile [{req_lat_s_e7 * 1e-7:g}, {req_lat_n_e7 * 1e-7:g}]x"
+            f"[{req_lon_w_e7 * 1e-7:g}, {req_lon_e_e7 * 1e-7:g}] lies outside {source_label}"
+        )
+    r0_num = (src_lat_n_e7 - req_lat_n_e7) * src_rows
+    r1_num = (src_lat_n_e7 - req_lat_s_e7) * src_rows
+    c0_num = (req_lon_w_e7 - src_lon_w_e7) * src_cols
+    c1_num = (req_lon_e_e7 - src_lon_w_e7) * src_cols
+    if (
+        r0_num % src_span_lat_e7 != 0
+        or r1_num % src_span_lat_e7 != 0
+        or c0_num % src_span_lon_e7 != 0
+        or c1_num % src_span_lon_e7 != 0
+    ):
+        raise ValueError(
+            f"Requested tile [{req_lat_s_e7 * 1e-7:g}, {req_lat_n_e7 * 1e-7:g}]x"
+            f"[{req_lon_w_e7 * 1e-7:g}, {req_lon_e_e7 * 1e-7:g}] is not aligned to "
+            f"{source_label}'s {src_rows}x{src_cols} source grid"
+        )
+    r0 = r0_num // src_span_lat_e7
+    r1 = r1_num // src_span_lat_e7
+    c0 = c0_num // src_span_lon_e7
+    c1 = c1_num // src_span_lon_e7
+    if r0 < 0 or c0 < 0 or r1 <= r0 or c1 <= c0 or r1 > src_rows or c1 > src_cols:
+        raise ValueError(
+            f"Requested tile [{req_lat_s_e7 * 1e-7:g}, {req_lat_n_e7 * 1e-7:g}]x"
+            f"[{req_lon_w_e7 * 1e-7:g}, {req_lon_e_e7 * 1e-7:g}] lies outside {source_label}"
+        )
+    return r0, r1, c0, c1
+
+
+def load_npz_hae_grid(
+    path: Path,
+    lat_s_e7: int,
+    lon_w_e7: int,
+    span_e7: int,
+    source_model_override: int | None = None,
+) -> tuple[np.ndarray, int, int]:
+    """Load and optionally slice a pre-stitched HAE .npz grid with exact alignment validation."""
+    npz = np.load(path)
+    if "hae_30m" not in npz:
+        raise ValueError(f"{path} missing required key 'hae_30m'")
+    hae_src = npz["hae_30m"].astype(np.float64)
+    src_lat_s_e7 = (
+        int(round(float(npz["lat_south"]) * 1e7))
+        if "lat_south" in npz
+        else (lat_s_e7 // 10_000_000) * 10_000_000
+    )
+    src_lon_w_e7 = (
+        int(round(float(npz["lon_west"]) * 1e7))
+        if "lon_west" in npz
+        else (lon_w_e7 // 10_000_000) * 10_000_000
+    )
+    src_span_e7 = int(round(float(npz["span_deg"]) * 1e7)) if "span_deg" in npz else 10_000_000
+    source_model_id = (
+        source_model_override
+        if source_model_override is not None
+        else (int(npz["source_model"]) if "source_model" in npz else SRC_UNKNOWN)
+    )
+    geoid_model_id = int(npz["geoid_model"]) if "geoid_model" in npz else GEOID_UNKNOWN
+    src_n = hae_src.shape[0]
+    if hae_src.shape != (src_n, src_n):
+        raise ValueError(f"Expected square hae_30m grid in {path}, got {hae_src.shape}")
+    if span_e7 == src_span_e7 and lat_s_e7 == src_lat_s_e7 and lon_w_e7 == src_lon_w_e7:
+        return hae_src, source_model_id, geoid_model_id
+    r0, r1, c0, c1 = compute_aligned_subgrid_slice(
+        src_lat_s_e7, src_lon_w_e7, src_span_e7, src_span_e7, src_n, src_n,
+        lat_s_e7, lat_s_e7 + span_e7, lon_w_e7, lon_w_e7 + span_e7, str(path),
+    )
+    return hae_src[r0:r1, c0:c1], source_model_id, geoid_model_id
 
 
 # ---- Bitstream writer & standalone reader (LSB-first uint32_t words) -------------------------
@@ -967,21 +1074,31 @@ def load_hgt_cell_max_hae(
     full_cells = msl_posts.shape[0] - 1
     slice_bounds: tuple[int, int, int, int] | None = None
 
+    lat_s_e7 = int(round(lat_s * 1e7))
+    lat_n_e7 = int(round(lat_n * 1e7))
+    lon_w_e7 = int(round(lon_w * 1e7))
+    lon_e_e7 = int(round(lon_e * 1e7))
     if slice_subtile:
-        base_lat_s_e7 = int(math.floor(lat_s + 1e-9)) * 10_000_000
-        base_lon_w_e7 = int(math.floor(lon_w + 1e-9)) * 10_000_000
-        lat_s_e7 = int(round(lat_s * 1e7))
-        lat_n_e7 = int(round(lat_n * 1e7))
-        lon_w_e7 = int(round(lon_w * 1e7))
-        span_e7 = lat_n_e7 - lat_s_e7
-        r0 = int(round((base_lat_s_e7 + 10_000_000 - lat_n_e7) * full_cells / 10_000_000))
-        c0 = int(round((lon_w_e7 - base_lon_w_e7) * full_cells / 10_000_000))
-        sub_n = int(round(span_e7 * full_cells / 10_000_000))
-        if r0 < 0 or c0 < 0 or r0 + sub_n > full_cells or c0 + sub_n > full_cells:
-            raise ValueError(f"Requested sub-tile [{lat_s}, {lat_n}]x[{lon_w}, {lon_e}] lies outside {path}")
-        slice_bounds = (r0, r0 + sub_n + 1, c0, c0 + sub_n + 1)
-        msl_posts = msl_posts[r0 : r0 + sub_n + 1, c0 : c0 + sub_n + 1]
-        void_mask = void_mask[r0 : r0 + sub_n + 1, c0 : c0 + sub_n + 1]
+        f_coords = None if allow_coord_mismatch else parse_hgt_filename_coords(path)
+        if f_coords is not None:
+            base_lat_s_e7 = f_coords[0] * 10_000_000
+            base_lon_w_e7 = f_coords[1] * 10_000_000
+        else:
+            base_lat_s_e7 = (lat_s_e7 // 10_000_000) * 10_000_000
+            base_lon_w_e7 = (lon_w_e7 // 10_000_000) * 10_000_000
+        r0, r1, c0, c1 = compute_aligned_subgrid_slice(
+            base_lat_s_e7, base_lon_w_e7, 10_000_000, 10_000_000, full_cells, full_cells,
+            lat_s_e7, lat_n_e7, lon_w_e7, lon_e_e7, str(path),
+        )
+        slice_bounds = (r0, r1 + 1, c0, c1 + 1)
+        msl_posts = msl_posts[r0 : r1 + 1, c0 : c1 + 1]
+        void_mask = void_mask[r0 : r1 + 1, c0 : c1 + 1]
+    elif lat_n_e7 - lat_s_e7 != 10_000_000 or lon_e_e7 - lon_w_e7 != 10_000_000:
+        raise ValueError(
+            f"Full HGT tile requires 1.0 deg x 1.0 deg bounds (got "
+            f"{(lat_n_e7 - lat_s_e7) * 1e-7:g} x {(lon_e_e7 - lon_w_e7) * 1e-7:g} deg); "
+            f"pass slice_subtile=True for aligned sub-tiles"
+        )
 
     msl_posts = apply_void_policy(
         msl_posts, void_mask, void_policy=void_policy, void_fill_hgt=void_fill_hgt,
@@ -1458,6 +1575,8 @@ def _compute_guard_fixes(
 
     dq[bad] = raw_dq
     rec_out = base_surf + dq.astype(np.float32) * gstep
+    if quant_mode == "ceil" and np.any(rec_out.astype(np.float64) < hae_f64):
+        return np.zeros(base_surf.size, dtype=np.int32), base_surf, False
     return dq.reshape(-1), rec_out, True
 
 
@@ -1545,16 +1664,31 @@ def encode_hae_grid(
             q_f64 = np.ceil(scaled - 1e-9)
         else:
             q_f64 = np.rint(scaled)
-        q_min_chk, q_max_chk = int(q_f64.min()), int(q_f64.max())
-        if q_min_chk < -32768 or q_max_chk > 32767:
-            raise ValueError(f"Residual quantized deltas [{q_min_chk}, {q_max_chk}] overflow int16_t")
-        q_grid = q_f64.astype(np.int16)
-        rec_dpcm = pred_surf + q_grid.astype(np.float32) * q_step_f32
+        if float(q_f64.min()) < -32768.0 or float(q_f64.max()) > 32767.0:
+            raise ValueError(
+                f"Residual quantized deltas [{int(q_f64.min())}, {int(q_f64.max())}] "
+                f"overflow int16_t (increase --quant-m)"
+            )
+        q_i32 = q_f64.astype(np.int32)
+        rec_dpcm = pred_surf + q_i32.astype(np.float32) * q_step_f32
         if quant_mode == "ceil":
-            under = rec_dpcm.astype(np.float64) < hae_f64
-            if np.any(under):
-                q_grid = np.where(under, q_grid.astype(np.int32) + 1, q_grid.astype(np.int32)).astype(np.int16)
-                rec_dpcm = pred_surf + q_grid.astype(np.float32) * q_step_f32
+            for _ in range(4):
+                under = rec_dpcm.astype(np.float64) < hae_f64
+                if not np.any(under):
+                    break
+                q_i32 = np.where(under, q_i32 + 1, q_i32)
+                if int(q_i32.min()) < -32768 or int(q_i32.max()) > 32767:
+                    raise ValueError(
+                        f"Residual quantized deltas [{int(q_i32.min())}, {int(q_i32.max())}] "
+                        f"overflow int16_t after ceil rounding correction (increase --quant-m)"
+                    )
+                rec_dpcm = pred_surf + q_i32.astype(np.float32) * q_step_f32
+            if np.any(rec_dpcm.astype(np.float64) < hae_f64):
+                raise ValueError(
+                    f"Cannot guarantee ceil quantization at q_step_mm={q_step_mm} within "
+                    f"float32 precision (increase --quant-m)"
+                )
+        q_grid = q_i32.astype(np.int16)
     else:
         pred_surf = None
         scaled = hae_f64 / q_step_m
@@ -1562,18 +1696,31 @@ def encode_hae_grid(
             q_f64 = np.ceil(scaled - 1e-9)
         else:
             q_f64 = np.rint(scaled)
-        q_min_chk, q_max_chk = int(q_f64.min()), int(q_f64.max())
-        if q_min_chk < -32768 or q_max_chk > 32767:
+        if float(q_f64.min()) < -32768.0 or float(q_f64.max()) > 32767.0:
             raise ValueError(
-                f"Quantized elevations [{q_min_chk}, {q_max_chk}] overflow int16_t (increase --quant-m)"
+                f"Quantized elevations [{int(q_f64.min())}, {int(q_f64.max())}] "
+                f"overflow int16_t (increase --quant-m)"
             )
-        q_grid = q_f64.astype(np.int16)
-        rec_dpcm = q_grid.astype(np.float32) * q_step_f32
+        q_i32 = q_f64.astype(np.int32)
+        rec_dpcm = q_i32.astype(np.float32) * q_step_f32
         if quant_mode == "ceil":
-            under = rec_dpcm.astype(np.float64) < hae_f64
-            if np.any(under):
-                q_grid = np.where(under, q_grid.astype(np.int32) + 1, q_grid.astype(np.int32)).astype(np.int16)
-                rec_dpcm = q_grid.astype(np.float32) * q_step_f32
+            for _ in range(4):
+                under = rec_dpcm.astype(np.float64) < hae_f64
+                if not np.any(under):
+                    break
+                q_i32 = np.where(under, q_i32 + 1, q_i32)
+                if int(q_i32.min()) < -32768 or int(q_i32.max()) > 32767:
+                    raise ValueError(
+                        f"Quantized elevations [{int(q_i32.min())}, {int(q_i32.max())}] "
+                        f"overflow int16_t after ceil rounding correction (increase --quant-m)"
+                    )
+                rec_dpcm = q_i32.astype(np.float32) * q_step_f32
+            if np.any(rec_dpcm.astype(np.float64) < hae_f64):
+                raise ValueError(
+                    f"Cannot guarantee ceil quantization at q_step_mm={q_step_mm} within "
+                    f"float32 precision (increase --quant-m)"
+                )
+        q_grid = q_i32.astype(np.int16)
 
     q_blocks = q_grid.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
     hae_blocks = hae_f64.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
@@ -1698,18 +1845,61 @@ def encode_hae_grid(
                     rec_blocks[bi] = rec_dct
 
     rec_hae = rec_blocks.reshape(nt_r, nt_c, b, b).transpose(0, 2, 1, 3).reshape(rows, cols)
-    tile_min_q = int(math.floor(float(rec_hae.min()) / q_step_m + 1e-9))
-    tile_max_q = int(math.ceil(float(rec_hae.max()) / q_step_m - 1e-9))
-    if f32(tile_max_q) * q_step_f32 < f32(rec_hae.max()):
-        tile_max_q += 1
-    tile_min_q = max(-32768, min(32767, tile_min_q))
-    tile_max_q = max(tile_min_q, min(32767, tile_max_q))
+    rec_min_f32 = f32(rec_hae.min())
+    rec_max_f32 = f32(rec_hae.max())
+    tile_min_ref = float(rec_min_f32)
+    tile_max_ref = max(float(rec_max_f32), float(hae_f64.max())) if quant_mode == "ceil" else float(rec_max_f32)
+    tile_min_q = int(math.floor(tile_min_ref / float(q_step_f32)))
+    tile_max_q = int(math.ceil(tile_max_ref / float(q_step_f32)))
+    if -32770 <= tile_min_q <= 32770:
+        while float(f32(tile_min_q + 1) * q_step_f32) <= tile_min_ref:
+            tile_min_q += 1
+        while float(f32(tile_min_q) * q_step_f32) > tile_min_ref:
+            tile_min_q -= 1
+    if -32770 <= tile_max_q <= 32770:
+        while float(f32(tile_max_q - 1) * q_step_f32) >= tile_max_ref:
+            tile_max_q -= 1
+        while float(f32(tile_max_q) * q_step_f32) < tile_max_ref:
+            tile_max_q += 1
+    if tile_min_q < -32768 or tile_min_q > 32767 or tile_max_q < -32768 or tile_max_q > 32767:
+        raise ValueError(
+            f"Tile absolute HAE bounds [{tile_min_ref:.2f}, {tile_max_ref:.2f}] m "
+            f"quantized at q_step_mm={q_step_mm} ([{tile_min_q}, {tile_max_q}]) overflow int16_t "
+            f"header bounds (increase --quant-m)"
+        )
+    if tile_max_q < tile_min_q:
+        tile_max_q = tile_min_q
 
     dcs = np.zeros(n_blocks, dtype=np.int32)
     bmax_deltas = np.zeros(n_blocks, dtype=np.int32)
     run_diffs = np.zeros(n_blocks, dtype=np.int32)
     k_dc = 0
     k_max = 0
+
+    def _quantize_bmax_i32() -> np.ndarray:
+        blk_max_f = rec_blocks.reshape(n_blocks, b * b).max(axis=1)
+        blk_max_ref = blk_max_f.astype(np.float64)
+        if quant_mode == "ceil":
+            blk_max_ref = np.maximum(blk_max_ref, hae_blocks.reshape(n_blocks, b * b).max(axis=1))
+        blk_max_q_f64 = np.ceil(blk_max_ref / float(q_step_f32))
+        if float(blk_max_q_f64.min()) < -32770.0 or float(blk_max_q_f64.max()) > 32770.0:
+            raise ValueError(
+                f"Block max HAE bounds [{float(blk_max_ref.min()):.2f}, {float(blk_max_ref.max()):.2f}] m "
+                f"quantized at q_step_mm={q_step_mm} overflow int16_t (increase --quant-m)"
+            )
+        blk_max_q = blk_max_q_f64.astype(np.int32)
+        over_b = ((blk_max_q - 1).astype(np.float32) * q_step_f32).astype(np.float64) >= blk_max_ref
+        if np.any(over_b):
+            blk_max_q = np.where(over_b, blk_max_q - 1, blk_max_q)
+        under_b = (blk_max_q.astype(np.float32) * q_step_f32).astype(np.float64) < blk_max_ref
+        if np.any(under_b):
+            blk_max_q = np.where(under_b, blk_max_q + 1, blk_max_q)
+        if int(blk_max_q.min()) < -32768 or int(blk_max_q.max()) > 32767:
+            raise ValueError(
+                f"Block max HAE bounds [{int(blk_max_q.min())}, {int(blk_max_q.max())}] "
+                f"at q_step_mm={q_step_mm} overflow int16_t (increase --quant-m)"
+            )
+        return blk_max_q
 
     if not has_base:
         dcs = q_blocks[:, 0, 0].astype(np.int32)
@@ -1723,24 +1913,19 @@ def encode_hae_grid(
             raise ValueError(f"DC delta zigzag {int(dc_zz.max())} exceeds MAX_URICE={MAX_URICE}")
         k_dc = _best_urice_k(dc_zz)
         if include_bmax:
-            blk_max_f = rec_blocks.reshape(n_blocks, b * b).max(axis=1)
-            blk_max_q = np.ceil(blk_max_f.astype(np.float64) / q_step_m - 1e-9).astype(np.int32)
-            under_b = (blk_max_q.astype(np.float32) * q_step_f32) < blk_max_f
-            blk_max_q = np.where(under_b, blk_max_q + 1, blk_max_q)
-            blk_max_q = np.maximum(blk_max_q, dcs)
+            blk_max_q = np.maximum(_quantize_bmax_i32(), dcs)
             bmax_deltas = blk_max_q - dcs
             k_max = _best_urice_k(bmax_deltas)
     elif include_bmax:
-        blk_max_f = rec_blocks.reshape(n_blocks, b * b).max(axis=1)
-        blk_max_q = np.ceil(blk_max_f.astype(np.float64) / q_step_m - 1e-9).astype(np.int32)
-        under_b = (blk_max_q.astype(np.float32) * q_step_f32) < blk_max_f
-        blk_max_q = np.clip(np.where(under_b, blk_max_q + 1, blk_max_q), -32768, 32767)
+        blk_max_q = _quantize_bmax_i32()
         bmax_2d = blk_max_q.reshape(nt_r, nt_c)
         diffs_2d = np.empty_like(bmax_2d)
         for tc in range(nt_c):
             diffs_2d[:, tc] = bmax_2d[:, tc] if (tc % sub_stride == 0) else (bmax_2d[:, tc] - bmax_2d[:, tc - 1])
         run_diffs = diffs_2d.reshape(n_blocks)
         bm_zz = np.where(run_diffs >= 0, run_diffs << 1, (-run_diffs << 1) - 1)
+        if int(bm_zz.max()) > MAX_URICE:
+            raise ValueError(f"Block max delta zigzag {int(bm_zz.max())} exceeds MAX_URICE={MAX_URICE}")
         k_dc = _best_urice_k(bm_zz)
 
     k_ac = _best_urice_k(best_bits)
@@ -2260,33 +2445,10 @@ def main(argv: list[str] | None = None) -> int:
     source_model_id = SOURCE_MODEL_IDS[args.source_model] if args.source_model is not None else SRC_UNKNOWN
     geoid_model_id = GEOID_UNKNOWN
     if args.npz is not None:
-        npz = np.load(args.npz)
-        if "hae_30m" not in npz:
-            raise ValueError(f"{args.npz} missing required key 'hae_30m'")
-        hae_src = npz["hae_30m"].astype(np.float64)
-        src_lat_s = float(npz["lat_south"]) if "lat_south" in npz else math.floor(lat_s + 1e-9)
-        src_lon_w = float(npz["lon_west"]) if "lon_west" in npz else math.floor(lon_w + 1e-9)
-        src_span_e7 = int(round(float(npz["span_deg"]) * 1e7)) if "span_deg" in npz else 10_000_000
-        if args.source_model is None and "source_model" in npz:
-            source_model_id = int(npz["source_model"])
-        if "geoid_model" in npz:
-            geoid_model_id = int(npz["geoid_model"])
-        src_n = hae_src.shape[0]
-        if hae_src.shape != (src_n, src_n):
-            raise ValueError(f"Expected square hae_30m grid in {args.npz}, got {hae_src.shape}")
-        if span_e7 == src_span_e7 and lat_s_e7 == int(round(src_lat_s * 1e7)) and lon_w_e7 == int(round(src_lon_w * 1e7)):
-            hae_30m = hae_src
-        else:
-            src_lat_n_e7 = int(round(src_lat_s * 1e7)) + src_span_e7
-            src_lon_w_e7 = int(round(src_lon_w * 1e7))
-            r0 = int(round((src_lat_n_e7 - (lat_s_e7 + span_e7)) * src_n / src_span_e7))
-            c0 = int(round((lon_w_e7 - src_lon_w_e7) * src_n / src_span_e7))
-            sub_n = int(round(span_e7 * src_n / src_span_e7))
-            if r0 < 0 or c0 < 0 or r0 + sub_n > src_n or c0 + sub_n > src_n:
-                raise ValueError(
-                    f"Requested tile [{lat_s}, {lat_n}]x[{lon_w}, {lon_e}] lies outside {args.npz}"
-                )
-            hae_30m = hae_src[r0 : r0 + sub_n, c0 : c0 + sub_n]
+        hae_30m, source_model_id, geoid_model_id = load_npz_hae_grid(
+            args.npz, lat_s_e7, lon_w_e7, span_e7,
+            source_model_override=(SOURCE_MODEL_IDS[args.source_model] if args.source_model is not None else None),
+        )
     else:
         if args.source_datum is None:
             ap.error(

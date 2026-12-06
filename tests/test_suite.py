@@ -1153,13 +1153,93 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         (lambda: et.encode_hae_grid(np.full((30, 30), np.nan, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000), "NaN"),
         (lambda: et.encode_hae_grid(np.full((30, 30), 100_000.0, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=2000), "int16 overflow"),
         (lambda: et.encode_hae_grid(np.zeros((30, 30), dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, block_size=12), "non-divisible B"),
+        # Upward ceil rounding correction overflow (32767 -> 32768 must reject, not wrap to -32768)
+        (lambda: et.encode_hae_grid(np.full((30, 30), 3276.7, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=100, quant_mode="ceil", block_size=30), "standalone ceil-correction int16 wrap"),
     ]:
         try:
             bad_fn()
         except ValueError:
             pass
         else:
-            raise AssertionError(f"Expected encode_hae_grid to reject {msg}")
+            raise AssertionError(f"Expected ValueError for {msg}")
+
+    # Positive near-boundary check: 3276.6 m at q_step_mm=100 fits int16 without wrapping
+    _, ok_rec, ok_st = et.encode_hae_grid(
+        np.full((30, 30), 3276.6, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000,
+        q_step_mm=100, quant_mode="ceil", block_size=30,
+    )
+    assert ok_st.tile_max_q == 32766 and float(ok_rec.min()) >= 3276.6 - 1e-4
+
+    # Residual ceil-correction overflow & unrepresentable pyramid absolute header/block bounds
+    base0_blob, _, _ = et.encode_hae_grid(
+        np.zeros((30, 30), dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000,
+        q_step_mm=2000, quant_mode="ceil", block_size=30,
+    )
+    base0_meta, base0_q = et.decode_standalone_mgt_tile(base0_blob)
+    base4k_blob, _, _ = et.encode_hae_grid(
+        np.full((30, 30), 4000.0, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000,
+        q_step_mm=2000, quant_mode="ceil", block_size=30,
+    )
+    base4k_meta, base4k_q = et.decode_standalone_mgt_tile(base4k_blob)
+    basen4k_blob, _, _ = et.encode_hae_grid(
+        np.full((30, 30), -4000.0, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000,
+        q_step_mm=2000, quant_mode="ceil", block_size=30,
+    )
+    basen4k_meta, basen4k_q = et.decode_standalone_mgt_tile(basen4k_blob)
+    for bad_fn, msg in [
+        (lambda: et.encode_hae_grid(np.full((30, 30), 3276.7, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=100, quant_mode="ceil", block_size=30, base_meta=base0_meta, base_q=base0_q), "residual ceil-correction int16 wrap"),
+        (lambda: et.encode_hae_grid(np.full((30, 30), 4000.0, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=100, quant_mode="ceil", block_size=30, include_bmax=False, base_meta=base4k_meta, base_q=base4k_q), "pyramid header tile_max_q overflow"),
+        (lambda: et.encode_hae_grid(np.full((30, 30), 4000.0, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=100, quant_mode="ceil", block_size=30, include_bmax=True, base_meta=base4k_meta, base_q=base4k_q), "pyramid bmax_q overflow"),
+        (lambda: et.encode_hae_grid(np.full((30, 30), -4000.0, dtype=np.float64), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=100, quant_mode="ceil", block_size=30, include_bmax=True, base_meta=basen4k_meta, base_q=basen4k_q), "pyramid negative tile_min_q overflow"),
+    ]:
+        try:
+            bad_fn()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected ValueError for {msg}")
+
+    # HGT and NPZ subtile grid-alignment validation (must reject shifted footprints, accept exact slices)
+    hgt_align = tmp / "N34W120.hgt"
+    posts_al = np.full((1201, 1201), 50, dtype=np.int16)
+    posts_al[605, 245] = 1900  # Inside [34.4..34.5] x [-119.8..-119.7] (rows 600..720, cols 240..360)
+    hgt_align.write_bytes(posts_al.astype(">i2").tobytes())
+    try:
+        et.load_hgt_cell_max_hae(
+            hgt_align, 34.4, 34.5, -119.7999, -119.6999, "wgs84", slice_subtile=True,
+        )
+    except ValueError as exc:
+        assert "not aligned" in str(exc), str(exc)
+    else:
+        raise AssertionError("Expected non-aligned HGT subtile to be rejected")
+    sub_hgt = et.load_hgt_cell_max_hae(
+        hgt_align, 34.4, 34.5, -119.8, -119.7, "wgs84", slice_subtile=True,
+    )
+    assert sub_hgt.shape == (120, 120) and float(sub_hgt[5, 5]) == 1900.0 and float(sub_hgt[0, 0]) == 50.0
+
+    npz_align = tmp / "socal_align.npz"
+    npz_grid = np.arange(600 * 600, dtype=np.float32).reshape(600, 600)
+    np.savez(npz_align, hae_30m=npz_grid, lat_south=34.0, lon_west=-120.0, span_deg=1.0)
+    try:
+        et.load_npz_hae_grid(npz_align, 344_000_000, -1_197_999_000, 1_000_000)
+    except ValueError as exc:
+        assert "not aligned" in str(exc), str(exc)
+    else:
+        raise AssertionError("Expected non-aligned NPZ subtile to be rejected")
+    sub_npz, _, _ = et.load_npz_hae_grid(npz_align, 344_000_000, -1_198_000_000, 1_000_000)
+    assert sub_npz.shape == (60, 60) and np.array_equal(sub_npz, npz_grid[300:360, 120:180].astype(np.float64))
+
+    for bad_align_cli, desc in [
+        (["--lat", "34.4", "--lon", "-119.7999", "--tile-deg", "0.1", "--posting", "30m",
+          "--hgt", str(hgt_align), "--source-datum", "wgs84"], "non-aligned HGT subtile CLI"),
+        (["--lat", "34.4", "--lon", "-119.7999", "--tile-deg", "0.1", "--posting", "30m",
+          "--npz", str(npz_align)], "non-aligned NPZ subtile CLI"),
+    ]:
+        r = subprocess.run(
+            [sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"), *bad_align_cli],
+            capture_output=True, text=True,
+        )
+        assert r.returncode != 0, f"Expected CLI to reject {desc}"
 
     print(f"[PASS] {'encode_terrain':28s}: 300m+30m B=30 pyramid, q=2/8, datum/post-max, void/water, Terrarium edges/anti/polar & -O guards verified")
 
