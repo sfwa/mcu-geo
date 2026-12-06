@@ -30,6 +30,7 @@ import ctypes
 import gzip
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -45,7 +46,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 
 TERRAIN_MAGIC = 0x3154474D  # "MGT1" little-endian
-HEADER_WORDS = 10
+HEADER_WORDS = 12
 MAX_BLOCK_SIZE = 30
 MAX_K = 13
 MAX_SPARSE_MAG = 4095
@@ -55,6 +56,36 @@ FLAG_HAS_BMAX = 0x01
 FLAG_CEIL_QUANT = 0x02
 FLAG_MAX_POOLED = 0x04
 FLAG_HAS_BASE = 0x08
+
+# Source DEM dataset identifiers (header word 10 bits 0..7), matching include/mcu_geo.h
+SRC_UNKNOWN = 0
+SRC_SRTM_V3 = 1
+SRC_MAPZEN_SKADI = 2
+SRC_MAPZEN_TERRARIUM = 3
+SRC_COPERNICUS_GLO30 = 4
+SRC_COPERNICUS_GLO90 = 5
+SRC_USGS_3DEP = 6
+
+SOURCE_MODEL_IDS: dict[str, int] = {
+    "unknown": SRC_UNKNOWN,
+    "srtm-v3": SRC_SRTM_V3,
+    "mapzen-skadi": SRC_MAPZEN_SKADI,
+    "mapzen-terrarium": SRC_MAPZEN_TERRARIUM,
+    "copernicus-glo30": SRC_COPERNICUS_GLO30,
+    "copernicus-glo90": SRC_COPERNICUS_GLO90,
+    "usgs-3dep": SRC_USGS_3DEP,
+}
+
+# Vertical datum / geoid model identifiers (header word 10 bits 8..15), matching include/mcu_geo.h
+GEOID_UNKNOWN = 0
+GEOID_WGS84_NATIVE = 1
+GEOID_EGM96_5 = 2
+GEOID_EGM96_15 = 3
+GEOID_EGM2008_1 = 4
+GEOID_EGM2008_5 = 5
+GEOID_EGM2008_DCT32 = 6
+GEOID_EGM96_OTHER = 7
+GEOID_EGM2008_OTHER = 8
 
 MODE_DPCM_MED = 0
 MODE_DPCM_SLOPE = 1
@@ -132,6 +163,81 @@ class EncodeStats:
     n_sparse_fix: int
     n_dct_guard: int
     bit_words: int
+    source_model: int = SRC_UNKNOWN
+    geoid_model: int = GEOID_UNKNOWN
+    source_version: int = 0
+    crc32: int = 0
+
+
+def compute_mgt1_crc32(header_prefix_44: bytes, payload_bytes: bytes) -> int:
+    """Compute IEEE 802.3 CRC-32 over header words 0..10 (44 B) + checkpoints + bitstream."""
+    crc = zlib.crc32(header_prefix_44)
+    return zlib.crc32(payload_bytes, crc) & 0xFFFFFFFF
+
+
+def infer_geoid_model(
+    source_datum: str, pgm_path: Path | None = None, use_egm2008_builtin: bool = False
+) -> int:
+    """Infer MCU_GEO_TERRAIN_GEOID_* enum from datum and geoid source."""
+    if source_datum == "wgs84":
+        return GEOID_WGS84_NATIVE
+    if use_egm2008_builtin:
+        return GEOID_EGM2008_DCT32
+    name = pgm_path.name.lower() if pgm_path is not None else ""
+    if source_datum == "egm96":
+        if "egm96-5" in name:
+            return GEOID_EGM96_5
+        if "egm96-15" in name:
+            return GEOID_EGM96_15
+        return GEOID_EGM96_OTHER
+    if source_datum == "egm2008":
+        if "egm2008-1" in name:
+            return GEOID_EGM2008_1
+        if "egm2008-5" in name:
+            return GEOID_EGM2008_5
+        return GEOID_EGM2008_OTHER
+    return GEOID_UNKNOWN
+
+
+def parse_hgt_filename_coords(path: Path) -> tuple[int, int] | None:
+    """Parse SW corner (lat_s, lon_w) from standard SRTM/Skadi/Copernicus HGT filenames."""
+    name = path.name
+    m = re.search(
+        r"(?<![A-Za-z0-9])([NS])(\d{2})(?:_00_)?([EW])(\d{3})(?:_00)?(?![0-9])",
+        name,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    ns, lat_d, ew, lon_d = m.group(1).upper(), int(m.group(2)), m.group(3).upper(), int(m.group(4))
+    lat_s = -lat_d if ns == "S" else lat_d
+    lon_w = -lon_d if ew == "W" else lon_d
+    if lat_s < -90 or lat_s >= 90 or lon_w < -180 or lon_w >= 180:
+        return None
+    return lat_s, lon_w
+
+
+def validate_hgt_coords(
+    path: Path, lat_s: float, lat_n: float, lon_w: float, lon_e: float
+) -> None:
+    """Raise ValueError if an HGT filename implies coordinates conflicting with [lat_s..lat_n]x[lon_w..lon_e]."""
+    coords = parse_hgt_filename_coords(path)
+    if coords is None:
+        return
+    f_lat, f_lon = coords
+    eps = 1e-6
+    if (
+        lat_s < f_lat - eps
+        or lat_n > f_lat + 1.0 + eps
+        or lon_w < f_lon - eps
+        or lon_e > f_lon + 1.0 + eps
+    ):
+        raise ValueError(
+            f"HGT filename {path.name!r} implies 1 deg footprint "
+            f"[{f_lat}..{f_lat + 1}N, {f_lon}..{f_lon + 1}E], which does not contain "
+            f"requested tile [{lat_s:g}..{lat_n:g}N, {lon_w:g}..{lon_e:g}E] "
+            f"(pass --allow-hgt-coord-mismatch to override)"
+        )
 
 
 # ---- Bitstream writer & standalone reader (LSB-first uint32_t words) -------------------------
@@ -297,7 +403,9 @@ def decode_standalone_mgt_tile(blob: bytes) -> tuple[dict[str, int], np.ndarray]
         q_step_mm,
         bit_words,
         q_dct_mm,
-    ) = struct.unpack_from("<IiiIIIIIII", blob, 0)
+        provenance,
+        crc32_hdr,
+    ) = struct.unpack_from("<IiiIIIIIIIII", blob, 0)
     if magic != TERRAIN_MAGIC:
         raise ValueError(f"Bad MGT1 magic: 0x{magic:08x}")
     cols = rc_word & 0xFFFF
@@ -314,6 +422,14 @@ def decode_standalone_mgt_tile(blob: bytes) -> tuple[dict[str, int], np.ndarray]
     nt_c = cols // b
     sub_count = (nt_c + sub_stride - 1) // sub_stride
     chk_words = nt_r * sub_count
+    tile_bytes = (HEADER_WORDS + chk_words + bit_words) * 4
+    if len(blob) < tile_bytes:
+        raise ValueError(f"Truncated MGT1 base tile: {len(blob)} < {tile_bytes} B")
+    expected_crc = compute_mgt1_crc32(blob[:44], blob[48:tile_bytes])
+    if crc32_hdr != expected_crc:
+        raise ValueError(
+            f"MGT1 base tile CRC32 mismatch: header=0x{crc32_hdr:08x}, computed=0x{expected_crc:08x}"
+        )
     chk_off = list(struct.unpack_from(f"<{chk_words}I", blob, HEADER_WORDS * 4))
     bits = list(struct.unpack_from(f"<{bit_words}I", blob, (HEADER_WORDS + chk_words) * 4))
 
@@ -386,6 +502,10 @@ def decode_standalone_mgt_tile(blob: bytes) -> tuple[dict[str, int], np.ndarray]
         "flags": flags,
         "tile_min_q": struct.unpack("<h", struct.pack("<H", minmax & 0xFFFF))[0],
         "tile_max_q": struct.unpack("<h", struct.pack("<H", minmax >> 16))[0],
+        "source_model": provenance & 0xFF,
+        "geoid_model": (provenance >> 8) & 0xFF,
+        "source_version": (provenance >> 16) & 0xFFFF,
+        "crc32": crc32_hdr,
     }
     return meta, q_grid
 
@@ -444,7 +564,7 @@ def compute_base_pred_surface(
     r0d = (q01 - q00) * u2
     r1d = (q10 - q00) * (128 - u2) + (q11 - q00) * u2
     num = r0d * (128 - v2) + r1d * v2
-    base_q_step_m = f32(f32(base_meta["q_step_mm"]) * f32(1e-3))
+    base_q_step_m = f32(f32(base_meta["q_step_mm"]) / f32(1000.0))
     return (q00.astype(np.float32) + num.astype(np.float32) * _INV_16384_F32) * base_q_step_m
 
 
@@ -836,8 +956,13 @@ def load_hgt_cell_max_hae(
     void_fill_m: float | None = None,
     water_mask: np.ndarray | None = None,
     clamp_negative_msl: bool = False,
+    allow_coord_mismatch: bool = False,
 ) -> np.ndarray:
     """Load .hgt/.hgt.gz, convert EACH valid post to WGS84 HAE, then take 4-corner cell max."""
+    if not allow_coord_mismatch:
+        validate_hgt_coords(path, lat_s, lat_n, lon_w, lon_e)
+        if void_fill_hgt is not None:
+            validate_hgt_coords(void_fill_hgt, lat_s, lat_n, lon_w, lon_e)
     msl_posts, void_mask = load_srtm_hgt_posts(path)
     full_cells = msl_posts.shape[0] - 1
     slice_bounds: tuple[int, int, int, int] | None = None
@@ -1350,6 +1475,9 @@ def encode_hae_grid(
     base_meta: dict[str, int] | None = None,
     base_q: np.ndarray | None = None,
     q_dct_mm: int = 0,
+    source_model: int = SRC_UNKNOWN,
+    geoid_model: int = GEOID_UNKNOWN,
+    source_version: int = 0,
 ) -> tuple[bytes, np.ndarray, EncodeStats]:
     """Quantize and encode a 2D WGS84 HAE grid (metres) into MGT1 v2 binary bytes.
 
@@ -1381,6 +1509,13 @@ def encode_hae_grid(
     if quant_mode not in ("ceil", "nearest"):
         raise ValueError(f"Unsupported quant_mode={quant_mode!r}")
 
+    if not (0 <= source_model <= 255):
+        raise ValueError(f"source_model must be in [0, 255], got {source_model}")
+    if not (0 <= geoid_model <= 255):
+        raise ValueError(f"geoid_model must be in [0, 255], got {geoid_model}")
+    if not (0 <= source_version <= 65535):
+        raise ValueError(f"source_version must be in [0, 65535], got {source_version}")
+
     has_base = base_meta is not None
     if has_base and base_q is None:
         raise ValueError("base_q is required when base_meta is provided")
@@ -1391,8 +1526,8 @@ def encode_hae_grid(
 
     f32 = np.float32
     hae_f64 = hae_m.astype(np.float64)
-    q_step_m = float(q_step_mm) * 1e-3
-    q_step_f32 = f32(q_step_m)
+    q_step_m = float(q_step_mm) / 1000.0
+    q_step_f32 = f32(f32(q_step_mm) / f32(1000.0))
 
     b = block_size
     nt_r = rows // b
@@ -1507,9 +1642,10 @@ def encode_hae_grid(
     if use_dct:
         t_mat = _build_dct_basis_f32(b)
         ad_v, ad_u = _antidiag_order(b)
-        q_dct_m = float(q_dct_mm) * 1e-3
+        q_dct_m = float(q_dct_mm) / 1000.0
+        q_dct_f32 = f32(f32(q_dct_mm) / f32(1000.0))
         fwd_scale = 2.0 / float(b)
-        inv_scale_f32 = f32(f32(q_dct_m) * f32(2.0 / float(b)))
+        inv_scale_f32 = f32(q_dct_f32 * f32(2.0 / float(b)))
         t_mat_t = t_mat.T.copy()
 
         dct_cands = np.flatnonzero((chosen_mode != -1) & (best_bits > 16))
@@ -1706,8 +1842,9 @@ def encode_hae_grid(
         | ((flags & 0x0F) << 28)
     )
     minmax_word = (tile_min_q & 0xFFFF) | ((tile_max_q & 0xFFFF) << 16)
-    header = struct.pack(
-        "<IiiIIIIIII",
+    prov_word = (source_model & 0xFF) | ((geoid_model & 0xFF) << 8) | ((source_version & 0xFFFF) << 16)
+    header_prefix = struct.pack(
+        "<IiiIIIIIIII",
         TERRAIN_MAGIC,
         lat_south_e7,
         lon_west_e7,
@@ -1718,10 +1855,14 @@ def encode_hae_grid(
         q_step_mm,
         bit_words,
         q_dct_mm,
+        prov_word,
     )
     chk_bytes = chk_off.astype("<u4").tobytes()
     bits_bytes = np.asarray(bit_words_list, dtype="<u4").tobytes()
-    blob = header + chk_bytes + bits_bytes
+    payload = chk_bytes + bits_bytes
+    crc32_val = compute_mgt1_crc32(header_prefix, payload)
+    header = header_prefix + struct.pack("<I", crc32_val)
+    blob = header + payload
 
     stats = EncodeStats(
         rows=rows,
@@ -1746,6 +1887,10 @@ def encode_hae_grid(
         n_sparse_fix=int(np.sum(chosen_mode == MODE_SPARSE_FIX)),
         n_dct_guard=int(np.sum(chosen_mode == MODE_DCT_GUARD)),
         bit_words=bit_words,
+        source_model=source_model,
+        geoid_model=geoid_model,
+        source_version=source_version,
+        crc32=crc32_val,
     )
     return blob, rec_hae, stats
 
@@ -1814,7 +1959,20 @@ def verify_with_c_decoder(
         raise RuntimeError("No C compiler found for --verify")
 
     class TerrainHandle(ctypes.Structure):
-        _fields_ = [("opaque", ctypes.c_uint64 * 24)]
+        _fields_ = [("opaque", ctypes.c_uint64 * 32)]
+
+    READ_CB_TYPE = ctypes.CFUNCTYPE(
+        ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t
+    )
+
+    def _make_reader_cb(raw_bytes: bytes):
+        def _cb(_ctx: int, off: int, dst: int, length: int) -> bool:
+            if off + length > len(raw_bytes):
+                return False
+            ctypes.memmove(dst, raw_bytes[off : off + length], length)
+            return True
+
+        return READ_CB_TYPE(_cb)
 
     with tempfile.TemporaryDirectory(prefix="mcu_geo_tverify_") as td:
         so = Path(td) / "libterrain.so"
@@ -1823,12 +1981,25 @@ def verify_with_c_decoder(
             f"-I{ROOT / 'include'}", str(ROOT / "src" / "terrain.c"), "-o", str(so),
         ])
         lib = ctypes.CDLL(str(so))
+        lib.mcu_geo_terrain_verify_crc.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.mcu_geo_terrain_verify_crc.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_verify_crc_reader.argtypes = [READ_CB_TYPE, ctypes.c_void_p, ctypes.c_size_t]
+        lib.mcu_geo_terrain_verify_crc_reader.restype = ctypes.c_bool
         lib.mcu_geo_terrain_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
         lib.mcu_geo_terrain_open.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_open_reader.argtypes = [
+            READ_CB_TYPE, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+        ]
+        lib.mcu_geo_terrain_open_reader.restype = ctypes.c_bool
         lib.mcu_geo_terrain_open_with_base.argtypes = [
             ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
         lib.mcu_geo_terrain_open_with_base.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_open_with_base_reader.argtypes = [
+            READ_CB_TYPE, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        lib.mcu_geo_terrain_open_with_base_reader.restype = ctypes.c_bool
         lib.mcu_geo_terrain_decode_tile.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16)]
         lib.mcu_geo_terrain_decode_tile.restype = ctypes.c_bool
         lib.mcu_geo_terrain_decode_block_m.argtypes = [
@@ -1845,6 +2016,12 @@ def verify_with_c_decoder(
         lib.mcu_geo_terrain_block_max_e7_m.restype = ctypes.c_bool
 
         words = np.frombuffer(blob, dtype="<u4").copy()
+        tile_cb = _make_reader_cb(blob)
+        if not lib.mcu_geo_terrain_verify_crc(words.ctypes.data, words.nbytes):
+            raise AssertionError("mcu_geo_terrain_verify_crc() rejected freshly encoded tile")
+        if not lib.mcu_geo_terrain_verify_crc_reader(tile_cb, None, len(blob)):
+            raise AssertionError("mcu_geo_terrain_verify_crc_reader() rejected freshly encoded tile")
+
         lat_s, lon_w, span_e7, rc_word, cfg = struct.unpack("<iiIII", blob[4:24])
         rows, cols = rc_word >> 16, rc_word & 0xFFFF
         b = cfg & 0xFF
@@ -1854,16 +2031,28 @@ def verify_with_c_decoder(
 
         handle = TerrainHandle()
         handle_uncached = TerrainHandle()
+        handle_reader = TerrainHandle()
         base_handle = TerrainHandle()
+        base_reader_handle = TerrainHandle()
+        win_tile = (ctypes.c_uint32 * 64)()   # 256 B windowed scratch buffer
+        win_base = (ctypes.c_uint32 * 64)()   # 256 B windowed scratch buffer for base
         base_words = None
+        base_cb = None
         base_cache = None
 
         if has_base:
             if base_blob is None:
                 raise ValueError("base_blob is required to verify a HAS_BASE residual tile")
             base_words = np.frombuffer(base_blob, dtype="<u4").copy()
+            base_cb = _make_reader_cb(base_blob)
+            if not lib.mcu_geo_terrain_verify_crc(base_words.ctypes.data, base_words.nbytes):
+                raise AssertionError("mcu_geo_terrain_verify_crc() rejected base tile")
             if not lib.mcu_geo_terrain_open(base_words.ctypes.data, base_words.nbytes, ctypes.byref(base_handle)):
                 raise AssertionError("mcu_geo_terrain_open() rejected base tile")
+            if not lib.mcu_geo_terrain_open_reader(
+                base_cb, None, len(base_blob), win_base, ctypes.sizeof(win_base), ctypes.byref(base_reader_handle)
+            ):
+                raise AssertionError("mcu_geo_terrain_open_reader() rejected base tile")
             b_rc = struct.unpack("<I", base_blob[16:20])[0]
             b_rows, b_cols = b_rc >> 16, b_rc & 0xFFFF
             base_cache = np.empty((b_rows, b_cols), dtype=np.int16)
@@ -1881,9 +2070,18 @@ def verify_with_c_decoder(
                 None, ctypes.byref(handle_uncached),
             ):
                 raise AssertionError("mcu_geo_terrain_open_with_base(uncached) rejected residual tile")
+            if not lib.mcu_geo_terrain_open_with_base_reader(
+                tile_cb, None, len(blob), win_tile, ctypes.sizeof(win_tile),
+                ctypes.byref(base_reader_handle), None, ctypes.byref(handle_reader),
+            ):
+                raise AssertionError("mcu_geo_terrain_open_with_base_reader() rejected residual tile")
         else:
             if not lib.mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(handle)):
                 raise AssertionError("mcu_geo_terrain_open() rejected freshly encoded tile")
+            if not lib.mcu_geo_terrain_open_reader(
+                tile_cb, None, len(blob), win_tile, ctypes.sizeof(win_tile), ctypes.byref(handle_reader)
+            ):
+                raise AssertionError("mcu_geo_terrain_open_reader() rejected freshly encoded tile")
 
         buf_f = (ctypes.c_float * (b * b))()
         decoded = np.empty((rows, cols), dtype=np.float32)
@@ -1897,7 +2095,7 @@ def verify_with_c_decoder(
         if max_enc_diff > 5e-3:
             raise AssertionError(f"C decoder diverges from encoder reconstruction by {max_enc_diff:.6f} m")
 
-        q_step_m = q_step_mm * 1e-3
+        q_step_m = q_step_mm / 1000.0
         err = decoded.astype(np.float64) - hae_m.astype(np.float64)
         min_err = float(err.min())
         max_err = float(err.max())
@@ -1910,6 +2108,7 @@ def verify_with_c_decoder(
         lat_n = lat_s + span_e7
         out_f = ctypes.c_float()
         out_u = ctypes.c_float()
+        out_r = ctypes.c_float()
         bmax_f = ctypes.c_float()
         for _ in range(500):
             r = int(rng.integers(0, rows))
@@ -1920,6 +2119,10 @@ def verify_with_c_decoder(
                 raise AssertionError(f"hae_e7_m failed at ({lat_e7}, {lon_e7})")
             if abs(out_f.value - float(decoded[r, c])) > 5e-3:
                 raise AssertionError(f"Point query mismatch at ({r}, {c}): {out_f.value} != {decoded[r, c]}")
+            if not lib.mcu_geo_terrain_hae_e7_m(ctypes.byref(handle_reader), lat_e7, lon_e7, ctypes.byref(out_r)):
+                raise AssertionError(f"windowed reader hae_e7_m failed at ({lat_e7}, {lon_e7})")
+            if abs(out_r.value - out_f.value) > 1e-5:
+                raise AssertionError(f"Windowed vs mmap mismatch at ({r}, {c}): {out_r.value} != {out_f.value}")
             if has_base:
                 if not lib.mcu_geo_terrain_hae_e7_m(ctypes.byref(handle_uncached), lat_e7, lon_e7, ctypes.byref(out_u)):
                     raise AssertionError(f"uncached hae_e7_m failed at ({lat_e7}, {lon_e7})")
@@ -1933,8 +2136,8 @@ def verify_with_c_decoder(
                 raise AssertionError(f"Block max under-bound at ({tr}, {tc}): {bmax_f.value} < {blk_max}")
 
         print(
-            f"Verified C decoder: 100% of {rows}x{cols} cells OK (max enc-dec diff {max_enc_diff:.4f} m); "
-            f"HAE error range [{min_err:+.4f}, {max_err:+.4f}] m; 500 point & block-max queries OK"
+            f"Verified C decoder: CRC32 OK; 100% of {rows}x{cols} cells OK (max enc-dec diff {max_enc_diff:.4f} m); "
+            f"HAE error range [{min_err:+.4f}, {max_err:+.4f}] m; 500 mmap/windowed point & block-max queries OK"
         )
 
 
@@ -2000,6 +2203,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--void-fill-hgt", type=Path, default=None, help="Secondary .hgt/.hgt.gz tile for --void-policy fill-hgt")
     ap.add_argument("--void-fill-m", type=float, default=None, help="Explicit MSL fill height (m) for --void-policy fill-value")
+    ap.add_argument(
+        "--source-model",
+        choices=tuple(SOURCE_MODEL_IDS.keys()),
+        default=None,
+        help="Source DEM dataset identifier stored in header word 10 (auto-inferred when omitted)",
+    )
+    ap.add_argument(
+        "--source-version",
+        type=int,
+        default=None,
+        help="Source dataset/package version uint16 stored in header word 10 (default: 1 if source known else 0)",
+    )
+    ap.add_argument(
+        "--allow-hgt-coord-mismatch",
+        action="store_true",
+        help="Explicit opt-in to bypass filename coordinate check for --hgt / --void-fill-hgt",
+    )
     ap.add_argument("--water-mask", type=Path, default=None, help="Boolean water mask (.npy/.npz/.png/PGM) clamping water to >=0 m MSL while preserving below-sea-level land")
     ap.add_argument("--clamp-negative-msl", action="store_true", help="Explicit opt-in: clamp ALL negative MSL heights to 0 m (clamps below-sea-level land too unless --water-mask is given)")
     ap.add_argument("--save-npz", type=Path, default=None, help="Optional path to cache the converted 30 m HAE grid as .npz")
@@ -2037,6 +2257,8 @@ def main(argv: list[str] | None = None) -> int:
     lon_e = (lon_w_e7 + span_e7) * 1e-7
 
     # Step 1: obtain 30 m WGS84 HAE grid (converting every valid post BEFORE max-pooling)
+    source_model_id = SOURCE_MODEL_IDS[args.source_model] if args.source_model is not None else SRC_UNKNOWN
+    geoid_model_id = GEOID_UNKNOWN
     if args.npz is not None:
         npz = np.load(args.npz)
         if "hae_30m" not in npz:
@@ -2045,6 +2267,10 @@ def main(argv: list[str] | None = None) -> int:
         src_lat_s = float(npz["lat_south"]) if "lat_south" in npz else math.floor(lat_s + 1e-9)
         src_lon_w = float(npz["lon_west"]) if "lon_west" in npz else math.floor(lon_w + 1e-9)
         src_span_e7 = int(round(float(npz["span_deg"]) * 1e7)) if "span_deg" in npz else 10_000_000
+        if args.source_model is None and "source_model" in npz:
+            source_model_id = int(npz["source_model"])
+        if "geoid_model" in npz:
+            geoid_model_id = int(npz["geoid_model"])
         src_n = hae_src.shape[0]
         if hae_src.shape != (src_n, src_n):
             raise ValueError(f"Expected square hae_30m grid in {args.npz}, got {hae_src.shape}")
@@ -2076,9 +2302,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         if pgm_path is not None and not pgm_path.exists():
             raise FileNotFoundError(f"Geoid PGM not found: {pgm_path}")
+        geoid_model_id = infer_geoid_model(
+            source_datum, pgm_path=pgm_path, use_egm2008_builtin=args.egm2008_builtin
+        )
 
         n_30m = target_n * pool_factor
         if args.terrarium_dir is not None:
+            if args.source_model is None:
+                source_model_id = SRC_MAPZEN_TERRARIUM
             if args.fetch_terrarium:
                 fetch_terrarium_tiles(args.terrarium_dir, lat_s, lat_n, lon_w, lon_e, args.zoom)
             wmask_t = load_water_mask(args.water_mask, (n_30m, n_30m)) if args.water_mask is not None else None
@@ -2089,6 +2320,16 @@ def main(argv: list[str] | None = None) -> int:
                 water_mask=wmask_t, clamp_negative_msl=args.clamp_negative_msl,
             )
         else:
+            if args.source_model is None:
+                hgt_l = args.hgt.name.lower()
+                if "copernicus" in hgt_l or "glo30" in hgt_l:
+                    source_model_id = SRC_COPERNICUS_GLO30
+                elif "glo90" in hgt_l:
+                    source_model_id = SRC_COPERNICUS_GLO90
+                elif hgt_l.endswith(".hgt.gz"):
+                    source_model_id = SRC_MAPZEN_SKADI
+                else:
+                    source_model_id = SRC_SRTM_V3
             wmask: np.ndarray | None = None
             if args.water_mask is not None:
                 # Peek shape from primary HGT to validate mask shape cleanly
@@ -2110,6 +2351,7 @@ def main(argv: list[str] | None = None) -> int:
                 void_fill_m=args.void_fill_m,
                 water_mask=wmask,
                 clamp_negative_msl=args.clamp_negative_msl,
+                allow_coord_mismatch=args.allow_hgt_coord_mismatch,
             )
 
         if args.save_npz is not None:
@@ -2121,6 +2363,8 @@ def main(argv: list[str] | None = None) -> int:
                 lon_west=np.float64(lon_w),
                 span_deg=np.float64(span_e7 * 1e-7),
                 source_datum=np.array(source_datum),
+                source_model=np.int32(source_model_id),
+                geoid_model=np.int32(geoid_model_id),
             )
 
     # Step 2: area-max downsample to target posting (+ optional DTED-L2 high-lat lon thinning)
@@ -2156,6 +2400,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         include_bmax = base_meta is None
 
+    source_version = args.source_version if args.source_version is not None else (
+        1 if source_model_id != SRC_UNKNOWN else 0
+    )
+
     blob, rec_hae, stats = encode_hae_grid(
         hae_grid,
         lat_south_e7=lat_s_e7,
@@ -2170,6 +2418,9 @@ def main(argv: list[str] | None = None) -> int:
         base_meta=base_meta,
         base_q=base_q,
         q_dct_mm=q_dct_mm,
+        source_model=source_model_id,
+        geoid_model=geoid_model_id,
+        source_version=source_version,
     )
 
     raw_bytes = stats.rows * stats.cols * 2
@@ -2187,6 +2438,8 @@ def main(argv: list[str] | None = None) -> int:
         f"bits={stats.payload_bytes:,} B (k_dc={stats.k_dc}, k_ac={stats.k_ac}, k_max={stats.k_max})\n"
         f"  Modes : const/skip={stats.n_const:,}, med={stats.n_med:,}, slope={stats.n_slope:,}, "
         f"sparse_fix={stats.n_sparse_fix:,}, dct_guard={stats.n_dct_guard:,}\n"
+        f"  Meta  : src={stats.source_model}, geoid={stats.geoid_model}, ver={stats.source_version}, "
+        f"crc32=0x{stats.crc32:08x}\n"
         f"  HAE   : [{stats.tile_min_q * q_step_mm / 1000:.1f}, {stats.tile_max_q * q_step_mm / 1000:.1f}] m"
     )
 

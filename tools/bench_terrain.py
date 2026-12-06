@@ -257,7 +257,7 @@ def run_qemu_terrain_bench(
     bin_path.write_bytes(blob)
 
     asm_lines = [
-        '.section .rodata.terrain_blob, "a"',
+        '.section .terrain_blob, "a"',
         ".balign 4",
         ".global terrain_blob_start",
         ".global terrain_blob_end",

@@ -756,7 +756,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
 
     # Compile src/terrain.c in both aligned (FAST_UNALIGNED_LE=0) and fast-LE (=1) modes
     class TerrainHandle(ctypes.Structure):
-        _fields_ = [("opaque", ctypes.c_uint64 * 24)]
+        _fields_ = [("opaque", ctypes.c_uint64 * 32)]
 
     libs = []
     for fast_le in (0, 1):
@@ -767,6 +767,8 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             str(ROOT / "src" / "terrain.c"), "-o", str(so),
         ])
         lib = ctypes.CDLL(str(so))
+        lib.mcu_geo_terrain_verify_crc.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.mcu_geo_terrain_verify_crc.restype = ctypes.c_bool
         lib.mcu_geo_terrain_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
         lib.mcu_geo_terrain_open.restype = ctypes.c_bool
         lib.mcu_geo_terrain_open_with_base.argtypes = [
@@ -905,7 +907,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             assert libs[1].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh1), la, lo, ctypes.byref(f1))
             assert f0.value == f1.value
 
-    # 3. End-to-end HGT datum, convert-each-post-before-max, void policy, and water-mask tests
+    # 3. End-to-end HGT datum, convert-each-post-before-max, void policy, filename coords, and water-mask tests
     #    Build a steep synthetic EGM96 PGM geoid (+20 m/deg gradient) so convert-after-max would fail!
     pgm_egm96 = tmp / "synth_egm96.pgm"
     pgm_egm2008 = tmp / "synth_egm2008.pgm"
@@ -926,13 +928,25 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
 
     # Synthetic 1201x1201 HGT with flat integer MSL (0 m), below-sea-level land (-430 m),
     # ocean bathymetry (-160 m), and a void post (-32768) in a separate copy.
-    hgt_clean = tmp / "clean.hgt"
+    hgt_clean = tmp / "N34W119.hgt"
     hgt_void = tmp / "void.hgt"
     hgt_fill = tmp / "fill.hgt"
     posts_i16 = np.full((1201, 1201), 100, dtype=np.int16)
     posts_i16[0:300, 0:300] = -430   # Below-sea-level land (Dead Sea)
     posts_i16[900:1201, 900:1201] = -160  # Ocean bathymetry
     hgt_clean.write_bytes(posts_i16.astype(">i2").tobytes())
+
+    # Filename coordinate mismatch MUST be rejected loudly (N34W119.hgt with --lat -10 --lon 100)
+    try:
+        et.load_hgt_cell_max_hae(hgt_clean, -10.0, -9.0, 100.0, 101.0, "egm96", pgm_egm96)
+    except ValueError as exc:
+        assert "N34W119.hgt" in str(exc), str(exc)
+    else:
+        raise AssertionError("Expected HGT filename coordinate mismatch to fail")
+    # Explicit override allows mismatched filename when intentional
+    et.load_hgt_cell_max_hae(
+        hgt_clean, -10.0, -9.0, 100.0, 101.0, "egm96", pgm_egm96, allow_coord_mismatch=True
+    )
 
     posts_v = posts_i16.copy()
     posts_v[500, 500] = -32768  # SRTM void sentinel
@@ -1086,6 +1100,15 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
 
     hdr_bytes = out_bin.read_bytes()
     words = np.frombuffer(hdr_bytes, dtype="<u4").copy()
+    assert libs[0].mcu_geo_terrain_verify_crc(words.ctypes.data, words.nbytes)
+    bad_words = words.copy()
+    bad_words[-2] ^= 1
+    assert not libs[0].mcu_geo_terrain_verify_crc(bad_words.ctypes.data, bad_words.nbytes)
+    # Check header provenance word 10: Mapzen Terrarium (3), EGM2008_DCT32 (6), version 1
+    prov_w = int(words[10])
+    assert (prov_w & 0xFF) == et.SRC_MAPZEN_TERRARIUM
+    assert ((prov_w >> 8) & 0xFF) == et.GEOID_EGM2008_DCT32
+    assert (prov_w >> 16) == 1
     h = TerrainHandle()
     assert libs[0].mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(h))
     tile_max_f = ctypes.c_float()
@@ -1099,7 +1122,8 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         f'#include "mcu_geo.h"\n#include "{out_hdr.name}"\n'
         "int check_hdr(void) {\n"
         "    mcu_geo_terrain_t t;\n"
-        "    return mcu_geo_terrain_open(synth_tile_300m, sizeof(synth_tile_300m), &t) ? 0 : 1;\n"
+        "    return (mcu_geo_terrain_verify_crc(synth_tile_300m, sizeof(synth_tile_300m)) &&\n"
+        "            mcu_geo_terrain_open(synth_tile_300m, sizeof(synth_tile_300m), &t)) ? 0 : 1;\n"
         "}\n",
         encoding="ascii",
     )
@@ -1107,7 +1131,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         cc, *STRICT_FLAGS, f"-I{tmp}", "-O2", "-c", str(hdr_check_c), "-o", str(tmp / "check_terrain_hdr.o"),
     ])
 
-    # 5. CLI & -O validation guards: reject 90m, 0.1deg@300m, missing --source-datum, NaN, overflow, bad B
+    # 5. CLI & -O validation guards: reject 90m, 0.1deg@300m, missing --source-datum, HGT coord mismatch, NaN, overflow, bad B
     for bad_cli, desc in [
         (["--lat", "34.4", "--lon", "-119.8", "--tile-deg", "0.1", "--posting", "300m",
           "--terrarium-dir", str(tdir), "--source-datum", "egm96"], "0.1 deg @ 300m"),
@@ -1115,6 +1139,9 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
           "--terrarium-dir", str(tdir), "--source-datum", "egm96"], "dropped 90m posting"),
         (["--lat", "34.0", "--lon", "-120.0", "--tile-deg", "1.0", "--posting", "300m",
           "--hgt", str(hgt_clean)], "missing --source-datum"),
+        (["--lat", "-10.0", "--lon", "100.0", "--tile-deg", "1.0", "--posting", "300m",
+          "--hgt", str(hgt_clean), "--source-datum", "egm96", "--geoid-pgm", str(pgm_egm96)],
+         "HGT filename coordinate mismatch"),
     ]:
         r = subprocess.run(
             [sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"), *bad_cli],
