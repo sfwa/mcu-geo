@@ -2,15 +2,24 @@
 """Desktop encoder for sfwa/mcu-geo compressed WGS84 HAE terrain tiles (MGT1 format).
 
 Supports Mapzen Terrarium RGB elevation PNGs (local cache or on-demand download from AWS
-Public Datasets), pre-stitched HAE .npz grids, and SRTM .hgt tiles.  Converts MSL terrain
-heights to height above the WGS84 ellipsoid (HAE = MSL + N) at encode time using EGM2008
-so the MCU decoder needs zero geoid conversion at runtime.
+Public Datasets), pre-stitched HAE .npz grids, and SRTM/Skadi/Copernicus .hgt / .hgt.gz tiles.
 
-Supported tile profiles (conservative area-max downsampling + 2 m ceil quantization by default):
-  - 1.0 deg x 1.0 deg @ 30 m  (1",  3600 x 3600 cells)
-  - 0.1 deg x 0.1 deg @ 30 m  (1",   360 x  360 cells)
-  - 1.0 deg x 1.0 deg @ 90 m  (3",  1200 x 1200 cells, 3x3 area-max of 30 m)
-  - 1.0 deg x 1.0 deg @ 300 m (10",  360 x  360 cells, 10x10 area-max of 30 m)
+Safety and datum invariants:
+  - Source vertical datum is explicit (--source-datum {egm96,egm2008,wgs84}): e.g. egm96 for
+    SRTM / Mapzen Skadi / Mapzen Terrarium, egm2008 for Copernicus GLO-30, wgs84 for HAE grids.
+  - Every valid source post/pixel is converted to WGS84 HAE (MSL + N) BEFORE taking the
+    conservative maximum over cell corners / overlapping pixels / area-max pooling / ceil quant.
+  - Below-sea-level land is preserved by default (no silent negative clamping); use --water-mask
+    for sea-surface clamping without altering below-sea-level land, or explicit --clamp-negative-msl.
+  - Void posts (<= -32760 in .hgt) fail loudly by default (--void-policy error); use explicit
+    --void-policy fill-hgt --void-fill-hgt <path> or --void-policy fill-value --void-fill-m <m>.
+  - Terrarium ingestion computes overlap from pixel edges (never centers), splits antimeridian-
+    crossing requests cleanly, and rejects latitudes beyond Web Mercator coverage (+/-85.0511 deg).
+
+Supported tile profiles (B=30 default, q=2 m or q=8 m conservative ceil quantization):
+  - 1.0 deg x 1.0 deg @ 300 m (10",  360 x  360 cells, 10x10 area-max TAWS tile, standalone)
+  - 1.0 deg x 1.0 deg @ 30 m  (1",  3600 x 3600 cells, standalone or residual over --base-tile)
+  - 0.1 deg x 0.1 deg @ 30 m  (1",   360 x  360 cells, standalone or residual over --base-tile)
 """
 
 from __future__ import annotations
@@ -18,6 +27,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import ctypes
+import gzip
 import math
 import os
 import shutil
@@ -35,8 +45,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 
 TERRAIN_MAGIC = 0x3154474D  # "MGT1" little-endian
-HEADER_WORDS = 9
-MAX_BLOCK_SIZE = 16
+HEADER_WORDS = 10
+MAX_BLOCK_SIZE = 30
 MAX_K = 13
 MAX_SPARSE_MAG = 4095
 MAX_URICE = 0x001FFFFF
@@ -44,16 +54,58 @@ MAX_URICE = 0x001FFFFF
 FLAG_HAS_BMAX = 0x01
 FLAG_CEIL_QUANT = 0x02
 FLAG_MAX_POOLED = 0x04
+FLAG_HAS_BASE = 0x08
+
+MODE_DPCM_MED = 0
+MODE_DPCM_SLOPE = 1
+MODE_SPARSE_FIX = 2
+MODE_DCT_GUARD = 3
 
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+WEBMERC_MAX_LAT = math.degrees(math.atan(math.sinh(math.pi)))  # 85.05112877980659 deg
 
 # Exact profile table: (tile_deg_str, posting) -> (span_e7, grid_n, pool_factor)
 PROFILES: dict[tuple[str, str], tuple[int, int, int]] = {
+    ("1.0", "300m"): (10_000_000, 360, 10),
     ("1.0", "30m"): (10_000_000, 3600, 1),
     ("0.1", "30m"): (1_000_000, 360, 1),
-    ("1.0", "90m"): (10_000_000, 1200, 3),
-    ("1.0", "300m"): (10_000_000, 360, 10),
 }
+
+# Exact float32 cosine seeds matching terrain_cos1_15 / terrain_cos1_30 in src/terrain.c
+_COS1_15 = np.array(
+    [
+        0.994521916,
+        0.95105654,
+        0.866025388,
+        0.74314481,
+        0.587785244,
+        0.406736642,
+        0.207911685,
+    ],
+    dtype=np.float32,
+)
+_COS1_30 = np.array(
+    [
+        0.99862951,
+        0.987688363,
+        0.965925813,
+        0.933580399,
+        0.891006529,
+        0.838670552,
+        0.777145982,
+        0.707106769,
+        0.629320383,
+        0.544639051,
+        0.453990489,
+        0.35836795,
+        0.258819044,
+        0.156434461,
+        0.0523359552,
+    ],
+    dtype=np.float32,
+)
+_INV_SQRT2_F32 = np.float32(0.707106769)
+_INV_16384_F32 = np.float32(6.103515625e-5)
 
 
 @dataclass
@@ -63,6 +115,7 @@ class EncodeStats:
     block_size: int
     sub_stride: int
     q_step_mm: int
+    q_dct_mm: int
     flags: int
     k_dc: int
     k_ac: int
@@ -74,12 +127,14 @@ class EncodeStats:
     payload_bytes: int
     total_bytes: int
     n_const: int
-    n_sparse: int
-    n_rice: int
+    n_med: int
+    n_slope: int
+    n_sparse_fix: int
+    n_dct_guard: int
     bit_words: int
 
 
-# ---- Bitstream writer (LSB-first uint32_t words matching src/mcu_geo_internal.h) -------------
+# ---- Bitstream writer & standalone reader (LSB-first uint32_t words) -------------------------
 
 
 class BitWriter:
@@ -107,7 +162,6 @@ class BitWriter:
         if u < 0 or u > MAX_URICE:
             raise ValueError(f"Unsigned Rice value out of range [0, {MAX_URICE}]: {u}")
         q = u >> k
-        # Unary q ones followed by a 0 bit, then k LSB-first remainder bits.
         while q >= 30:
             self.write_bits(0x3FFFFFFF, 30)
             q -= 30
@@ -123,7 +177,6 @@ class BitWriter:
         self.write_urice(u, k)
 
     def write_ueg0(self, u: int) -> None:
-        # u >= 0; stores z zeros, a 1 bit, then z LSB-first remainder bits.
         vp = u + 1
         z = vp.bit_length() - 1
         if z > 11:
@@ -141,8 +194,258 @@ class BitWriter:
             self.nbits = 0
         if not self.words:
             self.words.append(0)
-        self.words.append(0)  # Mandatory trailing zero guard word for peek32_aligned / peek25.
+        self.words.append(0)  # Mandatory trailing zero guard word.
         return self.words
+
+
+class _BitReader:
+    """Minimal pure-Python LSB-first bitstream reader for decoding standalone MGT1 base tiles."""
+
+    __slots__ = ("words", "pos")
+
+    def __init__(self, words: list[int], pos: int = 0) -> None:
+        self.words = words
+        self.pos = pos
+
+    def peek32(self) -> int:
+        wi = self.pos >> 5
+        sh = self.pos & 31
+        lo = self.words[wi]
+        hi = self.words[wi + 1]
+        return ((lo >> sh) | ((hi << (32 - sh)) if sh else 0)) & 0xFFFFFFFF
+
+    def read_bits(self, width: int) -> int:
+        v = self.peek32() & ((1 << width) - 1)
+        self.pos += width
+        return v
+
+    def read_urice(self, k: int) -> int:
+        q = 0
+        while True:
+            w = self.peek32()
+            inv = (~w) & 0xFFFFFFFF
+            if inv:
+                z = (inv & -inv).bit_length() - 1
+                q += z
+                self.pos += z + 1
+                rem = self.read_bits(k) if k else 0
+                return (q << k) | rem
+            q += 32
+            self.pos += 32
+
+    def read_rice(self, k: int) -> int:
+        u = self.read_urice(k)
+        return -(u >> 1) - 1 if (u & 1) else (u >> 1)
+
+    def read_ueg0(self) -> int:
+        w = self.peek32()
+        z = (w & -w).bit_length() - 1
+        rem = (w >> (z + 1)) & ((1 << z) - 1)
+        self.pos += 2 * z + 1
+        return ((1 << z) | rem) - 1
+
+
+def _med_scalar(w: int, n: int, nw: int) -> int:
+    mn = w if w < n else n
+    mx = n if w < n else w
+    if nw >= mx:
+        return mn
+    if nw <= mn:
+        return mx
+    return w + n - nw
+
+
+def _round_div4(num: int) -> int:
+    return ((num + 2) >> 2) if num >= 0 else -((-num + 2) >> 2)
+
+
+def _slope_scalar(blk: list[list[int]], y: int, x: int, b: int) -> int:
+    if y == 0:
+        return blk[0][0] if x == 1 else (2 * blk[0][x - 1] - blk[0][x - 2])
+    if x == 0:
+        return blk[0][0] if y == 1 else (2 * blk[y - 1][0] - blk[y - 2][0])
+    w = blk[y][x - 1]
+    n = blk[y - 1][x]
+    nw = blk[y - 1][x - 1]
+    nn = blk[y - 2][x] if y >= 2 else (n + nw - w)
+    if x >= 2 and x + 1 < b:
+        ww = blk[y][x - 2]
+        ne = blk[y - 1][x + 1]
+    elif x == 1 and x + 1 < b:
+        ne = blk[y - 1][x + 1]
+        ww = w - (ne - n)
+    elif x >= 2:
+        ww = blk[y][x - 2]
+        ne = n + (w - ww)
+    else:
+        return w + n - nw
+    return w + _round_div4(2 * n - nw - nn - ww + ne)
+
+
+def decode_standalone_mgt_tile(blob: bytes) -> tuple[dict[str, int], np.ndarray]:
+    """Decode a standalone DPCM MGT1 tile (e.g. 300 m TAWS base) into (header_meta, int16 grid)."""
+    if len(blob) < HEADER_WORDS * 4 or (len(blob) & 3) != 0:
+        raise ValueError("Invalid MGT1 base tile size")
+    (
+        magic,
+        lat_s_e7,
+        lon_w_e7,
+        span_e7,
+        rc_word,
+        cfg,
+        minmax,
+        q_step_mm,
+        bit_words,
+        q_dct_mm,
+    ) = struct.unpack_from("<IiiIIIIIII", blob, 0)
+    if magic != TERRAIN_MAGIC:
+        raise ValueError(f"Bad MGT1 magic: 0x{magic:08x}")
+    cols = rc_word & 0xFFFF
+    rows = rc_word >> 16
+    b = cfg & 0xFF
+    sub_stride = (cfg >> 8) & 0xFF
+    k_dc = (cfg >> 16) & 0x0F
+    k_ac = (cfg >> 20) & 0x0F
+    k_max = (cfg >> 24) & 0x0F
+    flags = (cfg >> 28) & 0x0F
+    if (flags & FLAG_HAS_BASE) != 0 or q_dct_mm != 0:
+        raise ValueError("Base tile must be a standalone DPCM tile (HAS_BASE=0, q_dct_mm=0)")
+    nt_r = rows // b
+    nt_c = cols // b
+    sub_count = (nt_c + sub_stride - 1) // sub_stride
+    chk_words = nt_r * sub_count
+    chk_off = list(struct.unpack_from(f"<{chk_words}I", blob, HEADER_WORDS * 4))
+    bits = list(struct.unpack_from(f"<{bit_words}I", blob, (HEADER_WORDS + chk_words) * 4))
+
+    q_grid = np.empty((rows, cols), dtype=np.int16)
+    has_bmax = (flags & FLAG_HAS_BMAX) != 0
+
+    for tr in range(nt_r):
+        br = _BitReader(bits, chk_off[tr * sub_count])
+        dc = 0
+        for tc in range(nt_c):
+            if tc % sub_stride == 0:
+                br.pos = chk_off[tr * sub_count + (tc // sub_stride)]
+                dc = 0
+            dc += br.read_rice(k_dc)
+            if has_bmax:
+                br.read_urice(k_max)
+            ac_bits = br.read_urice(k_ac)
+            end_pos = br.pos + ac_bits
+            if ac_bits == 0:
+                q_grid[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b] = dc
+                continue
+            mode = br.read_bits(2)
+            if mode not in (MODE_DPCM_MED, MODE_DPCM_SLOPE):
+                raise ValueError(f"Unsupported non-DPCM block mode {mode} in standalone base tile")
+            is_slope = mode == MODE_DPCM_SLOPE
+            is_rice = br.read_bits(1) != 0
+            errs = [0] * (b * b)
+            if is_rice:
+                k = br.read_bits(4)
+                for i in range(1, b * b):
+                    errs[i] = br.read_rice(k)
+            else:
+                idx = 0
+                while br.pos < end_pos:
+                    gap = br.read_ueg0()
+                    idx += gap + 1
+                    mag = br.read_ueg0() + 1
+                    neg = br.read_bits(1)
+                    errs[idx] = -mag if neg else mag
+            if br.pos != end_pos:
+                raise ValueError(f"Bitstream length mismatch in base block ({tr}, {tc})")
+            blk = [[0] * b for _ in range(b)]
+            blk[0][0] = dc
+            idx = 1
+            for y in range(b):
+                for x in range(b):
+                    if y == 0 and x == 0:
+                        continue
+                    if is_slope:
+                        pred = _slope_scalar(blk, y, x, b)
+                    elif y == 0:
+                        pred = blk[0][x - 1]
+                    elif x == 0:
+                        pred = blk[y - 1][0]
+                    else:
+                        pred = _med_scalar(blk[y][x - 1], blk[y - 1][x], blk[y - 1][x - 1])
+                    blk[y][x] = pred + errs[idx]
+                    idx += 1
+            q_grid[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b] = np.asarray(blk, dtype=np.int16)
+
+    meta = {
+        "lat_south_e7": lat_s_e7,
+        "lat_north_e7": lat_s_e7 + span_e7,
+        "lon_west_e7": lon_w_e7,
+        "lon_west_u": lon_w_e7 if lon_w_e7 >= 0 else lon_w_e7 + 3_600_000_000,
+        "span_e7": span_e7,
+        "rows": rows,
+        "cols": cols,
+        "q_step_mm": q_step_mm,
+        "flags": flags,
+        "tile_min_q": struct.unpack("<h", struct.pack("<H", minmax & 0xFFFF))[0],
+        "tile_max_q": struct.unpack("<h", struct.pack("<H", minmax >> 16))[0],
+    }
+    return meta, q_grid
+
+
+def compute_base_pred_surface(
+    base_meta: dict[str, int],
+    base_q: np.ndarray,
+    lat_south_e7: int,
+    lon_west_e7: int,
+    span_e7: int,
+    rows: int,
+    cols: int,
+) -> np.ndarray:
+    """Compute bilinear base surface matching terrain_base_pred_m() in src/terrain.c bit-for-bit."""
+    lat_north_e7 = lat_south_e7 + span_e7
+    if lat_south_e7 < base_meta["lat_south_e7"] or lat_north_e7 > base_meta["lat_north_e7"]:
+        raise ValueError("Residual tile latitude footprint lies outside base tile")
+    lon_w_u = lon_west_e7 if lon_west_e7 >= 0 else lon_west_e7 + 3_600_000_000
+    base_lon_u = base_meta["lon_west_u"]
+    dlon_w = (lon_w_u - base_lon_u) % 3_600_000_000
+    if dlon_w > base_meta["span_e7"] or span_e7 > base_meta["span_e7"] - dlon_w:
+        raise ValueError("Residual tile longitude footprint lies outside base tile")
+
+    f32 = np.float32
+    base_rows = base_meta["rows"]
+    base_cols = base_meta["cols"]
+    base_span = base_meta["span_e7"]
+    dlat_n = base_meta["lat_north_e7"] - lat_north_e7
+
+    span_ratio = f32(f32(span_e7) / f32(base_span))
+    r_scale = f32(f32(f32(base_rows) * span_ratio) / f32(rows))
+    c_scale = f32(f32(f32(base_cols) * span_ratio) / f32(cols))
+    r_start = f32(f32(f32(dlat_n) * f32(base_rows)) / f32(base_span))
+    c_start = f32(f32(f32(dlon_w) * f32(base_cols)) / f32(base_span))
+    r_off = f32(f32(r_start + f32(f32(0.5) * r_scale)) - f32(0.5))
+    c_off = f32(f32(c_start + f32(f32(0.5) * c_scale)) - f32(0.5))
+
+    r_idx = np.arange(rows, dtype=np.float32)
+    c_idx = np.arange(cols, dtype=np.float32)
+    fy = np.clip(r_idx * r_scale + r_off, f32(0.0), f32(base_rows - 1))
+    fx = np.clip(c_idx * c_scale + c_off, f32(0.0), f32(base_cols - 1))
+    r0 = fy.astype(np.int32)
+    c0 = fx.astype(np.int32)
+    r1 = np.minimum(r0 + 1, base_rows - 1)
+    c1 = np.minimum(c0 + 1, base_cols - 1)
+    vi = np.minimum(((fy - r0.astype(np.float32)) * f32(128.0) + f32(0.5)).astype(np.int32), 128)
+    ui = np.minimum(((fx - c0.astype(np.float32)) * f32(128.0) + f32(0.5)).astype(np.int32), 128)
+
+    q00 = base_q[np.ix_(r0, c0)].astype(np.int32)
+    q01 = base_q[np.ix_(r0, c1)].astype(np.int32)
+    q10 = base_q[np.ix_(r1, c0)].astype(np.int32)
+    q11 = base_q[np.ix_(r1, c1)].astype(np.int32)
+
+    u2 = ui[None, :]
+    v2 = vi[:, None]
+    r0d = (q01 - q00) * u2
+    r1d = (q10 - q00) * (128 - u2) + (q11 - q00) * u2
+    num = r0d * (128 - v2) + r1d * v2
+    base_q_step_m = f32(f32(base_meta["q_step_mm"]) * f32(1e-3))
+    return (q00.astype(np.float32) + num.astype(np.float32) * _INV_16384_F32) * base_q_step_m
 
 
 # ---- Pure-stdlib + NumPy PNG decoder (with Pillow fast path when available) ------------------
@@ -190,7 +493,6 @@ def _decode_png_rgb_stdlib(data: bytes) -> np.ndarray:
         if ft == 0:
             cur = row
         elif ft == 1:
-            # Sub: cur[i] = (row[i] + cur[i - bpp]) & 0xff
             cur = row.copy()
             for c in range(bpp):
                 cur[c::bpp] = np.cumsum(cur[c::bpp]) & 0xFF
@@ -234,38 +536,430 @@ def decode_png_rgb(path: Path) -> np.ndarray:
         return _decode_png_rgb_stdlib(path.read_bytes())
 
 
-# ---- Mapzen Terrarium fetching & stitching ---------------------------------------------------
+# ---- Geoid undulation (explicit EGM96 / EGM2008 / WGS84 HAE datum handling) ------------------
 
 
-def latlon_to_webmerc_tile(lat_deg: float, lon_deg: float, zoom: int) -> tuple[int, int]:
-    n = 1 << zoom
-    tx = int(math.floor((lon_deg + 180.0) / 360.0 * n))
+def _read_geoid_pgm(path: Path) -> tuple[np.ndarray, float, float, str]:
+    """Load a GeographicLib binary P5 PGM geoid file and return (u16_grid, offset, scale, desc)."""
+    offset = 0.0
+    scale = 1.0
+    desc = ""
+    with path.open("rb") as f:
+        magic = f.readline().strip()
+        if magic != b"P5":
+            raise ValueError(f"{path}: expected P5 PGM magic, got {magic!r}")
+        tokens: list[bytes] = []
+        while len(tokens) < 3:
+            line = f.readline()
+            if not line:
+                raise ValueError(f"{path}: truncated PGM header")
+            if line.startswith(b"#"):
+                text = line.decode("ascii", errors="ignore").strip()
+                parts = text.split()
+                if len(parts) >= 3 and parts[1] == "Offset":
+                    offset = float(parts[2])
+                elif len(parts) >= 3 and parts[1] == "Scale":
+                    scale = float(parts[2])
+                elif len(parts) >= 3 and parts[1] == "Description":
+                    desc = " ".join(parts[2:])
+            else:
+                tokens.extend(line.split())
+        w, h, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
+        if maxval != 65535:
+            raise ValueError(f"{path}: expected 16-bit PGM (maxval=65535), got {maxval}")
+        data = np.frombuffer(f.read(w * h * 2), dtype=">u2").reshape(h, w)
+    return data, offset, scale, desc
+
+
+def find_default_geoid_pgm(source_datum: str) -> Path | None:
+    if source_datum == "egm96":
+        names = ("egm96-5.pgm", "egm96-15.pgm")
+        roots = (
+            ROOT.parent / "geoids",
+            ROOT / "geoids",
+            ROOT.parent / "flight-manager" / "third_party" / "egm96",
+            ROOT.parent / "flight-manager-spline" / "third_party" / "egm96",
+            Path("/usr/share/GeographicLib/geoids"),
+            Path("/usr/local/share/GeographicLib/geoids"),
+        )
+    elif source_datum == "egm2008":
+        names = ("egm2008-1.pgm", "egm2008-5.pgm")
+        roots = (
+            ROOT.parent / "geoids",
+            ROOT / "geoids",
+            Path("/usr/share/GeographicLib/geoids"),
+            Path("/usr/local/share/GeographicLib/geoids"),
+        )
+    else:
+        return None
+    for root in roots:
+        for name in names:
+            cand = root / name
+            if cand.exists():
+                return cand
+    return None
+
+
+def find_default_egm2008_pgm() -> Path | None:
+    return find_default_geoid_pgm("egm2008")
+
+
+def evaluate_geoid_grid(
+    lat_coords: np.ndarray,
+    lon_coords: np.ndarray,
+    source_datum: str,
+    pgm_path: Path | None = None,
+    use_egm2008_builtin: bool = False,
+) -> np.ndarray:
+    """Evaluate geoid undulation N (metres, float64) on the 2D mesh (lat_coords, lon_coords)."""
+    if source_datum == "wgs84":
+        return np.zeros((len(lat_coords), len(lon_coords)), dtype=np.float64)
+    if source_datum not in ("egm96", "egm2008"):
+        raise ValueError(f"Unsupported source_datum={source_datum!r} (expected egm96, egm2008, wgs84)")
+    if source_datum == "egm96" and use_egm2008_builtin:
+        raise ValueError("--egm2008-builtin cannot be used with --source-datum egm96")
+
+    if pgm_path is not None and not use_egm2008_builtin:
+        data, offset, scale, desc = _read_geoid_pgm(pgm_path)
+        desc_u = desc.upper()
+        if source_datum == "egm96" and "EGM2008" in desc_u:
+            raise ValueError(
+                f"Datum mismatch: --source-datum egm96 requested, but {pgm_path} header is {desc!r}"
+            )
+        if source_datum == "egm2008" and "EGM96" in desc_u:
+            raise ValueError(
+                f"Datum mismatch: --source-datum egm2008 requested, but {pgm_path} header is {desc!r}"
+            )
+        h, w = data.shape
+        # Row 0 = +90 deg, Row h-1 = -90 deg; Col 0 = 0 deg, wraps modulo 360 deg.
+        fy = np.clip((90.0 - lat_coords) * ((h - 1) / 180.0), 0.0, float(h - 1))
+        fx = (lon_coords % 360.0) * (w / 360.0)
+        r0 = np.clip(np.floor(fy).astype(np.int32), 0, h - 2)
+        v = (fy - r0)[:, None]
+        c0 = np.floor(fx).astype(np.int32) % w
+        c1 = (c0 + 1) % w
+        u = (fx - np.floor(fx))[None, :]
+
+        z00 = data[np.ix_(r0, c0)].astype(np.float64)
+        z01 = data[np.ix_(r0, c1)].astype(np.float64)
+        z10 = data[np.ix_(r0 + 1, c0)].astype(np.float64)
+        z11 = data[np.ix_(r0 + 1, c1)].astype(np.float64)
+        raw = (1.0 - v) * ((1.0 - u) * z00 + u * z01) + v * ((1.0 - u) * z10 + u * z11)
+        return offset + scale * raw
+
+    if source_datum == "egm96":
+        raise FileNotFoundError(
+            "No EGM96 geoid PGM found for --source-datum egm96 "
+            "(supply --geoid-pgm path/to/egm96-5.pgm or egm96-15.pgm)"
+        )
+
+    # Built-in fallback (only for --source-datum egm2008): compile mcu-geo's mcu_geo_egm2008_dct32
+    cc = shutil.which(os.environ.get("CC", "cc")) or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        raise RuntimeError(
+            "No --geoid-pgm supplied and no C compiler found for built-in EGM2008 fallback"
+        )
+    with tempfile.TemporaryDirectory(prefix="mcu_geo_egm_") as td:
+        so = Path(td) / "libegm.so"
+        subprocess.check_call([
+            cc, "-O2", "-shared", "-fPIC", "-DMCU_GEO_NO_LIBM=1",
+            f"-I{ROOT / 'include'}", str(ROOT / "src" / "egm2008_dct32.c"), "-o", str(so),
+        ])
+        lib = ctypes.CDLL(str(so))
+        fn = lib.mcu_geo_egm2008_dct32
+        fn.argtypes = [ctypes.c_float, ctypes.c_float]
+        fn.restype = ctypes.c_float
+
+        ny_c = max(2, min(len(lat_coords), 65))
+        nx_c = max(2, min(len(lon_coords), 65))
+        lat_c = np.linspace(lat_coords[0], lat_coords[-1], ny_c)
+        lon_c = np.linspace(lon_coords[0], lon_coords[-1], nx_c)
+        coarse = np.empty((ny_c, nx_c), dtype=np.float64)
+        for i, la in enumerate(lat_c):
+            for j, lo in enumerate(lon_c):
+                coarse[i, j] = float(fn(float(la), float(lo)))
+
+        ty = np.linspace(0.0, ny_c - 1, len(lat_coords))
+        tx = np.linspace(0.0, nx_c - 1, len(lon_coords))
+        r0 = np.clip(np.floor(ty).astype(np.int32), 0, ny_c - 2)
+        c0 = np.clip(np.floor(tx).astype(np.int32), 0, nx_c - 2)
+        v = (ty - r0)[:, None]
+        u = (tx - c0)[None, :]
+        return (
+            (1.0 - v) * ((1.0 - u) * coarse[np.ix_(r0, c0)] + u * coarse[np.ix_(r0, c0 + 1)])
+            + v * ((1.0 - u) * coarse[np.ix_(r0 + 1, c0)] + u * coarse[np.ix_(r0 + 1, c0 + 1)])
+        )
+
+
+def evaluate_egm2008_grid(
+    lat_centers: np.ndarray,
+    lon_centers: np.ndarray,
+    pgm_path: Path | None,
+) -> np.ndarray:
+    """Backward-compatible wrapper evaluating EGM2008 geoid undulation N (metres, float32)."""
+    return evaluate_geoid_grid(
+        lat_centers, lon_centers, source_datum="egm2008", pgm_path=pgm_path,
+        use_egm2008_builtin=(pgm_path is None),
+    ).astype(np.float32)
+
+
+# ---- Void & water-mask helpers (explicit separation of voids vs below-sea-level land) --------
+
+
+def load_water_mask(path: Path, expected_shape: tuple[int, int]) -> np.ndarray:
+    """Load a boolean water mask (nonzero = water) from .npy, .npz, PNG, or PGM."""
+    suf = path.suffix.lower()
+    if suf == ".npy":
+        arr = np.load(path)
+    elif suf == ".npz":
+        z = np.load(path)
+        key = "water_mask" if "water_mask" in z else next(iter(z.files))
+        arr = z[key]
+    elif suf == ".png":
+        rgb = decode_png_rgb(path)
+        arr = rgb.max(axis=2)
+    else:
+        with path.open("rb") as f:
+            magic = f.readline().strip()
+            if magic != b"P5":
+                raise ValueError(f"Unsupported water mask format {path} (expected .npy/.npz/.png/P5 PGM)")
+            tokens: list[bytes] = []
+            while len(tokens) < 3:
+                line = f.readline()
+                if not line:
+                    raise ValueError(f"Truncated PGM water mask: {path}")
+                if not line.startswith(b"#"):
+                    tokens.extend(line.split())
+            w, h, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
+            dtype = np.uint8 if maxval <= 255 else ">u2"
+            arr = np.frombuffer(f.read(w * h * (1 if maxval <= 255 else 2)), dtype=dtype).reshape(h, w)
+    if arr.shape != expected_shape:
+        raise ValueError(f"Water mask {path} shape {arr.shape} does not match expected {expected_shape}")
+    return arr != 0
+
+
+def apply_water_policy(
+    msl: np.ndarray,
+    water_mask: np.ndarray | None = None,
+    clamp_negative_msl: bool = False,
+) -> np.ndarray:
+    """Apply explicit sea-surface clamping without silently erasing below-sea-level land."""
+    if water_mask is not None:
+        if water_mask.shape != msl.shape:
+            raise ValueError(f"Water mask shape {water_mask.shape} != elevation shape {msl.shape}")
+        return np.where(water_mask, np.maximum(msl, 0.0), msl)
+    if clamp_negative_msl:
+        return np.maximum(msl, 0.0)
+    return msl
+
+
+def load_srtm_hgt_posts(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Load raw SRTM/Skadi/Copernicus .hgt or .hgt.gz posts -> (msl_f64, void_mask_bool).
+
+    Preserves all negative elevations and returns void posts (<= -32760) explicitly in void_mask
+    without silently turning voids into 0 m or pooling before datum conversion.
+    """
+    raw_bytes = path.read_bytes()
+    if raw_bytes[:2] == b"\x1f\x8b":
+        raw_bytes = gzip.decompress(raw_bytes)
+    raw = np.frombuffer(raw_bytes, dtype=">i2")
+    side = int(round(math.sqrt(raw.size)))
+    if side * side != raw.size or side not in (1201, 3601):
+        raise ValueError(f"Unsupported .hgt dimensions ({raw.size} samples) in {path}")
+    arr = raw.reshape(side, side)
+    void_mask = arr <= -32760
+    return arr.astype(np.float64), void_mask
+
+
+def apply_void_policy(
+    msl_posts: np.ndarray,
+    void_mask: np.ndarray,
+    void_policy: str = "error",
+    void_fill_hgt: Path | None = None,
+    void_fill_m: float | None = None,
+    slice_bounds: tuple[int, int, int, int] | None = None,
+    source_label: str = "HGT",
+) -> np.ndarray:
+    """Resolve void posts explicitly according to void_policy ({error, fill-hgt, fill-value})."""
+    n_void = int(void_mask.sum())
+    if n_void == 0:
+        return msl_posts
+    if void_policy == "error":
+        first = tuple(int(v) for v in np.argwhere(void_mask)[0])
+        raise ValueError(
+            f"{source_label} contains {n_void} void post(s) (first at post {first}); "
+            f"supply --void-policy fill-hgt --void-fill-hgt <path> or "
+            f"--void-policy fill-value --void-fill-m <metres>"
+        )
+    out = msl_posts.copy()
+    if void_policy == "fill-hgt":
+        if void_fill_hgt is None:
+            raise ValueError("--void-policy fill-hgt requires --void-fill-hgt <path>")
+        fill_posts, fill_voids = load_srtm_hgt_posts(void_fill_hgt)
+        if slice_bounds is not None:
+            r0, r1, c0, c1 = slice_bounds
+            fill_posts = fill_posts[r0:r1, c0:c1]
+            fill_voids = fill_voids[r0:r1, c0:c1]
+        if fill_posts.shape != out.shape:
+            raise ValueError(
+                f"Void fill HGT {void_fill_hgt} shape {fill_posts.shape} != primary {out.shape}"
+            )
+        remaining = void_mask & fill_voids
+        if np.any(remaining):
+            raise ValueError(
+                f"{int(remaining.sum())} void post(s) remain unfilled even after applying {void_fill_hgt}"
+            )
+        out[void_mask] = fill_posts[void_mask]
+        print(f"Filled {n_void} void post(s) in {source_label} from {void_fill_hgt}")
+        return out
+    if void_policy == "fill-value":
+        if void_fill_m is None or not math.isfinite(void_fill_m):
+            raise ValueError("--void-policy fill-value requires finite --void-fill-m <metres>")
+        out[void_mask] = float(void_fill_m)
+        print(f"Filled {n_void} void post(s) in {source_label} with explicit {void_fill_m:.2f} m MSL")
+        return out
+    raise ValueError(f"Unsupported void_policy={void_policy!r}")
+
+
+def load_hgt_cell_max_hae(
+    path: Path,
+    lat_s: float,
+    lat_n: float,
+    lon_w: float,
+    lon_e: float,
+    source_datum: str,
+    pgm_path: Path | None = None,
+    use_egm2008_builtin: bool = False,
+    slice_subtile: bool = False,
+    void_policy: str = "error",
+    void_fill_hgt: Path | None = None,
+    void_fill_m: float | None = None,
+    water_mask: np.ndarray | None = None,
+    clamp_negative_msl: bool = False,
+) -> np.ndarray:
+    """Load .hgt/.hgt.gz, convert EACH valid post to WGS84 HAE, then take 4-corner cell max."""
+    msl_posts, void_mask = load_srtm_hgt_posts(path)
+    full_cells = msl_posts.shape[0] - 1
+    slice_bounds: tuple[int, int, int, int] | None = None
+
+    if slice_subtile:
+        base_lat_s_e7 = int(math.floor(lat_s + 1e-9)) * 10_000_000
+        base_lon_w_e7 = int(math.floor(lon_w + 1e-9)) * 10_000_000
+        lat_s_e7 = int(round(lat_s * 1e7))
+        lat_n_e7 = int(round(lat_n * 1e7))
+        lon_w_e7 = int(round(lon_w * 1e7))
+        span_e7 = lat_n_e7 - lat_s_e7
+        r0 = int(round((base_lat_s_e7 + 10_000_000 - lat_n_e7) * full_cells / 10_000_000))
+        c0 = int(round((lon_w_e7 - base_lon_w_e7) * full_cells / 10_000_000))
+        sub_n = int(round(span_e7 * full_cells / 10_000_000))
+        if r0 < 0 or c0 < 0 or r0 + sub_n > full_cells or c0 + sub_n > full_cells:
+            raise ValueError(f"Requested sub-tile [{lat_s}, {lat_n}]x[{lon_w}, {lon_e}] lies outside {path}")
+        slice_bounds = (r0, r0 + sub_n + 1, c0, c0 + sub_n + 1)
+        msl_posts = msl_posts[r0 : r0 + sub_n + 1, c0 : c0 + sub_n + 1]
+        void_mask = void_mask[r0 : r0 + sub_n + 1, c0 : c0 + sub_n + 1]
+
+    msl_posts = apply_void_policy(
+        msl_posts, void_mask, void_policy=void_policy, void_fill_hgt=void_fill_hgt,
+        void_fill_m=void_fill_m, slice_bounds=slice_bounds, source_label=str(path),
+    )
+
+    n_cells = msl_posts.shape[0] - 1
+    if water_mask is not None and water_mask.shape == (n_cells, n_cells):
+        # Cell-resolution water mask: a post is water only if every incident cell is water,
+        # so below-sea-level land posts adjacent to water are never altered.
+        post_water = np.ones(msl_posts.shape, dtype=bool)
+        post_water[:-1, :-1] &= water_mask
+        post_water[:-1, 1:] &= water_mask
+        post_water[1:, :-1] &= water_mask
+        post_water[1:, 1:] &= water_mask
+        msl_posts = apply_water_policy(msl_posts, water_mask=post_water, clamp_negative_msl=False)
+    else:
+        msl_posts = apply_water_policy(
+            msl_posts, water_mask=water_mask, clamp_negative_msl=clamp_negative_msl
+        )
+
+    # Convert EVERY individual post to ellipsoidal height BEFORE taking 4-corner maximum!
+    post_lats = lat_n - np.arange(n_cells + 1, dtype=np.float64) * ((lat_n - lat_s) / n_cells)
+    post_lons = lon_w + np.arange(n_cells + 1, dtype=np.float64) * ((lon_e - lon_w) / n_cells)
+    geoid_posts = evaluate_geoid_grid(
+        post_lats, post_lons, source_datum=source_datum, pgm_path=pgm_path,
+        use_egm2008_builtin=use_egm2008_builtin,
+    )
+    hae_posts = msl_posts + geoid_posts
+
+    return np.maximum(
+        np.maximum(hae_posts[:-1, :-1], hae_posts[:-1, 1:]),
+        np.maximum(hae_posts[1:, :-1], hae_posts[1:, 1:]),
+    )
+
+
+# ---- Mapzen Terrarium fetching & edge-overlap stitching (antimeridian + Mercator safe) -------
+
+
+def _validate_webmerc_lat_range(lat_s: float, lat_n: float) -> None:
+    if not (math.isfinite(lat_s) and math.isfinite(lat_n)) or lat_s >= lat_n:
+        raise ValueError(f"Invalid latitude range [{lat_s}, {lat_n}]")
+    if lat_s < -WEBMERC_MAX_LAT or lat_n > WEBMERC_MAX_LAT:
+        raise ValueError(
+            f"Requested latitude range [{lat_s:.6f}, {lat_n:.6f}] exceeds Web Mercator "
+            f"coverage (+/-{WEBMERC_MAX_LAT:.6f} deg); use --hgt or --npz for polar tiles"
+        )
+
+
+def split_antimeridian_lon_ranges(lon_w: float, lon_e: float) -> list[tuple[float, float]]:
+    """Split a longitude span into 1 or 2 continuous ranges within [-180, +180]."""
+    span = lon_e - lon_w
+    if not (math.isfinite(lon_w) and math.isfinite(lon_e)) or span <= 0.0 or span > 360.0 + 1e-9:
+        raise ValueError(f"Invalid longitude range [{lon_w}, {lon_e}]")
+    w = ((lon_w + 180.0) % 360.0) - 180.0
+    if w + span <= 180.0 + 1e-12:
+        return [(w, min(180.0, w + span))]
+    overflow = (w + span) - 180.0
+    return [(w, 180.0), (-180.0, -180.0 + overflow)]
+
+
+def _webmerc_y_norm(lat_deg: float) -> float:
     lat_r = math.radians(lat_deg)
-    ty = int(math.floor((1.0 - math.asinh(math.tan(lat_r)) / math.pi) * 0.5 * n))
-    return max(0, min(n - 1, tx)), max(0, min(n - 1, ty))
+    return (1.0 - math.asinh(math.tan(lat_r)) / math.pi) * 0.5
 
 
 def terrarium_tile_bounds(
     lat_s: float, lat_n: float, lon_w: float, lon_e: float, zoom: int
-) -> tuple[int, int, int, int]:
-    eps = 1e-9
-    x0, y0 = latlon_to_webmerc_tile(lat_n - eps, lon_w + eps, zoom)
-    x1, y1 = latlon_to_webmerc_tile(lat_s + eps, lon_e - eps, zoom)
-    return x0, x1, y0, y1
+) -> list[tuple[int, int, int, int]]:
+    """Return list of (x0, x1, y0, y1) Web Mercator tile index bounds covering the request.
+
+    Rejects latitudes beyond +/-WEBMERC_MAX_LAT and splits antimeridian-crossing spans.
+    """
+    _validate_webmerc_lat_range(lat_s, lat_n)
+    n = 1 << zoom
+    eps = 1e-12
+    y0 = max(0, min(n - 1, int(math.floor(_webmerc_y_norm(lat_n) * n + eps))))
+    y1 = max(0, min(n - 1, int(math.ceil(_webmerc_y_norm(lat_s) * n - eps)) - 1))
+    if y1 < y0:
+        y1 = y0
+
+    segs: list[tuple[int, int, int, int]] = []
+    for seg_w, seg_e in split_antimeridian_lon_ranges(lon_w, lon_e):
+        x0 = max(0, min(n - 1, int(math.floor(((seg_w + 180.0) / 360.0) * n + eps))))
+        x1 = max(0, min(n - 1, int(math.ceil(((seg_e + 180.0) / 360.0) * n - eps)) - 1))
+        if x1 < x0:
+            x1 = x0
+        segs.append((x0, x1, y0, y1))
+    return segs
 
 
 def fetch_terrarium_tiles(
     cache_dir: Path, lat_s: float, lat_n: float, lon_w: float, lon_e: float, zoom: int, workers: int = 8
 ) -> list[tuple[int, int, Path]]:
-    x0, x1, y0, y1 = terrarium_tile_bounds(lat_s, lat_n, lon_w, lon_e, zoom)
     jobs: list[tuple[int, int, Path]] = []
     missing: list[tuple[int, int, Path]] = []
-    for x in range(x0, x1 + 1):
-        for y in range(y0, y1 + 1):
-            p = cache_dir / str(zoom) / str(x) / f"{y}.png"
-            jobs.append((x, y, p))
-            if not p.exists():
-                missing.append((x, y, p))
+    for x0, x1, y0, y1 in terrarium_tile_bounds(lat_s, lat_n, lon_w, lon_e, zoom):
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                p = cache_dir / str(zoom) / str(x) / f"{y}.png"
+                jobs.append((x, y, p))
+                if not p.exists():
+                    missing.append((x, y, p))
 
     if missing:
         print(f"Fetching {len(missing)}/{len(jobs)} Mapzen Terrarium z={zoom} PNG tiles into {cache_dir}...")
@@ -289,7 +983,7 @@ def fetch_terrarium_tiles(
     return jobs
 
 
-def stitch_terrarium_msl_max(
+def stitch_terrarium_hae_max(
     cache_dir: Path,
     lat_s: float,
     lat_n: float,
@@ -297,228 +991,127 @@ def stitch_terrarium_msl_max(
     lon_e: float,
     rows: int,
     cols: int,
+    source_datum: str = "egm96",
+    pgm_path: Path | None = None,
+    use_egm2008_builtin: bool = False,
     zoom: int = 13,
-    clamp_ocean_zero: bool = True,
+    water_mask: np.ndarray | None = None,
+    clamp_negative_msl: bool = False,
 ) -> np.ndarray:
-    """Stitch Terrarium PNGs and conservatively area-max-pool pixels into (rows, cols) MSL metres."""
-    x0, x1, y0, y1 = terrarium_tile_bounds(lat_s, lat_n, lon_w, lon_e, zoom)
-    nx = x1 - x0 + 1
-    ny = y1 - y0 + 1
-    mosaic = np.empty((ny * 256, nx * 256), dtype=np.float32)
+    """Stitch Terrarium PNGs, convert each pixel to WGS84 HAE, and area-max by pixel EDGES.
 
-    for ix, x in enumerate(range(x0, x1 + 1)):
-        for iy, y in enumerate(range(y0, y1 + 1)):
-            p = cache_dir / str(zoom) / str(x) / f"{y}.png"
-            if not p.exists():
-                raise FileNotFoundError(
-                    f"Missing Terrarium tile {p} (pass --fetch-terrarium to download)"
-                )
-            rgb = decode_png_rgb(p).astype(np.float32)
-            # Mapzen Terrarium formula: elevation_m = (R * 256 + G + B / 256) - 32768
-            elev = (rgb[:, :, 0] * 256.0 + rgb[:, :, 1] + rgb[:, :, 2] * (1.0 / 256.0)) - 32768.0
-            mosaic[iy * 256 : (iy + 1) * 256, ix * 256 : (ix + 1) * 256] = elev
-
-    if clamp_ocean_zero:
-        np.maximum(mosaic, 0.0, out=mosaic)
-
-    # Map each Web-Mercator mosaic pixel center into target geographic cells (rows x cols)
-    # and take the conservative maximum of all source pixels overlapping each cell.
-    n_world = float(1 << zoom) * 256.0
-    px_x = np.arange(x0 * 256, (x1 + 1) * 256, dtype=np.float64) + 0.5
-    px_y = np.arange(y0 * 256, (y1 + 1) * 256, dtype=np.float64) + 0.5
-    lons = (px_x / n_world) * 360.0 - 180.0
-    lats = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * px_y / n_world))))
-
-    dlat = (lat_n - lat_s) / float(rows)
-    dlon = (lon_e - lon_w) / float(cols)
-
-    # Pixel half-widths in degrees to ensure every overlapping pixel contributes to each cell
-    cell_r_edges = lat_n - np.arange(rows + 1, dtype=np.float64) * dlat
-    cell_c_edges = lon_w + np.arange(cols + 1, dtype=np.float64) * dlon
-
-    # lats is strictly decreasing; reverse for searchsorted
-    lats_asc = lats[::-1]
-    mosaic_asc = mosaic[::-1, :]
-
-    # For each row r (north to south: [lat_lo, lat_hi]) and col c ([lon_lo, lon_hi]),
-    # find source pixel index slices (expanding to at least 1 nearest pixel if cell is finer).
-    r_hi = np.searchsorted(lats_asc, cell_r_edges[:-1], side="right")
-    r_lo = np.searchsorted(lats_asc, cell_r_edges[1:], side="left")
-    c_lo = np.searchsorted(lons, cell_c_edges[:-1], side="left")
-    c_hi = np.searchsorted(lons, cell_c_edges[1:], side="right")
-
-    # Guarantee non-empty intervals (nearest pixel when cell is narrower than source pixel)
-    empty_r = r_hi <= r_lo
-    if np.any(empty_r):
-        mid_r = np.clip(r_lo[empty_r], 0, len(lats_asc) - 1)
-        r_lo[empty_r] = mid_r
-        r_hi[empty_r] = mid_r + 1
-    empty_c = c_hi <= c_lo
-    if np.any(empty_c):
-        mid_c = np.clip(c_lo[empty_c], 0, len(lons) - 1)
-        c_lo[empty_c] = mid_c
-        c_hi[empty_c] = mid_c + 1
-
-    # Step 1: horizontal max over columns -> (len(lats_asc), cols)
-    h_max = np.empty((mosaic_asc.shape[0], cols), dtype=np.float32)
-    for c in range(cols):
-        h_max[:, c] = mosaic_asc[:, c_lo[c] : c_hi[c]].max(axis=1)
-
-    # Step 2: vertical max over rows -> (rows, cols)
-    grid_msl = np.empty((rows, cols), dtype=np.float32)
-    for r in range(rows):
-        grid_msl[r, :] = h_max[r_lo[r] : r_hi[r], :].max(axis=0)
-
-    return grid_msl
-
-
-def load_srtm_hgt(path: Path, clamp_ocean_zero: bool = True) -> np.ndarray:
-    """Load an SRTM1 (3601x3601) or SRTM3 (1201x1201) .hgt file into cell-max (N x N) MSL."""
-    raw = np.fromfile(path, dtype=">i2")
-    side = int(round(math.sqrt(raw.size)))
-    if side * side != raw.size or side not in (1201, 3601):
-        raise ValueError(f"Unsupported .hgt dimensions ({raw.size} samples) in {path}")
-    arr = raw.reshape(side, side).astype(np.float32)
-    # Replace SRTM void sentinel (-32768) with 0 m
-    arr[arr <= -32760.0] = 0.0
-    if clamp_ocean_zero:
-        np.maximum(arr, 0.0, out=arr)
-    # Area-max over the 4 corners of each posting cell -> (side-1) x (side-1)
-    cell_max = np.maximum(
-        np.maximum(arr[:-1, :-1], arr[:-1, 1:]),
-        np.maximum(arr[1:, :-1], arr[1:, 1:]),
-    )
-    return cell_max
-
-
-# ---- EGM2008 geoid undulation (PGM exact bilinear or built-in mcu_geo_egm2008_dct32) ---------
-
-
-def _read_egm2008_pgm(path: Path) -> tuple[np.ndarray, float, float]:
-    """Load a GeographicLib binary PGM geoid file (e.g. egm2008-1.pgm or egm2008-5.pgm)."""
-    offset = 0.0
-    scale = 1.0
-    with path.open("rb") as f:
-        magic = f.readline().strip()
-        if magic != b"P5":
-            raise ValueError(f"{path}: expected P5 PGM magic, got {magic!r}")
-        tokens: list[bytes] = []
-        while len(tokens) < 3:
-            line = f.readline()
-            if not line:
-                raise ValueError(f"{path}: truncated PGM header")
-            if line.startswith(b"#"):
-                text = line.decode("ascii", errors="ignore").strip()
-                parts = text.split()
-                if len(parts) >= 3 and parts[1] == "Offset":
-                    offset = float(parts[2])
-                elif len(parts) >= 3 and parts[1] == "Scale":
-                    scale = float(parts[2])
-            else:
-                tokens.extend(line.split())
-        w, h, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
-        if maxval != 65535:
-            raise ValueError(f"{path}: expected 16-bit PGM (maxval=65535), got {maxval}")
-        data = np.frombuffer(f.read(w * h * 2), dtype=">u2").reshape(h, w)
-    return data, offset, scale
-
-
-def evaluate_egm2008_grid(
-    lat_centers: np.ndarray,
-    lon_centers: np.ndarray,
-    pgm_path: Path | None,
-) -> np.ndarray:
-    """Evaluate EGM2008 geoid undulation N (metres) on the 2D mesh (lat_centers, lon_centers)."""
-    if pgm_path is not None:
-        data, offset, scale = _read_egm2008_pgm(pgm_path)
-        h, w = data.shape
-        # Row 0 = +90 deg, Row h-1 = -90 deg; Col 0 = 0 deg, wraps modulo 360 deg.
-        fy = (90.0 - lat_centers) * ((h - 1) / 180.0)
-        fx = (lon_centers % 360.0) * (w / 360.0)
-        r0 = np.clip(np.floor(fy).astype(np.int32), 0, h - 2)
-        v = (fy - r0)[:, None]
-        c0 = np.floor(fx).astype(np.int32) % w
-        c1 = (c0 + 1) % w
-        u = (fx - np.floor(fx))[None, :]
-
-        z00 = data[np.ix_(r0, c0)].astype(np.float64)
-        z01 = data[np.ix_(r0, c1)].astype(np.float64)
-        z10 = data[np.ix_(r0 + 1, c0)].astype(np.float64)
-        z11 = data[np.ix_(r0 + 1, c1)].astype(np.float64)
-        raw = (1.0 - v) * ((1.0 - u) * z00 + u * z01) + v * ((1.0 - u) * z10 + u * z11)
-        return (offset + scale * raw).astype(np.float32)
-
-    # Built-in fallback: compile mcu-geo's own mcu_geo_egm2008_dct32 (~0.11 m RMS) and sample
-    # a coarse grid (every 30 arcsec) then bilinearly interpolate (geoid varies < 0.01 m / 30").
-    cc = shutil.which(os.environ.get("CC", "cc")) or shutil.which("gcc") or shutil.which("clang")
-    if cc is None:
-        raise RuntimeError(
-            "No --egm2008 PGM supplied and no C compiler found for built-in EGM2008 fallback"
-        )
-    with tempfile.TemporaryDirectory(prefix="mcu_geo_egm_") as td:
-        so = Path(td) / "libegm.so"
-        subprocess.check_call([
-            cc, "-O2", "-shared", "-fPIC", "-DMCU_GEO_NO_LIBM=1",
-            f"-I{ROOT / 'include'}", str(ROOT / "src" / "egm2008_dct32.c"), "-o", str(so),
-        ])
-        lib = ctypes.CDLL(str(so))
-        fn = lib.mcu_geo_egm2008_dct32
-        fn.argtypes = [ctypes.c_float, ctypes.c_float]
-        fn.restype = ctypes.c_float
-
-        ny_c = max(2, min(len(lat_centers), 65))
-        nx_c = max(2, min(len(lon_centers), 65))
-        lat_c = np.linspace(lat_centers[0], lat_centers[-1], ny_c)
-        lon_c = np.linspace(lon_centers[0], lon_centers[-1], nx_c)
-        coarse = np.empty((ny_c, nx_c), dtype=np.float32)
-        for i, la in enumerate(lat_c):
-            for j, lo in enumerate(lon_c):
-                coarse[i, j] = fn(float(la), float(lo))
-
-        # Bilinearly upsample smooth geoid field to (len(lat_centers), len(lon_centers))
-        ty = np.linspace(0.0, ny_c - 1, len(lat_centers))
-        tx = np.linspace(0.0, nx_c - 1, len(lon_centers))
-        r0 = np.clip(np.floor(ty).astype(np.int32), 0, ny_c - 2)
-        c0 = np.clip(np.floor(tx).astype(np.int32), 0, nx_c - 2)
-        v = (ty - r0)[:, None]
-        u = (tx - c0)[None, :]
-        out = (
-            (1.0 - v) * ((1.0 - u) * coarse[np.ix_(r0, c0)] + u * coarse[np.ix_(r0, c0 + 1)])
-            + v * ((1.0 - u) * coarse[np.ix_(r0 + 1, c0)] + u * coarse[np.ix_(r0 + 1, c0 + 1)])
-        )
-        return out.astype(np.float32)
-
-
-def find_default_egm2008_pgm() -> Path | None:
-    for cand in (
-        ROOT.parent / "geoids" / "egm2008-1.pgm",
-        ROOT / "geoids" / "egm2008-1.pgm",
-        ROOT.parent / "geoids" / "egm2008-5.pgm",
-        Path("/usr/share/GeographicLib/geoids/egm2008-1.pgm"),
-        Path("/usr/local/share/GeographicLib/geoids/egm2008-1.pgm"),
-    ):
-        if cand.exists():
-            return cand
-    return None
-
-
-# ---- Core MGT1 encoder (vectorized MED + optimal CONST / SPARSE / RICE per block) ------------
-
-
-def _med_residuals_blocks(blocks: np.ndarray) -> np.ndarray:
-    """Compute exact integer MED-DPCM residuals for blocks of shape (N, B, B) -> int32 (N, B, B).
-
-    Matches terrain_med() in src/terrain.c bit-for-bit.  res[:, 0, 0] is unused (DC stored in header).
+    - Rejects requests beyond Web Mercator latitude bounds (+/-85.0511 deg).
+    - Splits antimeridian-crossing requests seamlessly across +/-180 deg.
+    - Computes exact edge-to-edge overlap so peak pixels overlapping cell edges are never missed.
+    - Applies explicit source_datum geoid conversion BEFORE taking cell maxima.
     """
+    segs = terrarium_tile_bounds(lat_s, lat_n, lon_w, lon_e, zoom)
+    n_world = float(1 << zoom) * 256.0
+    y0, y1 = segs[0][2], segs[0][3]
+    ny = y1 - y0 + 1
+
+    # Stitch 1 or 2 longitude segments side-by-side in continuous unwrapped longitude [lon_w_norm, ...]
+    lon_w_norm = ((lon_w + 180.0) % 360.0) - 180.0
+    lon_e_unwrapped = lon_w_norm + (lon_e - lon_w)
+    mosaic_parts: list[np.ndarray] = []
+    lon_edge_parts: list[np.ndarray] = []
+
+    for seg_idx, (x0, x1, sy0, sy1) in enumerate(segs):
+        assert sy0 == y0 and sy1 == y1
+        nx = x1 - x0 + 1
+        part = np.empty((ny * 256, nx * 256), dtype=np.float64)
+        for ix, x in enumerate(range(x0, x1 + 1)):
+            for iy, y in enumerate(range(y0, y1 + 1)):
+                p = cache_dir / str(zoom) / str(x) / f"{y}.png"
+                if not p.exists():
+                    raise FileNotFoundError(
+                        f"Missing Terrarium tile {p} (pass --fetch-terrarium to download)"
+                    )
+                rgb = decode_png_rgb(p).astype(np.float64)
+                elev = (rgb[:, :, 0] * 256.0 + rgb[:, :, 1] + rgb[:, :, 2] * (1.0 / 256.0)) - 32768.0
+                part[iy * 256 : (iy + 1) * 256, ix * 256 : (ix + 1) * 256] = elev
+        px_x_edges = np.arange(x0 * 256, (x1 + 1) * 256 + 1, dtype=np.float64)
+        seg_lon_edges = (px_x_edges / n_world) * 360.0 - 180.0 + (360.0 if seg_idx > 0 else 0.0)
+        mosaic_parts.append(part)
+        lon_edge_parts.append(seg_lon_edges if seg_idx == 0 else seg_lon_edges[1:])
+
+    mosaic_msl = np.concatenate(mosaic_parts, axis=1)
+    lon_edges = np.concatenate(lon_edge_parts)
+    if clamp_negative_msl:
+        np.maximum(mosaic_msl, 0.0, out=mosaic_msl)
+
+    px_y_edges = np.arange(y0 * 256, (y1 + 1) * 256 + 1, dtype=np.float64)
+    lat_edges_desc = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * px_y_edges / n_world))))
+    lat_edges_asc = lat_edges_desc[::-1]
+    mosaic_asc = mosaic_msl[::-1, :]
+
+    # Convert EVERY source pixel from MSL to WGS84 HAE BEFORE pooling, taking the conservative
+    # maximum of the geoid undulation across each source pixel's 4 edge corners.
+    geoid_corners = evaluate_geoid_grid(
+        lat_edges_asc, lon_edges, source_datum=source_datum, pgm_path=pgm_path,
+        use_egm2008_builtin=use_egm2008_builtin,
+    )
+    geoid_px_max = np.maximum(
+        np.maximum(geoid_corners[:-1, :-1], geoid_corners[:-1, 1:]),
+        np.maximum(geoid_corners[1:, :-1], geoid_corners[1:, 1:]),
+    )
+    mosaic_hae = mosaic_asc + geoid_px_max
+
+    # Exact output cell edges in geographic degrees
+    dlat = (lat_n - lat_s) / float(rows)
+    dlon = (lon_e_unwrapped - lon_w_norm) / float(cols)
+    cell_r_edges = lat_n - np.arange(rows + 1, dtype=np.float64) * dlat
+    cell_c_edges = lon_w_norm + np.arange(cols + 1, dtype=np.float64) * dlon
+
+    # Exact edge-to-edge overlap: pixel k covers [edge[k], edge[k+1]]; overlaps [lo, hi] iff
+    # edge[k+1] > lo and edge[k] < hi.
+    c_lo = np.searchsorted(lon_edges[1:], cell_c_edges[:-1], side="right")
+    c_hi = np.searchsorted(lon_edges[:-1], cell_c_edges[1:], side="left")
+    r_lo = np.searchsorted(lat_edges_asc[1:], cell_r_edges[1:], side="right")
+    r_hi = np.searchsorted(lat_edges_asc[:-1], cell_r_edges[:-1], side="left")
+
+    if np.any(r_hi <= r_lo) or np.any(c_hi <= c_lo):
+        raise RuntimeError(
+            "Terrarium source mosaic does not cover all requested output cells "
+            "(refusing to silently repeat edge elevations)"
+        )
+
+    h_max = np.empty((mosaic_hae.shape[0], cols), dtype=np.float64)
+    for c in range(cols):
+        h_max[:, c] = mosaic_hae[:, c_lo[c] : c_hi[c]].max(axis=1)
+
+    grid_hae = np.empty((rows, cols), dtype=np.float64)
+    for r in range(rows):
+        grid_hae[r, :] = h_max[r_lo[r] : r_hi[r], :].max(axis=0)
+
+    if water_mask is not None:
+        if water_mask.shape != (rows, cols):
+            raise ValueError(f"Water mask shape {water_mask.shape} != Terrarium grid {(rows, cols)}")
+        # Sea surface is 0 m MSL => HAE >= max geoid undulation across each masked water cell.
+        gh_max = np.empty((geoid_px_max.shape[0], cols), dtype=np.float64)
+        for c in range(cols):
+            gh_max[:, c] = geoid_px_max[:, c_lo[c] : c_hi[c]].max(axis=1)
+        g_cell_max = np.empty((rows, cols), dtype=np.float64)
+        for r in range(rows):
+            g_cell_max[r, :] = gh_max[r_lo[r] : r_hi[r], :].max(axis=0)
+        grid_hae = np.where(water_mask, np.maximum(grid_hae, g_cell_max), grid_hae)
+
+    return grid_hae
+
+
+# ---- Core MGT1 v2 encoder (MED + Slope + SPARSE_FIX + DCT_GUARD) -----------------------------
+
+
+def _med_residuals_blocks(blocks: np.ndarray, has_base: bool) -> np.ndarray:
+    """Compute exact integer MED-DPCM residuals for blocks of shape (N, B, B) -> int32 (N, B, B)."""
     blk = blocks.astype(np.int32)
     res = np.zeros_like(blk, dtype=np.int32)
-    # Row 0: pred = west
+    if has_base:
+        res[:, 0, 0] = blk[:, 0, 0]
     if blk.shape[2] > 1:
         res[:, 0, 1:] = blk[:, 0, 1:] - blk[:, 0, :-1]
-    # Col 0: pred = north
     if blk.shape[1] > 1:
         res[:, 1:, 0] = blk[:, 1:, 0] - blk[:, :-1, 0]
-    # Interior: MED(W, N, NW)
     if blk.shape[1] > 1 and blk.shape[2] > 1:
         w = blk[:, 1:, :-1]
         n = blk[:, :-1, 1:]
@@ -528,6 +1121,84 @@ def _med_residuals_blocks(blocks: np.ndarray) -> np.ndarray:
         pred = np.where(nw >= mx, mn, np.where(nw <= mn, mx, w + n - nw))
         res[:, 1:, 1:] = blk[:, 1:, 1:] - pred
     return res
+
+
+def _slope_residuals_blocks(blocks: np.ndarray, has_base: bool) -> np.ndarray:
+    """Compute exact integer 6-neighbor slope residuals matching terrain_slope_pred() bit-for-bit."""
+    blk = blocks.astype(np.int32)
+    b = blk.shape[1]
+    res = np.zeros_like(blk, dtype=np.int32)
+    if has_base:
+        res[:, 0, 0] = blk[:, 0, 0]
+    if b > 1:
+        res[:, 0, 1] = blk[:, 0, 1] - blk[:, 0, 0]
+        res[:, 1, 0] = blk[:, 1, 0] - blk[:, 0, 0]
+    if b > 2:
+        res[:, 0, 2:] = blk[:, 0, 2:] - (2 * blk[:, 0, 1:-1] - blk[:, 0, :-2])
+        res[:, 2:, 0] = blk[:, 2:, 0] - (2 * blk[:, 1:-1, 0] - blk[:, :-2, 0])
+    if b == 2:
+        res[:, 1, 1] = blk[:, 1, 1] - (blk[:, 1, 0] + blk[:, 0, 1] - blk[:, 0, 0])
+    elif b > 2:
+        w = blk[:, 1:, :-1]
+        n = blk[:, :-1, 1:]
+        nw = blk[:, :-1, :-1]
+        nn = np.empty_like(n)
+        nn[:, 0, :] = n[:, 0, :] + nw[:, 0, :] - w[:, 0, :]
+        nn[:, 1:, :] = blk[:, :-2, 1:]
+
+        ww = np.empty_like(w)
+        ne = np.empty_like(n)
+        ne[:, :, :-1] = blk[:, :-1, 2:]
+        ww[:, :, 0] = w[:, :, 0] - (ne[:, :, 0] - n[:, :, 0])
+        ww[:, :, 1:] = blk[:, 1:, :-2]
+        ne[:, :, -1] = n[:, :, -1] + (w[:, :, -1] - ww[:, :, -1])
+
+        num = 2 * n - nw - nn - ww + ne
+        corr = np.where(num >= 0, (num + 2) >> 2, -((-num + 2) >> 2))
+        res[:, 1:, 1:] = blk[:, 1:, 1:] - (w + corr)
+    return res
+
+
+def _build_dct_basis_f32(b: int) -> np.ndarray:
+    """Build exact float32 Chebyshev DCT-II basis T[k, i] matching terrain_fill_cos_n()."""
+    if b not in (15, 30):
+        raise ValueError(f"DCT basis only defined for B in (15, 30), got {b}")
+    t = np.empty((b, b), dtype=np.float32)
+    f32 = np.float32
+    two = f32(2.0)
+    for i in range(b):
+        if b == 30:
+            c1 = _COS1_30[i] if i < 15 else f32(-_COS1_30[29 - i])
+        else:
+            if i < 7:
+                c1 = _COS1_15[i]
+            elif i == 7:
+                c1 = f32(0.0)
+            else:
+                c1 = f32(-_COS1_15[14 - i])
+        two_c1 = f32(two * c1)
+        prev = f32(1.0)
+        cur = c1
+        t[0, i] = _INV_SQRT2_F32
+        t[1, i] = c1
+        for k in range(2, b):
+            nxt = f32(f32(two_c1 * cur) - prev)
+            prev = cur
+            cur = nxt
+            t[k, i] = cur
+    return t
+
+
+def _antidiag_order(b: int) -> tuple[np.ndarray, np.ndarray]:
+    vs: list[int] = []
+    us: list[int] = []
+    for d in range(2 * b - 1):
+        v0 = 0 if d < b else d - (b - 1)
+        v1 = d if d < b else b - 1
+        for v in range(v0, v1 + 1):
+            vs.append(v)
+            us.append(d - v)
+    return np.asarray(vs, dtype=np.int32), np.asarray(us, dtype=np.int32)
 
 
 def _best_urice_k(vals: np.ndarray) -> int:
@@ -545,10 +1216,124 @@ def _best_urice_k(vals: np.ndarray) -> int:
 
 
 def _ueg0_bits_arr(u: np.ndarray) -> np.ndarray:
-    # Bit length of ueg0(u) = 2 * floor(log2(u + 1)) + 1
     vp = u.astype(np.int64) + 1
     z = np.floor(np.log2(vp)).astype(np.int64)
     return 2 * z + 1
+
+
+def _urice_bitlen(u: int, k: int) -> int:
+    return (u >> k) + 1 + k
+
+
+def _sparse_encode_stream(vec: np.ndarray) -> tuple[int, np.ndarray, np.ndarray] | None:
+    """Compute exact sparse bit length and (gaps, vals) for 1D int32 vector; None if |v| > 4095."""
+    nz_pos = np.flatnonzero(vec)
+    if nz_pos.size == 0:
+        return 0, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+    vals = vec[nz_pos]
+    av = np.abs(vals)
+    if int(av.max()) > MAX_SPARSE_MAG:
+        return None
+    gaps = np.empty_like(nz_pos)
+    gaps[0] = nz_pos[0]
+    if nz_pos.size > 1:
+        gaps[1:] = np.diff(nz_pos) - 1
+    bits = int(_ueg0_bits_arr(gaps).sum() + _ueg0_bits_arr(av - 1).sum() + vals.size)
+    return bits, gaps.astype(np.int32), vals.astype(np.int32)
+
+
+def _eval_dpcm_costs(
+    res_flat: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[int, tuple[np.ndarray, np.ndarray]]]:
+    """Evaluate best DPCM (SPARSE vs RICE) bit length per block (includes 2-bit mode + 1-bit enc)."""
+    n_blocks, n_res = res_flat.shape
+    if n_res == 0:
+        return (
+            np.zeros(n_blocks, dtype=np.int64),
+            np.zeros(n_blocks, dtype=np.int8),
+            np.zeros(n_blocks, dtype=np.int32),
+            {},
+        )
+    res_zz = np.where(res_flat >= 0, res_flat << 1, (-res_flat << 1) - 1).astype(np.int64)
+    if int(res_zz.max()) > MAX_URICE:
+        raise ValueError(f"DPCM residual zigzag {int(res_zz.max())} exceeds MAX_URICE={MAX_URICE}")
+
+    best_rice_bits = np.full(n_blocks, 1 << 60, dtype=np.int64)
+    best_rice_k = np.zeros(n_blocks, dtype=np.int32)
+    for k in range(MAX_K + 1):
+        cost = 7 + ((res_zz >> k) + (1 + k)).sum(axis=1)
+        better = cost < best_rice_bits
+        best_rice_bits = np.where(better, cost, best_rice_bits)
+        best_rice_k = np.where(better, k, best_rice_k)
+
+    is_zero = np.all(res_flat == 0, axis=1)
+    max_abs = np.abs(res_flat).max(axis=1)
+    nnz = np.count_nonzero(res_flat, axis=1)
+
+    best_bits = best_rice_bits.copy()
+    enc_type = np.ones(n_blocks, dtype=np.int8)
+    best_bits[is_zero] = 0
+    enc_type[is_zero] = -1
+
+    sparse_map: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    cands = np.flatnonzero((~is_zero) & (max_abs <= MAX_SPARSE_MAG) & ((nnz * 3 + 3) < best_rice_bits))
+    for bi in cands:
+        res_sp = _sparse_encode_stream(res_flat[bi])
+        if res_sp is None:
+            continue
+        sbits = 3 + res_sp[0]
+        if sbits < int(best_bits[bi]):
+            best_bits[bi] = sbits
+            enc_type[bi] = 0
+            sparse_map[int(bi)] = (res_sp[1], res_sp[2])
+
+    return best_bits, enc_type, best_rice_k, sparse_map
+
+
+def _compute_guard_fixes(
+    base_surf: np.ndarray,
+    hae_f64: np.ndarray,
+    q_step_m: float,
+    quant_mode: str,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Compute exact half-step sparse guard fixes for a (B, B) block against exact float64 HAE."""
+    f32 = np.float32
+    gstep = f32(0.5 * q_step_m)
+    margin = min(0.01, 0.05 * q_step_m)
+    if quant_mode == "ceil":
+        lo_g = margin
+        hi_g = q_step_m - margin
+        shift = 0.5 * q_step_m
+    else:
+        lo_g = -0.5 * q_step_m + margin
+        hi_g = 0.5 * q_step_m - margin
+        shift = 0.0
+
+    err = base_surf.astype(np.float64) - hae_f64
+    bad = (err < lo_g) | (err > hi_g)
+    if not np.any(bad):
+        return np.zeros(base_surf.size, dtype=np.int32), base_surf, True
+
+    dq = np.zeros(base_surf.shape, dtype=np.int32)
+    b_err = err[bad]
+    b_rec = base_surf[bad].astype(np.float64)
+    b_h = hae_f64[bad]
+    raw_dq = np.rint((b_h + shift - b_rec) / float(gstep)).astype(np.int32)
+    raw_dq = np.where(raw_dq == 0, np.where(b_err < lo_g, 1, -1), raw_dq)
+
+    # Exact float32 check & 1-step polish against float64 true HAE.
+    cand = (base_surf[bad] + raw_dq.astype(np.float32) * gstep).astype(np.float64) - b_h
+    raw_dq = np.where(cand < lo_g, raw_dq + 1, np.where(cand > hi_g, raw_dq - 1, raw_dq))
+    if quant_mode == "ceil":
+        rec_chk = (base_surf[bad] + raw_dq.astype(np.float32) * gstep).astype(np.float64)
+        raw_dq = np.where(rec_chk < b_h, raw_dq + 1, raw_dq)
+
+    if int(np.abs(raw_dq).max()) > MAX_SPARSE_MAG:
+        return np.zeros(base_surf.size, dtype=np.int32), base_surf, False
+
+    dq[bad] = raw_dq
+    rec_out = base_surf + dq.astype(np.float32) * gstep
+    return dq.reshape(-1), rec_out, True
 
 
 def encode_hae_grid(
@@ -558,14 +1343,17 @@ def encode_hae_grid(
     span_e7: int,
     q_step_mm: int = 2000,
     quant_mode: str = "ceil",
-    block_size: int = 15,
+    block_size: int = 30,
     sub_stride: int = 4,
     include_bmax: bool = True,
     max_pooled: bool = False,
+    base_meta: dict[str, int] | None = None,
+    base_q: np.ndarray | None = None,
+    q_dct_mm: int = 0,
 ) -> tuple[bytes, np.ndarray, EncodeStats]:
-    """Quantize and encode a 2D WGS84 HAE grid (metres) into MGT1 binary bytes.
+    """Quantize and encode a 2D WGS84 HAE grid (metres) into MGT1 v2 binary bytes.
 
-    Returns (mgt_bytes, q_grid_int16, EncodeStats).
+    Returns (mgt_bytes, decoded_hae_m_float32, EncodeStats).
     """
     if hae_m.ndim != 2:
         raise ValueError(f"Expected 2D HAE grid, got shape {hae_m.shape}")
@@ -582,6 +1370,8 @@ def encode_hae_grid(
         raise ValueError(f"sub_stride must be in [1, 255], got {sub_stride}")
     if q_step_mm < 1 or q_step_mm > 1_000_000:
         raise ValueError(f"q_step_mm must be in [1, 1000000], got {q_step_mm}")
+    if q_dct_mm < 0 or q_dct_mm > 1_000_000:
+        raise ValueError(f"q_dct_mm must be in [0, 1000000], got {q_dct_mm}")
     if span_e7 < 1 or span_e7 > 1_800_000_000:
         raise ValueError(f"span_e7 out of range: {span_e7}")
     if lat_south_e7 < -900_000_000 or lat_south_e7 + span_e7 > 900_000_000:
@@ -591,21 +1381,18 @@ def encode_hae_grid(
     if quant_mode not in ("ceil", "nearest"):
         raise ValueError(f"Unsupported quant_mode={quant_mode!r}")
 
-    q_step_m = float(q_step_mm) * 1e-3
-    scaled = hae_m.astype(np.float64) / q_step_m
-    if quant_mode == "ceil":
-        # Tiny epsilon avoids bumping exact float32 multiples like 20.00000000001 up by 1 step
-        q_f64 = np.ceil(scaled - 1e-9)
-    else:
-        q_f64 = np.rint(scaled)
+    has_base = base_meta is not None
+    if has_base and base_q is None:
+        raise ValueError("base_q is required when base_meta is provided")
 
-    q_min = int(q_f64.min())
-    q_max = int(q_f64.max())
-    if q_min < -32768 or q_max > 32767:
-        raise ValueError(
-            f"Quantized elevations [{q_min}, {q_max}] overflow int16_t (increase --quant-m)"
-        )
-    q_grid = q_f64.astype(np.int16)
+    use_dct = (q_dct_mm > 0) and (block_size in (15, 30))
+    if not use_dct:
+        q_dct_mm = 0
+
+    f32 = np.float32
+    hae_f64 = hae_m.astype(np.float64)
+    q_step_m = float(q_step_mm) * 1e-3
+    q_step_f32 = f32(q_step_m)
 
     b = block_size
     nt_r = rows // b
@@ -613,94 +1400,227 @@ def encode_hae_grid(
     sub_count = (nt_c + sub_stride - 1) // sub_stride
     n_blocks = nt_r * nt_c
 
-    # Reshape into (nt_r, nt_c, b, b) -> (n_blocks, b, b)
-    blocks = q_grid.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
-    res_3d = _med_residuals_blocks(blocks)
-    res_flat = res_3d.reshape(n_blocks, b * b)[:, 1:]  # (n_blocks, b*b - 1)
-
-    dcs = blocks[:, 0, 0].astype(np.int32)
-    bmax_deltas = blocks.reshape(n_blocks, b * b).max(axis=1).astype(np.int32) - dcs
-
-    # Compute DC deltas resetting at each checkpoint along every block row
-    dcs_2d = dcs.reshape(nt_r, nt_c)
-    dc_diffs_2d = np.empty_like(dcs_2d)
-    for tc in range(nt_c):
-        if tc % sub_stride == 0:
-            dc_diffs_2d[:, tc] = dcs_2d[:, tc]
+    if has_base:
+        pred_surf = compute_base_pred_surface(
+            base_meta, base_q, lat_south_e7, lon_west_e7, span_e7, rows, cols
+        )
+        diff_f64 = hae_f64 - pred_surf.astype(np.float64)
+        scaled = diff_f64 / q_step_m
+        if quant_mode == "ceil":
+            q_f64 = np.ceil(scaled - 1e-9)
         else:
-            dc_diffs_2d[:, tc] = dcs_2d[:, tc] - dcs_2d[:, tc - 1]
-    dc_diffs = dc_diffs_2d.reshape(n_blocks)
-    dc_zz = np.where(dc_diffs >= 0, dc_diffs << 1, (-dc_diffs << 1) - 1)
-    if int(dc_zz.max()) > MAX_URICE:
-        raise ValueError(f"DC delta zigzag {int(dc_zz.max())} exceeds MAX_URICE={MAX_URICE}")
-
-    k_dc = _best_urice_k(dc_zz)
-    k_max = _best_urice_k(bmax_deltas) if include_bmax else 0
-
-    # Vectorized per-block mode selection:
-    #   mode = -1 : CONST  (ac_bits = 0, all residuals == 0)
-    #   mode =  0 : SPARSE (1-bit mode + ueg0(gap) + ueg0(|e|-1) + sign)
-    #   mode =  1 : RICE   (1-bit mode + 4-bit k + Rice(k) for all b*b - 1 residuals)
-    res_zz = np.where(res_flat >= 0, res_flat << 1, (-res_flat << 1) - 1).astype(np.int64)
-    if res_zz.size and int(res_zz.max()) > MAX_URICE:
-        raise ValueError(f"MED residual zigzag {int(res_zz.max())} exceeds MAX_URICE={MAX_URICE}")
-
-    # Optimal Rice bit cost per block across k in [0..MAX_K]
-    n_ac = b * b - 1
-    if n_ac > 0:
-        best_rice_bits = np.full(n_blocks, 1 << 60, dtype=np.int64)
-        best_rice_k = np.zeros(n_blocks, dtype=np.int32)
-        for k in range(MAX_K + 1):
-            cost = 5 + ((res_zz >> k) + (1 + k)).sum(axis=1)
-            better = cost < best_rice_bits
-            best_rice_bits = np.where(better, cost, best_rice_bits)
-            best_rice_k = np.where(better, k, best_rice_k)
-
-        is_const = np.all(res_flat == 0, axis=1)
-        abs_res = np.abs(res_flat)
-        max_abs = abs_res.max(axis=1)
-        nnz = np.count_nonzero(res_flat, axis=1)
+            q_f64 = np.rint(scaled)
+        q_min_chk, q_max_chk = int(q_f64.min()), int(q_f64.max())
+        if q_min_chk < -32768 or q_max_chk > 32767:
+            raise ValueError(f"Residual quantized deltas [{q_min_chk}, {q_max_chk}] overflow int16_t")
+        q_grid = q_f64.astype(np.int16)
+        rec_dpcm = pred_surf + q_grid.astype(np.float32) * q_step_f32
+        if quant_mode == "ceil":
+            under = rec_dpcm.astype(np.float64) < hae_f64
+            if np.any(under):
+                q_grid = np.where(under, q_grid.astype(np.int32) + 1, q_grid.astype(np.int32)).astype(np.int16)
+                rec_dpcm = pred_surf + q_grid.astype(np.float32) * q_step_f32
     else:
-        best_rice_bits = np.zeros(n_blocks, dtype=np.int64)
-        best_rice_k = np.zeros(n_blocks, dtype=np.int32)
-        is_const = np.ones(n_blocks, dtype=bool)
-        max_abs = np.zeros(n_blocks, dtype=np.int32)
-        nnz = np.zeros(n_blocks, dtype=np.int32)
+        pred_surf = None
+        scaled = hae_f64 / q_step_m
+        if quant_mode == "ceil":
+            q_f64 = np.ceil(scaled - 1e-9)
+        else:
+            q_f64 = np.rint(scaled)
+        q_min_chk, q_max_chk = int(q_f64.min()), int(q_f64.max())
+        if q_min_chk < -32768 or q_max_chk > 32767:
+            raise ValueError(
+                f"Quantized elevations [{q_min_chk}, {q_max_chk}] overflow int16_t (increase --quant-m)"
+            )
+        q_grid = q_f64.astype(np.int16)
+        rec_dpcm = q_grid.astype(np.float32) * q_step_f32
+        if quant_mode == "ceil":
+            under = rec_dpcm.astype(np.float64) < hae_f64
+            if np.any(under):
+                q_grid = np.where(under, q_grid.astype(np.int32) + 1, q_grid.astype(np.int32)).astype(np.int16)
+                rec_dpcm = q_grid.astype(np.float32) * q_step_f32
 
-    # Compute exact SPARSE bit lengths for non-const candidate blocks (only blocks where sparse
-    # has a realistic chance of beating Rice: max_abs <= 4095 and nnz * 3 + 1 < best_rice_bits).
-    mode_arr = np.ones(n_blocks, dtype=np.int8)  # default RICE
-    ac_bits_arr = best_rice_bits.copy()
-    mode_arr[is_const] = -1
-    ac_bits_arr[is_const] = 0
+    q_blocks = q_grid.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
+    hae_blocks = hae_f64.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
+    rec_blocks = rec_dpcm.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b).copy()
+    if pred_surf is not None:
+        pred_blocks = pred_surf.reshape(nt_r, b, nt_c, b).transpose(0, 2, 1, 3).reshape(n_blocks, b, b)
+    else:
+        pred_blocks = None
 
-    sparse_cands = np.flatnonzero(
-        (~is_const) & (max_abs <= MAX_SPARSE_MAG) & ((nnz * 3 + 1) < best_rice_bits)
-    )
-    sparse_entries: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    for bi in sparse_cands:
-        row_res = res_flat[bi]
-        nz_pos = np.flatnonzero(row_res)
-        # Gaps: first gap is nz_pos[0], subsequent gaps are diff(nz_pos) - 1
-        gaps = np.empty_like(nz_pos)
-        gaps[0] = nz_pos[0]
-        if nz_pos.size > 1:
-            gaps[1:] = np.diff(nz_pos) - 1
-        vals = row_res[nz_pos]
-        sbits = 1 + int(_ueg0_bits_arr(gaps).sum() + _ueg0_bits_arr(np.abs(vals) - 1).sum() + vals.size)
-        if sbits < int(best_rice_bits[bi]):
-            mode_arr[bi] = 0
-            ac_bits_arr[bi] = sbits
-            sparse_entries[int(bi)] = (gaps, vals)
+    res_med_3d = _med_residuals_blocks(q_blocks, has_base)
+    res_slp_3d = _slope_residuals_blocks(q_blocks, has_base)
+    if has_base:
+        res_med_flat = res_med_3d.reshape(n_blocks, b * b)
+        res_slp_flat = res_slp_3d.reshape(n_blocks, b * b)
+    else:
+        res_med_flat = res_med_3d.reshape(n_blocks, b * b)[:, 1:]
+        res_slp_flat = res_slp_3d.reshape(n_blocks, b * b)[:, 1:]
 
-    k_ac = _best_urice_k(ac_bits_arr)
+    med_bits, med_enc, med_k, med_sp = _eval_dpcm_costs(res_med_flat)
+    slp_bits, slp_enc, slp_k, slp_sp = _eval_dpcm_costs(res_slp_flat)
 
-    # Emit bitstream + checkpoint table
+    chosen_mode = np.where(med_bits == 0, -1, MODE_DPCM_MED).astype(np.int8)
+    best_bits = med_bits.copy()
+    use_slope = (slp_bits > 0) & (slp_bits < best_bits)
+    chosen_mode = np.where(use_slope, MODE_DPCM_SLOPE, chosen_mode)
+    best_bits = np.where(use_slope, slp_bits, best_bits)
+
+    sparse_fix_payloads: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    dct_payloads: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = {}
+
+    margin = min(0.01, 0.05 * q_step_m)
+    if quant_mode == "ceil":
+        lo_g, hi_g, shift_m = margin, q_step_m - margin, 0.5 * q_step_m
+    else:
+        lo_g, hi_g, shift_m = -0.5 * q_step_m + margin, 0.5 * q_step_m - margin, 0.0
+
+    is_skip = np.zeros(n_blocks, dtype=bool)
+    if has_base:
+        assert pred_blocks is not None
+        err0 = pred_blocks.astype(np.float64) - hae_blocks
+        bad0 = (err0 < lo_g) | (err0 > hi_g)
+        bad_cnt = bad0.reshape(n_blocks, b * b).sum(axis=1)
+        is_skip = bad_cnt == 0
+        if np.any(is_skip):
+            chosen_mode[is_skip] = -1
+            best_bits[is_skip] = 0
+            rec_blocks[is_skip] = pred_blocks[is_skip]
+
+        sp_cands = np.flatnonzero((~is_skip) & ((bad_cnt * 3 + 2) < best_bits))
+        for bi in sp_cands:
+            dq_flat, rec_sp, ok = _compute_guard_fixes(
+                pred_blocks[bi], hae_blocks[bi], q_step_m, quant_mode
+            )
+            if not ok:
+                continue
+            sp_enc = _sparse_encode_stream(dq_flat)
+            if sp_enc is None:
+                continue
+            sbits = 2 + sp_enc[0]
+            if sbits < int(best_bits[bi]):
+                best_bits[bi] = sbits
+                chosen_mode[bi] = MODE_SPARSE_FIX
+                sparse_fix_payloads[int(bi)] = (sp_enc[1], sp_enc[2])
+                rec_blocks[bi] = rec_sp
+
+    if use_dct:
+        t_mat = _build_dct_basis_f32(b)
+        ad_v, ad_u = _antidiag_order(b)
+        q_dct_m = float(q_dct_mm) * 1e-3
+        fwd_scale = 2.0 / float(b)
+        inv_scale_f32 = f32(f32(q_dct_m) * f32(2.0 / float(b)))
+        t_mat_t = t_mat.T.copy()
+
+        dct_cands = np.flatnonzero((chosen_mode != -1) & (best_bits > 16))
+        if dct_cands.size > 0:
+            if has_base:
+                assert pred_blocks is not None
+                base_c = pred_blocks[dct_cands]
+            else:
+                dc_c = q_blocks[dct_cands, 0, 0].astype(np.float32) * q_step_f32
+                base_c = np.broadcast_to(dc_c[:, None, None], (dct_cands.size, b, b))
+
+            dblk = (hae_blocks[dct_cands] + shift_m - base_c.astype(np.float64)).astype(np.float32)
+            # 2-step einsum avoids macOS Accelerate float32 matmul spurious FPE warnings.
+            tmp_f = np.einsum("ij,njk->nik", t_mat, dblk)
+            coef = np.einsum("nik,lk->nil", tmp_f, t_mat) * f32(fwd_scale)
+            qc_all = np.rint(coef.astype(np.float64) / q_dct_m).astype(np.int32)
+            tmp_i = np.einsum("ij,njk->nik", t_mat_t, qc_all.astype(np.float32) * inv_scale_f32)
+            add_all = np.einsum("nik,kl->nil", tmp_i, t_mat)
+
+            for idx_c, bi in enumerate(dct_cands):
+                qc_blk = qc_all[idx_c]
+                qc_ad = qc_blk[ad_v, ad_u]
+                if not np.any(qc_ad):
+                    continue
+                c_sp = _sparse_encode_stream(qc_ad)
+                if c_sp is None:
+                    continue
+                dct_bits, c_gaps, c_vals = c_sp
+                if 3 + dct_bits >= int(best_bits[bi]):
+                    continue
+                dct_surf = base_c[idx_c] + add_all[idx_c]
+                dq_flat, rec_dct, ok = _compute_guard_fixes(
+                    dct_surf, hae_blocks[bi], q_step_m, quant_mode
+                )
+                if not ok:
+                    continue
+                o_sp = _sparse_encode_stream(dq_flat)
+                if o_sp is None:
+                    continue
+                out_bits, o_gaps, o_vals = o_sp
+                has_out = o_vals.size > 0
+                if has_out:
+                    total_dct_bits = 3 + _urice_bitlen(dct_bits, 8) + dct_bits + out_bits
+                else:
+                    total_dct_bits = 3 + dct_bits
+                if total_dct_bits < int(best_bits[bi]):
+                    best_bits[bi] = total_dct_bits
+                    chosen_mode[bi] = MODE_DCT_GUARD
+                    dct_payloads[int(bi)] = (c_gaps, c_vals, o_gaps, o_vals, dct_bits)
+                    rec_blocks[bi] = rec_dct
+
+    rec_hae = rec_blocks.reshape(nt_r, nt_c, b, b).transpose(0, 2, 1, 3).reshape(rows, cols)
+    tile_min_q = int(math.floor(float(rec_hae.min()) / q_step_m + 1e-9))
+    tile_max_q = int(math.ceil(float(rec_hae.max()) / q_step_m - 1e-9))
+    if f32(tile_max_q) * q_step_f32 < f32(rec_hae.max()):
+        tile_max_q += 1
+    tile_min_q = max(-32768, min(32767, tile_min_q))
+    tile_max_q = max(tile_min_q, min(32767, tile_max_q))
+
+    dcs = np.zeros(n_blocks, dtype=np.int32)
+    bmax_deltas = np.zeros(n_blocks, dtype=np.int32)
+    run_diffs = np.zeros(n_blocks, dtype=np.int32)
+    k_dc = 0
+    k_max = 0
+
+    if not has_base:
+        dcs = q_blocks[:, 0, 0].astype(np.int32)
+        dcs_2d = dcs.reshape(nt_r, nt_c)
+        diffs_2d = np.empty_like(dcs_2d)
+        for tc in range(nt_c):
+            diffs_2d[:, tc] = dcs_2d[:, tc] if (tc % sub_stride == 0) else (dcs_2d[:, tc] - dcs_2d[:, tc - 1])
+        run_diffs = diffs_2d.reshape(n_blocks)
+        dc_zz = np.where(run_diffs >= 0, run_diffs << 1, (-run_diffs << 1) - 1)
+        if int(dc_zz.max()) > MAX_URICE:
+            raise ValueError(f"DC delta zigzag {int(dc_zz.max())} exceeds MAX_URICE={MAX_URICE}")
+        k_dc = _best_urice_k(dc_zz)
+        if include_bmax:
+            blk_max_f = rec_blocks.reshape(n_blocks, b * b).max(axis=1)
+            blk_max_q = np.ceil(blk_max_f.astype(np.float64) / q_step_m - 1e-9).astype(np.int32)
+            under_b = (blk_max_q.astype(np.float32) * q_step_f32) < blk_max_f
+            blk_max_q = np.where(under_b, blk_max_q + 1, blk_max_q)
+            blk_max_q = np.maximum(blk_max_q, dcs)
+            bmax_deltas = blk_max_q - dcs
+            k_max = _best_urice_k(bmax_deltas)
+    elif include_bmax:
+        blk_max_f = rec_blocks.reshape(n_blocks, b * b).max(axis=1)
+        blk_max_q = np.ceil(blk_max_f.astype(np.float64) / q_step_m - 1e-9).astype(np.int32)
+        under_b = (blk_max_q.astype(np.float32) * q_step_f32) < blk_max_f
+        blk_max_q = np.clip(np.where(under_b, blk_max_q + 1, blk_max_q), -32768, 32767)
+        bmax_2d = blk_max_q.reshape(nt_r, nt_c)
+        diffs_2d = np.empty_like(bmax_2d)
+        for tc in range(nt_c):
+            diffs_2d[:, tc] = bmax_2d[:, tc] if (tc % sub_stride == 0) else (bmax_2d[:, tc] - bmax_2d[:, tc - 1])
+        run_diffs = diffs_2d.reshape(n_blocks)
+        bm_zz = np.where(run_diffs >= 0, run_diffs << 1, (-run_diffs << 1) - 1)
+        k_dc = _best_urice_k(bm_zz)
+
+    k_ac = _best_urice_k(best_bits)
+
+    res_med_zz = np.where(res_med_flat >= 0, res_med_flat << 1, (-res_med_flat << 1) - 1).astype(np.int64)
+    res_slp_zz = np.where(res_slp_flat >= 0, res_slp_flat << 1, (-res_slp_flat << 1) - 1).astype(np.int64)
+
     bw = BitWriter()
     chk_off = np.zeros(nt_r * sub_count, dtype=np.uint32)
-    n_const = int(np.sum(mode_arr == -1))
-    n_sparse = int(np.sum(mode_arr == 0))
-    n_rice = int(np.sum(mode_arr == 1))
+
+    def _write_sparse_list(gaps: np.ndarray, vals: np.ndarray) -> None:
+        for g, v in zip(gaps.tolist(), vals.tolist()):
+            bw.write_ueg0(g)
+            av = -v if v < 0 else v
+            bw.write_ueg0(av - 1)
+            bw.write_bits(1 if v < 0 else 0, 1)
 
     for tr in range(nt_r):
         row_base = tr * nt_c
@@ -709,32 +1629,57 @@ def encode_hae_grid(
             bi = row_base + tc
             if tc % sub_stride == 0:
                 chk_off[chk_base + (tc // sub_stride)] = bw.bit_pos()
-            bw.write_rice(int(dc_diffs[bi]), k_dc)
-            if include_bmax:
-                bw.write_urice(int(bmax_deltas[bi]), k_max)
-            ab = int(ac_bits_arr[bi])
+            if not has_base:
+                bw.write_rice(int(run_diffs[bi]), k_dc)
+                if include_bmax:
+                    bw.write_urice(int(bmax_deltas[bi]), k_max)
+            elif include_bmax:
+                bw.write_rice(int(run_diffs[bi]), k_dc)
+
+            ab = int(best_bits[bi])
             bw.write_urice(ab, k_ac)
             if ab == 0:
                 continue
+
             start_pos = bw.bit_pos()
-            m = int(mode_arr[bi])
-            if m == 0:
-                bw.write_bits(0, 1)
-                gaps, vals = sparse_entries[bi]
-                for g, v in zip(gaps.tolist(), vals.tolist()):
-                    bw.write_ueg0(g)
-                    av = -v if v < 0 else v
-                    bw.write_ueg0(av - 1)
-                    bw.write_bits(1 if v < 0 else 0, 1)
+            m = int(chosen_mode[bi])
+            if m in (MODE_DPCM_MED, MODE_DPCM_SLOPE):
+                is_slp = m == MODE_DPCM_SLOPE
+                enc = int(slp_enc[bi] if is_slp else med_enc[bi])
+                if enc == 0:
+                    bw.write_bits(m, 3)
+                    gaps, vals = (slp_sp if is_slp else med_sp)[bi]
+                    _write_sparse_list(gaps, vals)
+                else:
+                    k = int(slp_k[bi] if is_slp else med_k[bi])
+                    bw.write_bits(m | (1 << 2) | (k << 3), 7)
+                    zz_row = (res_slp_zz if is_slp else res_med_zz)[bi]
+                    for u in zz_row.tolist():
+                        bw.write_urice(u, k)
+            elif m == MODE_SPARSE_FIX:
+                bw.write_bits(MODE_SPARSE_FIX, 2)
+                gaps, vals = sparse_fix_payloads[bi]
+                _write_sparse_list(gaps, vals)
+            elif m == MODE_DCT_GUARD:
+                c_gaps, c_vals, o_gaps, o_vals, dct_bits = dct_payloads[bi]
+                has_out = 1 if o_vals.size > 0 else 0
+                bw.write_bits(MODE_DCT_GUARD | (has_out << 2), 3)
+                if has_out:
+                    bw.write_urice(dct_bits, 8)
+                c_start = bw.bit_pos()
+                _write_sparse_list(c_gaps, c_vals)
+                if bw.bit_pos() - c_start != dct_bits:
+                    raise RuntimeError(f"Internal DCT bit-length mismatch at block ({tr}, {tc})")
+                if has_out:
+                    _write_sparse_list(o_gaps, o_vals)
             else:
-                k = int(best_rice_k[bi])
-                bw.write_bits(1 | (k << 1), 5)
-                for u in res_zz[bi].tolist():
-                    bw.write_urice(u, k)
+                raise RuntimeError(f"Unknown block mode {m}")
+
             written = bw.bit_pos() - start_pos
             if written != ab:
                 raise RuntimeError(
-                    f"Internal bit-length mismatch at block ({tr}, {tc}): expected {ab}, wrote {written}"
+                    f"Internal bit-length mismatch at block ({tr}, {tc}) mode={m}: "
+                    f"expected {ab}, wrote {written}"
                 )
 
     bit_words_list = bw.finish_words()
@@ -749,6 +1694,8 @@ def encode_hae_grid(
         flags |= FLAG_CEIL_QUANT
     if max_pooled:
         flags |= FLAG_MAX_POOLED
+    if has_base:
+        flags |= FLAG_HAS_BASE
 
     cfg_word = (
         (block_size & 0xFF)
@@ -758,9 +1705,9 @@ def encode_hae_grid(
         | ((k_max & 0x0F) << 24)
         | ((flags & 0x0F) << 28)
     )
-    minmax_word = (q_min & 0xFFFF) | ((q_max & 0xFFFF) << 16)
+    minmax_word = (tile_min_q & 0xFFFF) | ((tile_max_q & 0xFFFF) << 16)
     header = struct.pack(
-        "<IiiIIIIII",
+        "<IiiIIIIIII",
         TERRAIN_MAGIC,
         lat_south_e7,
         lon_west_e7,
@@ -770,6 +1717,7 @@ def encode_hae_grid(
         minmax_word,
         q_step_mm,
         bit_words,
+        q_dct_mm,
     )
     chk_bytes = chk_off.astype("<u4").tobytes()
     bits_bytes = np.asarray(bit_words_list, dtype="<u4").tobytes()
@@ -781,22 +1729,25 @@ def encode_hae_grid(
         block_size=block_size,
         sub_stride=sub_stride,
         q_step_mm=q_step_mm,
+        q_dct_mm=q_dct_mm,
         flags=flags,
         k_dc=k_dc,
         k_ac=k_ac,
         k_max=k_max,
-        tile_min_q=q_min,
-        tile_max_q=q_max,
+        tile_min_q=tile_min_q,
+        tile_max_q=tile_max_q,
         header_bytes=len(header),
         index_bytes=len(chk_bytes),
         payload_bytes=len(bits_bytes),
         total_bytes=len(blob),
-        n_const=n_const,
-        n_sparse=n_sparse,
-        n_rice=n_rice,
+        n_const=int(np.sum(chosen_mode == -1)),
+        n_med=int(np.sum(chosen_mode == MODE_DPCM_MED)),
+        n_slope=int(np.sum(chosen_mode == MODE_DPCM_SLOPE)),
+        n_sparse_fix=int(np.sum(chosen_mode == MODE_SPARSE_FIX)),
+        n_dct_guard=int(np.sum(chosen_mode == MODE_DCT_GUARD)),
         bit_words=bit_words,
     )
-    return blob, q_grid, stats
+    return blob, rec_hae, stats
 
 
 # ---- Atomic publication & C header emission --------------------------------------------------
@@ -831,7 +1782,7 @@ def format_c_header(blob: bytes, symbol: str, stats: EncodeStats, meta: str) -> 
     lines = [
         f"/* Auto-generated by tools/encode_terrain.py ({meta}) */",
         f"/* {stats.rows}x{stats.cols}, B={stats.block_size}, s={stats.sub_stride}, "
-        f"q={stats.q_step_mm}mm, {stats.total_bytes} B ({len(words)} uint32_t words) */",
+        f"q={stats.q_step_mm}mm, q_dct={stats.q_dct_mm}mm, {stats.total_bytes} B ({len(words)} uint32_t words) */",
         f"#ifndef {guard}",
         f"#define {guard}",
         "",
@@ -849,14 +1800,21 @@ def format_c_header(blob: bytes, symbol: str, stats: EncodeStats, meta: str) -> 
 # ---- Optional C decoder self-verification ----------------------------------------------------
 
 
-def verify_with_c_decoder(blob: bytes, q_grid: np.ndarray, hae_m: np.ndarray, quant_mode: str, q_step_mm: int) -> None:
-    """Compile src/terrain.c and verify 100% of decoded blocks + random point/box queries."""
+def verify_with_c_decoder(
+    blob: bytes,
+    rec_hae: np.ndarray,
+    hae_m: np.ndarray,
+    quant_mode: str,
+    q_step_mm: int,
+    base_blob: bytes | None = None,
+) -> None:
+    """Compile src/terrain.c and verify 100% of decoded blocks + random point/block-max queries."""
     cc = shutil.which(os.environ.get("CC", "cc")) or shutil.which("gcc") or shutil.which("clang")
     if cc is None:
         raise RuntimeError("No C compiler found for --verify")
 
     class TerrainHandle(ctypes.Structure):
-        _fields_ = [("opaque", ctypes.c_uint64 * 16)]
+        _fields_ = [("opaque", ctypes.c_uint64 * 24)]
 
     with tempfile.TemporaryDirectory(prefix="mcu_geo_tverify_") as td:
         so = Path(td) / "libterrain.so"
@@ -867,10 +1825,16 @@ def verify_with_c_decoder(blob: bytes, q_grid: np.ndarray, hae_m: np.ndarray, qu
         lib = ctypes.CDLL(str(so))
         lib.mcu_geo_terrain_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
         lib.mcu_geo_terrain_open.restype = ctypes.c_bool
-        lib.mcu_geo_terrain_decode_block.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int16),
+        lib.mcu_geo_terrain_open_with_base.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
-        lib.mcu_geo_terrain_decode_block.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_open_with_base.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_decode_tile.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16)]
+        lib.mcu_geo_terrain_decode_tile.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_decode_block_m.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.mcu_geo_terrain_decode_block_m.restype = ctypes.c_bool
         lib.mcu_geo_terrain_hae_e7_m.argtypes = [
             ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ctypes.c_float),
         ]
@@ -880,44 +1844,72 @@ def verify_with_c_decoder(blob: bytes, q_grid: np.ndarray, hae_m: np.ndarray, qu
         ]
         lib.mcu_geo_terrain_block_max_e7_m.restype = ctypes.c_bool
 
-        words = np.frombuffer(blob, dtype="<u4").copy()  # guaranteed >= 4-byte aligned
-        handle = TerrainHandle()
-        ok = lib.mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(handle))
-        if not ok:
-            raise AssertionError("mcu_geo_terrain_open() rejected freshly encoded tile")
-
-        rows, cols = q_grid.shape
+        words = np.frombuffer(blob, dtype="<u4").copy()
         lat_s, lon_w, span_e7, rc_word, cfg = struct.unpack("<iiIII", blob[4:24])
+        rows, cols = rc_word >> 16, rc_word & 0xFFFF
         b = cfg & 0xFF
+        flags = (cfg >> 28) & 0x0F
+        has_base = (flags & FLAG_HAS_BASE) != 0
         nt_r, nt_c = rows // b, cols // b
-        buf = (ctypes.c_int16 * (b * b))()
-        decoded = np.empty_like(q_grid)
+
+        handle = TerrainHandle()
+        handle_uncached = TerrainHandle()
+        base_handle = TerrainHandle()
+        base_words = None
+        base_cache = None
+
+        if has_base:
+            if base_blob is None:
+                raise ValueError("base_blob is required to verify a HAS_BASE residual tile")
+            base_words = np.frombuffer(base_blob, dtype="<u4").copy()
+            if not lib.mcu_geo_terrain_open(base_words.ctypes.data, base_words.nbytes, ctypes.byref(base_handle)):
+                raise AssertionError("mcu_geo_terrain_open() rejected base tile")
+            b_rc = struct.unpack("<I", base_blob[16:20])[0]
+            b_rows, b_cols = b_rc >> 16, b_rc & 0xFFFF
+            base_cache = np.empty((b_rows, b_cols), dtype=np.int16)
+            if not lib.mcu_geo_terrain_decode_tile(
+                ctypes.byref(base_handle), base_cache.ctypes.data_as(ctypes.POINTER(ctypes.c_int16))
+            ):
+                raise AssertionError("mcu_geo_terrain_decode_tile() failed on base tile")
+            if not lib.mcu_geo_terrain_open_with_base(
+                words.ctypes.data, words.nbytes, ctypes.byref(base_handle),
+                base_cache.ctypes.data, ctypes.byref(handle),
+            ):
+                raise AssertionError("mcu_geo_terrain_open_with_base(cached) rejected residual tile")
+            if not lib.mcu_geo_terrain_open_with_base(
+                words.ctypes.data, words.nbytes, ctypes.byref(base_handle),
+                None, ctypes.byref(handle_uncached),
+            ):
+                raise AssertionError("mcu_geo_terrain_open_with_base(uncached) rejected residual tile")
+        else:
+            if not lib.mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(handle)):
+                raise AssertionError("mcu_geo_terrain_open() rejected freshly encoded tile")
+
+        buf_f = (ctypes.c_float * (b * b))()
+        decoded = np.empty((rows, cols), dtype=np.float32)
         for tr in range(nt_r):
             for tc in range(nt_c):
-                if not lib.mcu_geo_terrain_decode_block(ctypes.byref(handle), tr, tc, buf):
-                    raise AssertionError(f"decode_block({tr}, {tc}) failed")
-                decoded[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b] = np.ctypeslib.as_array(buf).reshape(b, b)
+                if not lib.mcu_geo_terrain_decode_block_m(ctypes.byref(handle), tr, tc, buf_f):
+                    raise AssertionError(f"decode_block_m({tr}, {tc}) failed")
+                decoded[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b] = np.ctypeslib.as_array(buf_f).reshape(b, b)
 
-        if not np.array_equal(decoded, q_grid):
-            diff = np.argwhere(decoded != q_grid)
-            r0, c0 = int(diff[0, 0]), int(diff[0, 1])
-            raise AssertionError(
-                f"Decoded grid mismatch at ({r0}, {c0}): got {decoded[r0, c0]}, expected {q_grid[r0, c0]}"
-            )
+        max_enc_diff = float(np.max(np.abs(decoded.astype(np.float64) - rec_hae.astype(np.float64))))
+        if max_enc_diff > 5e-3:
+            raise AssertionError(f"C decoder diverges from encoder reconstruction by {max_enc_diff:.6f} m")
 
-        # Verify safety error bounds against unquantized HAE grid
         q_step_m = q_step_mm * 1e-3
-        dec_m = decoded.astype(np.float64) * q_step_m
-        err = dec_m - hae_m.astype(np.float64)
+        err = decoded.astype(np.float64) - hae_m.astype(np.float64)
         min_err = float(err.min())
         max_err = float(err.max())
-        if quant_mode == "ceil" and min_err < -1e-5:
+        if quant_mode == "ceil" and min_err < -1e-4:
             raise AssertionError(f"Ceil quantization under-predicted terrain by {-min_err:.6f} m")
+        if quant_mode == "ceil" and max_err > q_step_m + 5e-3:
+            raise AssertionError(f"Ceil quantization exceeded +{q_step_m} m bound: {max_err:.6f} m")
 
-        # Spot-check point and block-max queries across 500 deterministic coordinates
         rng = np.random.default_rng(2026)
         lat_n = lat_s + span_e7
         out_f = ctypes.c_float()
+        out_u = ctypes.c_float()
         bmax_f = ctypes.c_float()
         for _ in range(500):
             r = int(rng.integers(0, rows))
@@ -926,32 +1918,51 @@ def verify_with_c_decoder(blob: bytes, q_grid: np.ndarray, hae_m: np.ndarray, qu
             lon_e7 = lon_w + int((c + 0.5) * span_e7 / cols)
             if not lib.mcu_geo_terrain_hae_e7_m(ctypes.byref(handle), lat_e7, lon_e7, ctypes.byref(out_f)):
                 raise AssertionError(f"hae_e7_m failed at ({lat_e7}, {lon_e7})")
-            exp_m = float(q_grid[r, c]) * q_step_m
-            if abs(out_f.value - exp_m) > 1e-3:
-                raise AssertionError(f"Point query mismatch at ({r}, {c}): {out_f.value} != {exp_m}")
+            if abs(out_f.value - float(decoded[r, c])) > 5e-3:
+                raise AssertionError(f"Point query mismatch at ({r}, {c}): {out_f.value} != {decoded[r, c]}")
+            if has_base:
+                if not lib.mcu_geo_terrain_hae_e7_m(ctypes.byref(handle_uncached), lat_e7, lon_e7, ctypes.byref(out_u)):
+                    raise AssertionError(f"uncached hae_e7_m failed at ({lat_e7}, {lon_e7})")
+                if abs(out_u.value - out_f.value) > 1e-5:
+                    raise AssertionError(f"Cached vs uncached mismatch at ({r}, {c}): {out_f.value} != {out_u.value}")
             if not lib.mcu_geo_terrain_block_max_e7_m(ctypes.byref(handle), lat_e7, lon_e7, ctypes.byref(bmax_f)):
                 raise AssertionError(f"block_max_e7_m failed at ({lat_e7}, {lon_e7})")
             tr, tc = r // b, c // b
-            exp_bmax = float(q_grid[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b].max()) * q_step_m
-            if abs(bmax_f.value - exp_bmax) > 1e-3:
-                raise AssertionError(f"Block max mismatch at ({tr}, {tc}): {bmax_f.value} != {exp_bmax}")
+            blk_max = float(decoded[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b].max())
+            if bmax_f.value + 5e-3 < blk_max:
+                raise AssertionError(f"Block max under-bound at ({tr}, {tc}): {bmax_f.value} < {blk_max}")
 
         print(
-            f"Verified C decoder: 100% of {rows}x{cols} cells exact; "
+            f"Verified C decoder: 100% of {rows}x{cols} cells OK (max enc-dec diff {max_enc_diff:.4f} m); "
             f"HAE error range [{min_err:+.4f}, {max_err:+.4f}] m; 500 point & block-max queries OK"
         )
 
 
-# ---- CLI entrypoint --------------------------------------------------------------------------
+# ---- Resampling helpers & CLI entrypoint -----------------------------------------------------
 
 
-def area_max_pool(grid: np.ndarray, factor: int) -> np.ndarray:
-    if factor == 1:
+def area_max_pool(grid: np.ndarray, factor_r: int, factor_c: int | None = None) -> np.ndarray:
+    fc = factor_r if factor_c is None else factor_c
+    if factor_r == 1 and fc == 1:
         return grid
     r, c = grid.shape
-    if r % factor != 0 or c % factor != 0:
-        raise ValueError(f"Cannot max-pool {r}x{c} by factor {factor}")
-    return grid.reshape(r // factor, factor, c // factor, factor).max(axis=(1, 3))
+    if r % factor_r != 0 or c % fc != 0:
+        raise ValueError(f"Cannot max-pool {r}x{c} by factor ({factor_r}, {fc})")
+    return grid.reshape(r // factor_r, factor_r, c // fc, fc).max(axis=(1, 3))
+
+
+def dted_lon_thin_factor(lat_south_deg: float, span_deg: float) -> int:
+    """DTED Level-2 longitude thinning divisor matching MIL-PRF-89020B latitude bands."""
+    abs_lat = min(abs(lat_south_deg), abs(lat_south_deg + span_deg))
+    if abs_lat >= 80.0:
+        return 6
+    if abs_lat >= 75.0:
+        return 4
+    if abs_lat >= 70.0:
+        return 3
+    if abs_lat >= 50.0:
+        return 2
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -959,25 +1970,51 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lat", type=float, required=True, help="South tile latitude in degrees (e.g. 34.0 or 34.4)")
     ap.add_argument("--lon", type=float, required=True, help="West tile longitude in degrees (e.g. -120.0 or -119.8)")
     ap.add_argument("--tile-deg", choices=("1.0", "0.1"), default="1.0", help="Tile span in degrees (default: 1.0)")
-    ap.add_argument("--posting", choices=("30m", "90m", "300m"), default="30m", help="Cell posting (default: 30m)")
+    ap.add_argument("--posting", choices=("30m", "300m"), default="30m", help="Cell posting (default: 30m)")
 
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--terrarium-dir", type=Path, help="Cache directory for Mapzen Terrarium PNGs (<dir>/<z>/<x>/<y>.png)")
     src.add_argument("--npz", type=Path, help="Pre-stitched 30 m HAE .npz file (key 'hae_30m'; supports 0.1 deg slicing)")
-    src.add_argument("--hgt", type=Path, help="SRTM1/SRTM3 .hgt tile (1 deg x 1 deg)")
+    src.add_argument("--hgt", type=Path, help="SRTM/Skadi/Copernicus .hgt or .hgt.gz tile (1 deg; supports 0.1 deg slicing)")
 
+    ap.add_argument(
+        "--source-datum",
+        choices=("egm96", "egm2008", "wgs84"),
+        default=None,
+        help="Vertical datum of source heights (REQUIRED for --hgt/--terrarium-dir: "
+             "egm96 for SRTM/Mapzen Skadi/Terrarium, egm2008 for Copernicus GLO-30, wgs84 for HAE)",
+    )
+    ap.add_argument(
+        "--geoid-pgm", "--egm2008", dest="geoid_pgm", type=Path, default=None,
+        help="Path to GeographicLib geoid PGM matching --source-datum (e.g. egm96-15.pgm or egm2008-1.pgm)",
+    )
+    ap.add_argument("--egm2008-builtin", action="store_true", help="Use built-in mcu_geo_egm2008_dct32 (only with --source-datum egm2008)")
     ap.add_argument("--fetch-terrarium", action="store_true", help="Download missing Terrarium tiles into --terrarium-dir")
     ap.add_argument("--zoom", type=int, default=13, help="Mapzen Terrarium zoom level (default: 13)")
-    ap.add_argument("--egm2008", type=Path, default=None, help="Path to GeographicLib egm2008-1.pgm (or -5.pgm)")
-    ap.add_argument("--egm2008-builtin", action="store_true", help="Use mcu-geo's built-in mcu_geo_egm2008_dct32 instead of PGM")
-    ap.add_argument("--no-clamp-ocean-zero", action="store_true", help="Keep negative MSL bathymetry instead of clamping to 0 m MSL")
-    ap.add_argument("--save-npz", type=Path, default=None, help="Optional path to cache the stitched 30 m HAE grid as .npz")
 
-    ap.add_argument("--quant-m", type=float, default=2.0, help="Altitude quantization step in metres (default: 2.0)")
+    ap.add_argument(
+        "--void-policy",
+        choices=("error", "fill-hgt", "fill-value"),
+        default="error",
+        help="How to handle void posts (<= -32760 in .hgt; default: error)",
+    )
+    ap.add_argument("--void-fill-hgt", type=Path, default=None, help="Secondary .hgt/.hgt.gz tile for --void-policy fill-hgt")
+    ap.add_argument("--void-fill-m", type=float, default=None, help="Explicit MSL fill height (m) for --void-policy fill-value")
+    ap.add_argument("--water-mask", type=Path, default=None, help="Boolean water mask (.npy/.npz/.png/PGM) clamping water to >=0 m MSL while preserving below-sea-level land")
+    ap.add_argument("--clamp-negative-msl", action="store_true", help="Explicit opt-in: clamp ALL negative MSL heights to 0 m (clamps below-sea-level land too unless --water-mask is given)")
+    ap.add_argument("--save-npz", type=Path, default=None, help="Optional path to cache the converted 30 m HAE grid as .npz")
+
+    ap.add_argument("--quant-m", type=float, default=2.0, help="Altitude quantization step in metres (e.g. 2.0 or 8.0; default: 2.0)")
     ap.add_argument("--quant-mode", choices=("ceil", "nearest"), default="ceil", help="Quantization rounding mode (default: ceil)")
-    ap.add_argument("--block-size", type=int, default=15, help="Block size B in [1, 16] dividing grid dimensions (default: 15)")
+    ap.add_argument("--block-size", type=int, default=30, help="Block size B in [1, 30] dividing grid dimensions (default: 30)")
     ap.add_argument("--sub-stride", type=int, default=4, help="Blocks per checkpoint in [1, 255] (default: 4)")
-    ap.add_argument("--no-block-max", action="store_true", help="Omit inline per-block max delta (disables O(1) block_max)")
+    ap.add_argument("--base-tile", type=Path, default=None, help="Standalone 300 m TAWS .mgt tile for pyramid residual encoding")
+    ap.add_argument("--q-dct-m", type=float, default=None, help="DCT quantization step in metres (default: 1.5*quant_m when --base-tile/--enable-dct)")
+    ap.add_argument("--enable-dct", action="store_true", help="Allow DCT_GUARD mode on standalone tiles")
+    ap.add_argument("--dted-lon-thin", action="store_true", help="Apply conservative DTED-L2 area-max longitude thinning at >=50 deg latitude")
+    bmax_grp = ap.add_mutually_exclusive_group()
+    bmax_grp.add_argument("--no-block-max", action="store_true", help="Omit inline per-block max (default for --base-tile residual tiles)")
+    bmax_grp.add_argument("--include-block-max", action="store_true", help="Include inline per-block max (default for standalone tiles)")
 
     ap.add_argument("--out-bin", type=Path, default=None, help="Output .mgt binary file path")
     ap.add_argument("--out-header", type=Path, default=None, help="Output C header path (static const uint32_t[])")
@@ -989,7 +2026,7 @@ def main(argv: list[str] | None = None) -> int:
     if profile_key not in PROFILES:
         ap.error(
             f"Unsupported profile --tile-deg {args.tile_deg} --posting {args.posting} "
-            f"(supported: 1.0 deg @ 30m/90m/300m, 0.1 deg @ 30m)"
+            f"(supported: 1.0 deg @ 300m/30m, 0.1 deg @ 30m)"
         )
     span_e7, target_n, pool_factor = PROFILES[profile_key]
     lat_s_e7 = int(round(args.lat * 1e7))
@@ -998,14 +2035,13 @@ def main(argv: list[str] | None = None) -> int:
     lon_w = lon_w_e7 * 1e-7
     lat_n = (lat_s_e7 + span_e7) * 1e-7
     lon_e = (lon_w_e7 + span_e7) * 1e-7
-    clamp_ocean = not args.no_clamp_ocean_zero
 
-    # Step 1: obtain 30 m (or target) WGS84 HAE grid
+    # Step 1: obtain 30 m WGS84 HAE grid (converting every valid post BEFORE max-pooling)
     if args.npz is not None:
         npz = np.load(args.npz)
         if "hae_30m" not in npz:
             raise ValueError(f"{args.npz} missing required key 'hae_30m'")
-        hae_src = npz["hae_30m"].astype(np.float32)
+        hae_src = npz["hae_30m"].astype(np.float64)
         src_lat_s = float(npz["lat_south"]) if "lat_south" in npz else math.floor(lat_s + 1e-9)
         src_lon_w = float(npz["lon_west"]) if "lon_west" in npz else math.floor(lon_w + 1e-9)
         src_span_e7 = int(round(float(npz["span_deg"]) * 1e7)) if "span_deg" in npz else 10_000_000
@@ -1015,7 +2051,6 @@ def main(argv: list[str] | None = None) -> int:
         if span_e7 == src_span_e7 and lat_s_e7 == int(round(src_lat_s * 1e7)) and lon_w_e7 == int(round(src_lon_w * 1e7)):
             hae_30m = hae_src
         else:
-            # Slice sub-tile (e.g. 0.1 deg from a cached 1.0 deg 3600x3600 grid)
             src_lat_n_e7 = int(round(src_lat_s * 1e7)) + src_span_e7
             src_lon_w_e7 = int(round(src_lon_w * 1e7))
             r0 = int(round((src_lat_n_e7 - (lat_s_e7 + span_e7)) * src_n / src_span_e7))
@@ -1027,53 +2062,101 @@ def main(argv: list[str] | None = None) -> int:
                 )
             hae_30m = hae_src[r0 : r0 + sub_n, c0 : c0 + sub_n]
     else:
+        if args.source_datum is None:
+            ap.error(
+                "--source-datum {egm96,egm2008,wgs84} is required for --hgt and --terrarium-dir "
+                "(e.g. --source-datum egm96 for SRTM / Mapzen Skadi / Terrarium, "
+                "--source-datum egm2008 for Copernicus GLO-30)"
+            )
+        source_datum = args.source_datum
+        pgm_path = (
+            None
+            if (source_datum == "wgs84" or args.egm2008_builtin)
+            else (args.geoid_pgm or find_default_geoid_pgm(source_datum))
+        )
+        if pgm_path is not None and not pgm_path.exists():
+            raise FileNotFoundError(f"Geoid PGM not found: {pgm_path}")
+
         n_30m = target_n * pool_factor
         if args.terrarium_dir is not None:
             if args.fetch_terrarium:
                 fetch_terrarium_tiles(args.terrarium_dir, lat_s, lat_n, lon_w, lon_e, args.zoom)
-            msl_30m = stitch_terrarium_msl_max(
+            wmask_t = load_water_mask(args.water_mask, (n_30m, n_30m)) if args.water_mask is not None else None
+            hae_30m = stitch_terrarium_hae_max(
                 args.terrarium_dir, lat_s, lat_n, lon_w, lon_e, n_30m, n_30m,
-                zoom=args.zoom, clamp_ocean_zero=clamp_ocean,
+                source_datum=source_datum, pgm_path=pgm_path,
+                use_egm2008_builtin=args.egm2008_builtin, zoom=args.zoom,
+                water_mask=wmask_t, clamp_negative_msl=args.clamp_negative_msl,
             )
         else:
-            if args.tile_deg != "1.0":
-                ap.error("--hgt input requires --tile-deg 1.0")
-            msl_30m = load_srtm_hgt(args.hgt, clamp_ocean_zero=clamp_ocean)
-            if msl_30m.shape[0] < target_n or msl_30m.shape[0] % target_n != 0:
-                raise ValueError(
-                    f"SRTM grid {msl_30m.shape} cannot produce target {target_n}x{target_n}"
-                )
-            n_30m = msl_30m.shape[0]
+            wmask: np.ndarray | None = None
+            if args.water_mask is not None:
+                # Peek shape from primary HGT to validate mask shape cleanly
+                raw_posts, _ = load_srtm_hgt_posts(args.hgt)
+                full_cells = raw_posts.shape[0] - 1
+                sub_cells = full_cells if args.tile_deg == "1.0" else (full_cells // 10)
+                try:
+                    wmask = load_water_mask(args.water_mask, (sub_cells + 1, sub_cells + 1))
+                except ValueError:
+                    wmask = load_water_mask(args.water_mask, (sub_cells, sub_cells))
 
-        pgm_path = None if args.egm2008_builtin else (args.egm2008 or find_default_egm2008_pgm())
-        if pgm_path is not None and not pgm_path.exists():
-            raise FileNotFoundError(f"EGM2008 PGM not found: {pgm_path}")
-        lat_centers = lat_n - (np.arange(n_30m, dtype=np.float64) + 0.5) * ((lat_n - lat_s) / n_30m)
-        lon_centers = lon_w + (np.arange(n_30m, dtype=np.float64) + 0.5) * ((lon_e - lon_w) / n_30m)
-        geoid = evaluate_egm2008_grid(lat_centers, lon_centers, pgm_path)
-        hae_30m = msl_30m + geoid
+            hae_30m = load_hgt_cell_max_hae(
+                args.hgt, lat_s, lat_n, lon_w, lon_e,
+                source_datum=source_datum, pgm_path=pgm_path,
+                use_egm2008_builtin=args.egm2008_builtin,
+                slice_subtile=(args.tile_deg != "1.0"),
+                void_policy=args.void_policy,
+                void_fill_hgt=args.void_fill_hgt,
+                void_fill_m=args.void_fill_m,
+                water_mask=wmask,
+                clamp_negative_msl=args.clamp_negative_msl,
+            )
 
         if args.save_npz is not None:
             args.save_npz.parent.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(
                 args.save_npz,
-                hae_30m=hae_30m,
-                msl_30m=msl_30m,
-                geoid_30m=geoid,
+                hae_30m=hae_30m.astype(np.float32),
                 lat_south=np.float64(lat_s),
                 lon_west=np.float64(lon_w),
                 span_deg=np.float64(span_e7 * 1e-7),
+                source_datum=np.array(source_datum),
             )
 
-    # Step 2: area-max downsample to target posting (preserving terrain-avoidance safety!)
+    # Step 2: area-max downsample to target posting (+ optional DTED-L2 high-lat lon thinning)
     if hae_30m.shape[0] % target_n != 0 or hae_30m.shape[1] % target_n != 0:
         raise ValueError(f"Source grid {hae_30m.shape} is not divisible by target {target_n}x{target_n}")
-    actual_pool = hae_30m.shape[0] // target_n
-    hae_grid = area_max_pool(hae_30m, actual_pool)
+    actual_pool_r = hae_30m.shape[0] // target_n
+    lon_thin = dted_lon_thin_factor(lat_s, span_e7 * 1e-7) if args.dted_lon_thin else 1
+    if (target_n // lon_thin) % args.block_size != 0:
+        lon_thin = 1
+    actual_pool_c = (hae_30m.shape[1] // target_n) * lon_thin
+    hae_grid = area_max_pool(hae_30m, actual_pool_r, actual_pool_c)
 
-    # Step 3: encode to MGT1
+    # Step 3: optional base tile load & MGT1 v2 encode
+    base_blob: bytes | None = None
+    base_meta: dict[str, int] | None = None
+    base_q: np.ndarray | None = None
+    if args.base_tile is not None:
+        base_blob = args.base_tile.read_bytes()
+        base_meta, base_q = decode_standalone_mgt_tile(base_blob)
+
     q_step_mm = int(round(args.quant_m * 1000.0))
-    blob, q_grid, stats = encode_hae_grid(
+    if args.q_dct_m is not None:
+        q_dct_mm = int(round(args.q_dct_m * 1000.0))
+    elif (base_meta is not None or args.enable_dct) and args.block_size in (15, 30):
+        q_dct_mm = int(round(args.quant_m * 1500.0))  # 3.0 m for q=2 m, 12.0 m for q=8 m
+    else:
+        q_dct_mm = 0
+
+    if args.include_block_max:
+        include_bmax = True
+    elif args.no_block_max:
+        include_bmax = False
+    else:
+        include_bmax = base_meta is None
+
+    blob, rec_hae, stats = encode_hae_grid(
         hae_grid,
         lat_south_e7=lat_s_e7,
         lon_west_e7=lon_w_e7,
@@ -1082,22 +2165,28 @@ def main(argv: list[str] | None = None) -> int:
         quant_mode=args.quant_mode,
         block_size=args.block_size,
         sub_stride=args.sub_stride,
-        include_bmax=not args.no_block_max,
-        max_pooled=(actual_pool > 1),
+        include_bmax=include_bmax,
+        max_pooled=(actual_pool_r > 1 or actual_pool_c > 1),
+        base_meta=base_meta,
+        base_q=base_q,
+        q_dct_mm=q_dct_mm,
     )
 
     raw_bytes = stats.rows * stats.cols * 2
     bpp = stats.total_bytes * 8.0 / (stats.rows * stats.cols)
     ratio = raw_bytes / stats.total_bytes
+    kind = "residual" if base_meta is not None else "standalone"
     print(
         f"Encoded [{lat_s:.1f}..{lat_n:.1f}N, {lon_w:.1f}..{lon_e:.1f}E] "
-        f"{args.tile_deg}deg @ {args.posting} ({stats.rows}x{stats.cols}, B={stats.block_size}, "
-        f"s={stats.sub_stride}, q={stats.q_step_mm / 1000:.3g}m {args.quant_mode}):\n"
+        f"{args.tile_deg}deg @ {args.posting} ({kind}, {stats.rows}x{stats.cols}, B={stats.block_size}, "
+        f"s={stats.sub_stride}, q={stats.q_step_mm / 1000:.3g}m {args.quant_mode}, "
+        f"q_dct={stats.q_dct_mm / 1000:.3g}m):\n"
         f"  Size  : {stats.total_bytes:,} B ({stats.total_bytes / 1024:.2f} KiB) "
         f"= {bpp:.3f} bpp ({ratio:.2f}x vs int16 raw {raw_bytes / 1024:.1f} KiB)\n"
         f"  Split : hdr={stats.header_bytes} B, chk={stats.index_bytes:,} B, "
         f"bits={stats.payload_bytes:,} B (k_dc={stats.k_dc}, k_ac={stats.k_ac}, k_max={stats.k_max})\n"
-        f"  Modes : const={stats.n_const:,}, sparse={stats.n_sparse:,}, rice={stats.n_rice:,}\n"
+        f"  Modes : const/skip={stats.n_const:,}, med={stats.n_med:,}, slope={stats.n_slope:,}, "
+        f"sparse_fix={stats.n_sparse_fix:,}, dct_guard={stats.n_dct_guard:,}\n"
         f"  HAE   : [{stats.tile_min_q * q_step_mm / 1000:.1f}, {stats.tile_max_q * q_step_mm / 1000:.1f}] m"
     )
 
@@ -1112,7 +2201,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote C header   : {args.out_header}")
 
     if args.verify:
-        verify_with_c_decoder(blob, q_grid, hae_grid, args.quant_mode, q_step_mm)
+        verify_with_c_decoder(blob, rec_hae, hae_grid, args.quant_mode, q_step_mm, base_blob=base_blob)
 
     return 0
 

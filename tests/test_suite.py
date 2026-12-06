@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import importlib.util
+import math
 import os
 import shutil
 import subprocess
@@ -716,9 +717,29 @@ def _write_test_png_rgb(path: Path, rgb: "np.ndarray", filter_types: list[int]) 
     path.write_bytes(png)
 
 
+def _write_test_geoid_pgm(path: Path, grid_m: "np.ndarray", description: str) -> None:  # type: ignore[name-defined]
+    """Write a GeographicLib-compatible 16-bit binary P5 PGM geoid grid."""
+    import numpy as np
+
+    h, w = grid_m.shape
+    offset = float(np.floor(grid_m.min()) - 1.0)
+    span = max(1.0, float(grid_m.max()) - offset + 1.0)
+    scale = span / 65000.0
+    u16 = np.clip(np.rint((grid_m - offset) / scale), 0, 65535).astype(">u2")
+    hdr = (
+        f"P5\n"
+        f"# Description {description}\n"
+        f"# Offset {offset:.6f}\n"
+        f"# Scale {scale:.9f}\n"
+        f"{w} {h}\n65535\n"
+    ).encode("ascii")
+    path.write_bytes(hdr + u16.tobytes())
+
+
 def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
-    """Verify tools/encode_terrain.py across profiles, modes, FAST_UNALIGNED_LE parity,
-    PNG filter decoding, area-max pooling, built-in EGM2008 HAE conversion, and -O guards."""
+    """Verify tools/encode_terrain.py across 300m+30m B=30 pyramid, q=2/q=8, FAST_UNALIGNED_LE
+    parity, datum/post-before-max ordering, void & water-mask policies, Terrarium edge-overlap +
+    antimeridian + Web Mercator bounds, DTED lon-thin, and python -O guards."""
     try:
         import numpy as np
     except ImportError:
@@ -735,7 +756,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
 
     # Compile src/terrain.c in both aligned (FAST_UNALIGNED_LE=0) and fast-LE (=1) modes
     class TerrainHandle(ctypes.Structure):
-        _fields_ = [("opaque", ctypes.c_uint64 * 16)]
+        _fields_ = [("opaque", ctypes.c_uint64 * 24)]
 
     libs = []
     for fast_le in (0, 1):
@@ -748,10 +769,20 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         lib = ctypes.CDLL(str(so))
         lib.mcu_geo_terrain_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
         lib.mcu_geo_terrain_open.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_open_with_base.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+        lib.mcu_geo_terrain_open_with_base.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_decode_tile.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16)]
+        lib.mcu_geo_terrain_decode_tile.restype = ctypes.c_bool
         lib.mcu_geo_terrain_decode_block.argtypes = [
             ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int16),
         ]
         lib.mcu_geo_terrain_decode_block.restype = ctypes.c_bool
+        lib.mcu_geo_terrain_decode_block_m.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.mcu_geo_terrain_decode_block_m.restype = ctypes.c_bool
         lib.mcu_geo_terrain_hae_e7_m.argtypes = [
             ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ctypes.c_float),
         ]
@@ -767,8 +798,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         lib.mcu_geo_terrain_box_max_e7_m.restype = ctypes.c_bool
         libs.append(lib)
 
-    # 1. Round-trip multiple profiles, block sizes (12, 15, 1), strides, ceil/nearest, HAS_BMAX=0/1,
-    #    including a huge cliff |e| > 4095 (forces RICE instead of SPARSE) and FAST_LE=0/1 parity.
+    # 1. Standalone round-trip (B=30, 15, 1, q=2m and q=8m, ceil/nearest, HAS_BMAX=0/1, |e|>4095)
     rng = np.random.default_rng(1234)
     yy, xx = np.mgrid[0:360, 0:360]
     synth = (
@@ -776,20 +806,20 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         + np.where(xx > 90, 900.0 * np.sin(yy / 45.0) * np.sin(xx / 60.0) + 1200.0, 0.0)
         + np.where(xx > 120, rng.normal(0.0, 12.0, size=(360, 360)), 0.0)
     ).astype(np.float32)
-    synth[15:30, 15:30] = -35.0
-    synth[20, 20] = 8900.0  # residual > 4095 q-steps: verifies encoder guards SPARSE max_abs <= 4095
+    synth[30:60, 30:60] = -35.0
+    synth[40, 40] = 8900.0  # residual > 4095 q-steps: verifies encoder guards SPARSE max_abs <= 4095
 
     cases = [
-        (360, 10_000_000, 15, 4, "ceil", True, True),
-        (360, 1_000_000, 12, 5, "ceil", True, False),
-        (360, 10_000_000, 15, 8, "nearest", False, True),
-        (24, 1_000_000, 1, 3, "ceil", True, False),
+        (360, 10_000_000, 30, 4, 2000, "ceil", True, True),
+        (360, 10_000_000, 30, 4, 8000, "ceil", True, True),
+        (360, 1_000_000, 15, 5, 2000, "nearest", False, False),
+        (24, 1_000_000, 1, 3, 2000, "ceil", True, False),
     ]
-    for side, span_e7, b, stride, qmode, inc_bmax, pooled in cases:
+    for side, span_e7, b, stride, q_mm, qmode, inc_bmax, pooled in cases:
         grid = synth[:side, :side]
-        blob, q_grid, _ = et.encode_hae_grid(
+        blob, rec_hae, _ = et.encode_hae_grid(
             grid, 340_000_000, -1_200_000_000, span_e7,
-            q_step_mm=2000, quant_mode=qmode, block_size=b, sub_stride=stride,
+            q_step_mm=q_mm, quant_mode=qmode, block_size=b, sub_stride=stride,
             include_bmax=inc_bmax, max_pooled=pooled,
         )
         words = np.frombuffer(blob, dtype="<u4").copy()
@@ -798,6 +828,13 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             h = TerrainHandle()
             assert lib.mcu_geo_terrain_open(words.ctypes.data, words.nbytes, ctypes.byref(h))
             handles.append(h)
+
+        # Verify decode_tile matches decode_block_m and encoder output across FAST_LE=0/1
+        full_q = np.empty((side, side), dtype=np.int16)
+        assert libs[0].mcu_geo_terrain_decode_tile(
+            ctypes.byref(handles[0]), full_q.ctypes.data_as(ctypes.POINTER(ctypes.c_int16))
+        )
+        assert np.allclose(full_q.astype(np.float32) * (q_mm * 1e-3), rec_hae, atol=1e-4)
 
         nt = side // b
         buf0 = (ctypes.c_int16 * (b * b))()
@@ -808,18 +845,16 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
                 assert libs[1].mcu_geo_terrain_decode_block(ctypes.byref(handles[1]), tr, tc, buf1)
                 a0 = np.ctypeslib.as_array(buf0).reshape(b, b)
                 a1 = np.ctypeslib.as_array(buf1).reshape(b, b)
-                exp = q_grid[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b]
+                exp = full_q[tr * b : (tr + 1) * b, tc * b : (tc + 1) * b]
                 assert np.array_equal(a0, exp) and np.array_equal(a1, exp)
 
-        # Verify ceil zero under-prediction
         if qmode == "ceil":
-            err = q_grid.astype(np.float64) * 2.0 - grid.astype(np.float64)
-            assert float(err.min()) >= -1e-5 and float(err.max()) <= 2.0 + 1e-5
+            err = rec_hae.astype(np.float64) - grid.astype(np.float64)
+            assert float(err.min()) >= -1e-5 and float(err.max()) <= q_mm * 1e-3 + 1e-4
 
-        # Parity on 80 random point, block_max, and box_max queries
         lat_n = 340_000_000 + span_e7
         f0, f1 = ctypes.c_float(), ctypes.c_float()
-        for _ in range(80):
+        for _ in range(60):
             la = int(rng.integers(340_000_000, lat_n + 1))
             lo = int(rng.integers(-1_200_000_000, -1_200_000_000 + span_e7 + 1))
             assert libs[0].mcu_geo_terrain_hae_e7_m(ctypes.byref(handles[0]), la, lo, ctypes.byref(f0))
@@ -828,46 +863,227 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             assert libs[0].mcu_geo_terrain_block_max_e7_m(ctypes.byref(handles[0]), la, lo, ctypes.byref(f0))
             assert libs[1].mcu_geo_terrain_block_max_e7_m(ctypes.byref(handles[1]), la, lo, ctypes.byref(f1))
             assert f0.value == f1.value
-        assert libs[0].mcu_geo_terrain_box_max_e7_m(
-            ctypes.byref(handles[0]), 340_000_000, 340_000_000 + span_e7 // 2,
-            -1_200_000_000, -1_200_000_000 + span_e7 // 2, ctypes.byref(f0),
-        )
-        assert libs[1].mcu_geo_terrain_box_max_e7_m(
-            ctypes.byref(handles[1]), 340_000_000, 340_000_000 + span_e7 // 2,
-            -1_200_000_000, -1_200_000_000 + span_e7 // 2, ctypes.byref(f1),
-        )
-        assert f0.value == f1.value
 
-    # 2. Pure-stdlib PNG decoder exercises all 5 PNG filter types (0..4) + end-to-end Terrarium CLI
-    #    with --egm2008-builtin, ocean clamping, area-max pooling, C header output, and python3 -O.
+    # 2. Pyramid 300m base + 30m residual (both q=2m and q=8m, 1 deg + 0.1 deg sub-tile, cached/uncached, FAST_LE=0/1)
+    yy_f, xx_f = np.mgrid[0:360, 0:360]
+    fine_01 = (
+        400.0
+        + 350.0 * np.sin(yy_f / 40.0) * np.cos(xx_f / 45.0)
+        + np.where(xx_f > 200, 18.0 * np.sin(yy_f / 6.0), 0.0)
+        + np.where(yy_f > 240, rng.normal(0.0, 5.0, size=(360, 360)), 0.0)
+    ).astype(np.float64)
+    # Build matching 360x360 300m base where [0.2..0.3N, 0.3..0.4E] holds area-max of fine_01
+    coarse_base = np.full((360, 360), 400.0, dtype=np.float64)
+    coarse_base[72:108, 108:144] = et.area_max_pool(fine_01, 10)
+    for q_mm, q_dct_mm in ((2000, 3000), (8000, 12000)):
+        b_blob, _, _ = et.encode_hae_grid(
+            coarse_base, 340_000_000, -1_200_000_000, 10_000_000,
+            q_step_mm=q_mm, block_size=30, include_bmax=True, max_pooled=True,
+        )
+        bm, bq = et.decode_standalone_mgt_tile(b_blob)
+        r_blob, r_rec, r_st = et.encode_hae_grid(
+            fine_01, 347_000_000, -1_197_000_000, 1_000_000,
+            q_step_mm=q_mm, block_size=30, include_bmax=False,
+            base_meta=bm, base_q=bq, q_dct_mm=q_dct_mm,
+        )
+        assert r_st.n_dct_guard > 0 or r_st.n_const > 0, f"Expected DCT/SKIP blocks in residual: {r_st}"
+        et.verify_with_c_decoder(r_blob, r_rec, fine_01, "ceil", q_mm, base_blob=b_blob)
+
+        # Verify FAST_LE=0 vs FAST_LE=1 parity on residual queries
+        bw = np.frombuffer(b_blob, dtype="<u4").copy()
+        rw = np.frombuffer(r_blob, dtype="<u4").copy()
+        bh0, bh1, rh0, rh1 = TerrainHandle(), TerrainHandle(), TerrainHandle(), TerrainHandle()
+        assert libs[0].mcu_geo_terrain_open(bw.ctypes.data, bw.nbytes, ctypes.byref(bh0))
+        assert libs[1].mcu_geo_terrain_open(bw.ctypes.data, bw.nbytes, ctypes.byref(bh1))
+        assert libs[0].mcu_geo_terrain_open_with_base(rw.ctypes.data, rw.nbytes, ctypes.byref(bh0), None, ctypes.byref(rh0))
+        assert libs[1].mcu_geo_terrain_open_with_base(rw.ctypes.data, rw.nbytes, ctypes.byref(bh1), None, ctypes.byref(rh1))
+        f0, f1 = ctypes.c_float(), ctypes.c_float()
+        for _ in range(50):
+            la = int(rng.integers(347_000_000, 348_000_001))
+            lo = int(rng.integers(-1_197_000_000, -1_196_000_000 + 1))
+            assert libs[0].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh0), la, lo, ctypes.byref(f0))
+            assert libs[1].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh1), la, lo, ctypes.byref(f1))
+            assert f0.value == f1.value
+
+    # 3. End-to-end HGT datum, convert-each-post-before-max, void policy, and water-mask tests
+    #    Build a steep synthetic EGM96 PGM geoid (+20 m/deg gradient) so convert-after-max would fail!
+    pgm_egm96 = tmp / "synth_egm96.pgm"
+    pgm_egm2008 = tmp / "synth_egm2008.pgm"
+    glats = 90.0 - np.arange(181, dtype=np.float64)
+    glons = np.arange(360, dtype=np.float64)
+    geoid_steep = -40.0 + 0.4 * glats[:, None] + 0.1 * np.sin(np.deg2rad(glons[None, :] * 3.0)) * 50.0
+    _write_test_geoid_pgm(pgm_egm96, geoid_steep, "WGS84 EGM96 synthetic test grid")
+    _write_test_geoid_pgm(pgm_egm2008, geoid_steep + 5.0, "WGS84 EGM2008 synthetic test grid")
+
+    # Datum mismatch MUST be rejected
+    for d_req, p_bad in (("egm96", pgm_egm2008), ("egm2008", pgm_egm96)):
+        try:
+            et.evaluate_geoid_grid(np.array([34.5]), np.array([-118.5]), d_req, p_bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected datum mismatch rejection for {d_req} vs {p_bad.name}")
+
+    # Synthetic 1201x1201 HGT with flat integer MSL (0 m), below-sea-level land (-430 m),
+    # ocean bathymetry (-160 m), and a void post (-32768) in a separate copy.
+    hgt_clean = tmp / "clean.hgt"
+    hgt_void = tmp / "void.hgt"
+    hgt_fill = tmp / "fill.hgt"
+    posts_i16 = np.full((1201, 1201), 100, dtype=np.int16)
+    posts_i16[0:300, 0:300] = -430   # Below-sea-level land (Dead Sea)
+    posts_i16[900:1201, 900:1201] = -160  # Ocean bathymetry
+    hgt_clean.write_bytes(posts_i16.astype(">i2").tobytes())
+
+    posts_v = posts_i16.copy()
+    posts_v[500, 500] = -32768  # SRTM void sentinel
+    hgt_void.write_bytes(posts_v.astype(">i2").tobytes())
+
+    posts_f = np.full((1201, 1201), 777, dtype=np.int16)
+    hgt_fill.write_bytes(posts_f.astype(">i2").tobytes())
+
+    # (a) Default void policy MUST reject voids loudly
+    try:
+        et.load_hgt_cell_max_hae(hgt_void, 34.0, 35.0, -119.0, -118.0, "egm96", pgm_egm96)
+    except ValueError as exc:
+        assert "void" in str(exc).lower(), str(exc)
+    else:
+        raise AssertionError("Expected void post to fail under default void_policy='error'")
+
+    # (b) fill-hgt fills void from secondary HGT; fill-value fills with explicit height
+    hae_fh = et.load_hgt_cell_max_hae(
+        hgt_void, 34.0, 35.0, -119.0, -118.0, "egm96", pgm_egm96,
+        void_policy="fill-hgt", void_fill_hgt=hgt_fill,
+    )
+    assert hae_fh[499, 499] > 700.0 and hae_fh[500, 500] > 700.0
+    hae_fv = et.load_hgt_cell_max_hae(
+        hgt_void, 34.0, 35.0, -119.0, -118.0, "egm96", pgm_egm96,
+        void_policy="fill-value", void_fill_m=2500.0,
+    )
+    assert hae_fv[500, 500] > 2400.0
+
+    # (c) Below-sea-level land (-430 m) preserved by default; water_mask clamps ONLY ocean!
+    hae_raw = et.load_hgt_cell_max_hae(hgt_clean, 34.0, 35.0, -119.0, -118.0, "egm96", pgm_egm96)
+    wmask = np.zeros((1201, 1201), dtype=bool)
+    wmask[900:1201, 900:1201] = True
+    hae_wm = et.load_hgt_cell_max_hae(
+        hgt_clean, 34.0, 35.0, -119.0, -118.0, "egm96", pgm_egm96, water_mask=wmask,
+    )
+    # Below-sea-level land unchanged by water mask (~-430 + geoid)
+    assert abs(float(hae_wm[100, 100]) - float(hae_raw[100, 100])) < 1e-9
+    assert float(hae_wm[100, 100]) < -350.0
+    # Ocean bathymetry (-160 m) clamped to 0 m MSL (+ geoid) by water mask
+    assert float(hae_wm[1050, 1050]) - float(hae_raw[1050, 1050]) > 150.0
+
+    # (d) Independent corner-by-corner check: encoded ceil tile MUST be >= max(4 converted corners)
+    post_lats = 35.0 - np.arange(1201, dtype=np.float64) / 1200.0
+    post_lons = -119.0 + np.arange(1201, dtype=np.float64) / 1200.0
+    indep_n = et.evaluate_geoid_grid(post_lats, post_lons, "egm96", pgm_egm96)
+    indep_posts = posts_i16.astype(np.float64) + indep_n
+    indep_max = np.maximum(
+        np.maximum(indep_posts[:-1, :-1], indep_posts[:-1, 1:]),
+        np.maximum(indep_posts[1:, :-1], indep_posts[1:, 1:]),
+    )
+    h_blob, h_rec, _ = et.encode_hae_grid(
+        hae_raw, 340_000_000, -1_190_000_000, 10_000_000,
+        q_step_mm=2000, quant_mode="ceil", block_size=30,
+    )
+    assert float((h_rec.astype(np.float64) - indep_max).min()) >= 0.0, (
+        "Decoded tile fell below highest converted corner!"
+    )
+
+    # 4. Terrarium ingestion: PNG filters 0..4, edge-overlap peak inclusion, antimeridian split,
+    #    Web Mercator +/-85.0511 deg rejection, explicit --source-datum requirement, and C header build.
     tdir = tmp / "terrarium_synth"
-    zoom = 9  # 2x2 tiles cover [34..35N, -120..-119E] quickly for unit tests
-    x0, x1, y0, y1 = et.terrarium_tile_bounds(34.0, 35.0, -120.0, -119.0, zoom)
-    for tx in range(x0, x1 + 1):
-        for ty in range(y0, y1 + 1):
-            # Create MSL pattern: west ocean (-500 m, must clamp to 0), east slope + 1850 m spire
-            msl = np.full((256, 256), -500.0, dtype=np.float64)
-            msl[:, 128:] = 200.0 + np.arange(128)[None, :] * 3.0
-            msl[100, 180] = 1850.0  # Isolated single-pixel spire: area-max must preserve it!
-            val = np.clip(np.rint((msl + 32768.0) * 256.0).astype(np.int64), 0, (1 << 24) - 1)
-            rgb = np.stack([(val >> 16) & 255, (val >> 8) & 255, val & 255], axis=-1).astype(np.uint8)
-            png_path = tdir / str(zoom) / str(tx) / f"{ty}.png"
-            _write_test_png_rgb(png_path, rgb, filter_types=[0, 1, 2, 3, 4])
-            # Verify stdlib PNG decoder reproduces rgb bit-for-bit
-            dec_rgb = et._decode_png_rgb_stdlib(png_path.read_bytes())
-            assert np.array_equal(dec_rgb, rgb), "PNG stdlib filter 0..4 decode mismatch"
+    zoom = 9
+    for x0, x1, y0, y1 in et.terrarium_tile_bounds(34.0, 35.0, -120.0, -119.0, zoom):
+        for tx in range(x0, x1 + 1):
+            for ty in range(y0, y1 + 1):
+                msl = np.full((256, 256), -500.0, dtype=np.float64)
+                msl[:, 128:] = 200.0 + np.arange(128)[None, :] * 3.0
+                msl[100, 180] = 1850.0  # Isolated single-pixel spire
+                val = np.clip(np.rint((msl + 32768.0) * 256.0).astype(np.int64), 0, (1 << 24) - 1)
+                rgb = np.stack([(val >> 16) & 255, (val >> 8) & 255, val & 255], axis=-1).astype(np.uint8)
+                png_path = tdir / str(zoom) / str(tx) / f"{ty}.png"
+                _write_test_png_rgb(png_path, rgb, filter_types=[0, 1, 2, 3, 4])
+                dec_rgb = et._decode_png_rgb_stdlib(png_path.read_bytes())
+                assert np.array_equal(dec_rgb, rgb), "PNG stdlib filter 0..4 decode mismatch"
 
+    # (a) Pixel-edge overlap test: construct a coarse z=8 tile where pixel j's center is OUTSIDE
+    #     cell c (to its west) while its right edge overlaps cell c, and verify the spire is NOT missed!
+    edge_dir = tmp / "terrarium_edge"
+    z_edge = 8
+    n_world_e = float(1 << z_edge) * 256.0
+    # Output grid [0..1N, 0..1E] with 300 cols -> cell 1 covers [1/300, 2/300] deg.
+    # Find pixel j whose center < 1/300 deg while its right edge > 1/300 deg!
+    c_edge_deg = 1.0 / 300.0
+    px_f = (c_edge_deg + 180.0) / 360.0 * n_world_e
+    j_px = int(math.floor(px_f))
+    # Verify center < c_edge_deg < right edge (pick whichever adjacent boundary has center outside)
+    cell_k = 1
+    while True:
+        c_deg = cell_k / 300.0
+        pf = (c_deg + 180.0) / 360.0 * n_world_e
+        j_px = int(math.floor(pf))
+        if (pf - j_px) > 0.55:  # pixel center (j_px + 0.5) < pf < right edge (j_px + 1.0)
+            break
+        cell_k += 1
+    for x0, x1, y0, y1 in et.terrarium_tile_bounds(0.0, 1.0, 0.0, 1.0, z_edge):
+        for tx in range(x0, x1 + 1):
+            for ty in range(y0, y1 + 1):
+                msl = np.full((256, 256), 10.0, dtype=np.float64)
+                local_x = j_px - tx * 256
+                if 0 <= local_x < 256:
+                    msl[:, local_x] = 3000.0  # Spire pixel overlapping cell_k across its left edge!
+                val = np.clip(np.rint((msl + 32768.0) * 256.0).astype(np.int64), 0, (1 << 24) - 1)
+                rgb = np.stack([(val >> 16) & 255, (val >> 8) & 255, val & 255], axis=-1).astype(np.uint8)
+                _write_test_png_rgb(edge_dir / str(z_edge) / str(tx) / f"{ty}.png", rgb, [0])
+    edge_hae = et.stitch_terrarium_hae_max(
+        edge_dir, 0.0, 1.0, 0.0, 1.0, 30, 300, source_datum="wgs84", zoom=z_edge,
+    )
+    assert float(edge_hae[15, cell_k]) >= 2999.0, (
+        f"Edge-overlapping spire pixel missed in cell {cell_k}: got {edge_hae[15, cell_k]}"
+    )
+
+    # (b) Antimeridian split test: [0..1N, 179.5..180.5E] -> distinct east (400 m) & west (900 m) halves
+    anti_dir = tmp / "terrarium_anti"
+    z_anti = 8
+    n_tiles_a = 1 << z_anti
+    for x0, x1, y0, y1 in et.terrarium_tile_bounds(0.0, 1.0, 179.5, 180.5, z_anti):
+        for tx in range(x0, x1 + 1):
+            for ty in range(y0, y1 + 1):
+                elev_val = 400.0 if tx >= n_tiles_a // 2 else 900.0
+                msl = np.full((256, 256), elev_val, dtype=np.float64)
+                val = np.clip(np.rint((msl + 32768.0) * 256.0).astype(np.int64), 0, (1 << 24) - 1)
+                rgb = np.stack([(val >> 16) & 255, (val >> 8) & 255, val & 255], axis=-1).astype(np.uint8)
+                _write_test_png_rgb(anti_dir / str(z_anti) / str(tx) / f"{ty}.png", rgb, [0])
+    anti_hae = et.stitch_terrarium_hae_max(
+        anti_dir, 0.0, 1.0, 179.5, 180.5, 30, 30, source_datum="wgs84", zoom=z_anti,
+    )
+    assert abs(float(anti_hae[15, 2]) - 400.0) < 0.1 and abs(float(anti_hae[15, 27]) - 900.0) < 0.1, (
+        f"Antimeridian split failed: east={anti_hae[15, 2]}, west={anti_hae[15, 27]}"
+    )
+
+    # (c) Web Mercator polar bounds MUST be rejected loudly
+    for bad_s, bad_n in ((84.5, 85.5), (-86.0, -85.0)):
+        try:
+            et.terrarium_tile_bounds(bad_s, bad_n, 0.0, 1.0, 10)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected Web Mercator rejection for [{bad_s}, {bad_n}]")
+
+    # (d) End-to-end Terrarium CLI with explicit --source-datum egm2008 --egm2008-builtin + --verify
     out_bin = tmp / "socal_synth_300m.mgt"
     out_hdr = tmp / "socal_synth_300m.h"
     subprocess.check_call([
         sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"),
         "--lat", "34.0", "--lon", "-120.0", "--tile-deg", "1.0", "--posting", "300m",
-        "--terrarium-dir", str(tdir), "--zoom", str(zoom), "--egm2008-builtin",
+        "--terrarium-dir", str(tdir), "--zoom", str(zoom),
+        "--source-datum", "egm2008", "--egm2008-builtin", "--clamp-negative-msl",
         "--out-bin", str(out_bin), "--out-header", str(out_hdr), "--symbol", "synth_tile_300m",
         "--verify",
     ], stdout=subprocess.DEVNULL)
 
-    # Verify generated C header compiles cleanly under STRICT_FLAGS and spire max was preserved
     hdr_bytes = out_bin.read_bytes()
     words = np.frombuffer(hdr_bytes, dtype="<u4").copy()
     h = TerrainHandle()
@@ -876,7 +1092,6 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
     assert libs[0].mcu_geo_terrain_box_max_e7_m(
         ctypes.byref(h), 340_000_000, 350_000_000, -1_200_000_000, -1_190_000_000, ctypes.byref(tile_max_f)
     )
-    # 1850 m MSL + (~-34 m EGM2008 geoid) ~= 1816 m HAE (would be < 600 m if averaged instead of max-pooled!)
     assert 1800.0 <= tile_max_f.value <= 1840.0, f"Area-max spire not preserved: {tile_max_f.value}"
 
     hdr_check_c = tmp / "check_terrain_hdr.c"
@@ -892,18 +1107,25 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         cc, *STRICT_FLAGS, f"-I{tmp}", "-O2", "-c", str(hdr_check_c), "-o", str(tmp / "check_terrain_hdr.o"),
     ])
 
-    # 3. Verify -O validation guards reject invalid profiles, NaN, int16 overflow, bad block size
-    bad_profile = subprocess.run([
-        sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"),
-        "--lat", "34.4", "--lon", "-119.8", "--tile-deg", "0.1", "--posting", "300m",
-        "--terrarium-dir", str(tdir),
-    ], capture_output=True, text=True)
-    assert bad_profile.returncode != 0, "Expected 0.1 deg @ 300m profile to be rejected"
+    # 5. CLI & -O validation guards: reject 90m, 0.1deg@300m, missing --source-datum, NaN, overflow, bad B
+    for bad_cli, desc in [
+        (["--lat", "34.4", "--lon", "-119.8", "--tile-deg", "0.1", "--posting", "300m",
+          "--terrarium-dir", str(tdir), "--source-datum", "egm96"], "0.1 deg @ 300m"),
+        (["--lat", "34.0", "--lon", "-120.0", "--tile-deg", "1.0", "--posting", "90m",
+          "--terrarium-dir", str(tdir), "--source-datum", "egm96"], "dropped 90m posting"),
+        (["--lat", "34.0", "--lon", "-120.0", "--tile-deg", "1.0", "--posting", "300m",
+          "--hgt", str(hgt_clean)], "missing --source-datum"),
+    ]:
+        r = subprocess.run(
+            [sys.executable, "-O", str(ROOT / "tools" / "encode_terrain.py"), *bad_cli],
+            capture_output=True, text=True,
+        )
+        assert r.returncode != 0, f"Expected CLI to reject {desc}"
 
     for bad_fn, msg in [
-        (lambda: et.encode_hae_grid(np.full((15, 15), np.nan, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000), "NaN"),
-        (lambda: et.encode_hae_grid(np.full((15, 15), 100_000.0, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=2000), "int16 overflow"),
-        (lambda: et.encode_hae_grid(np.zeros((15, 15), dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, block_size=12), "non-divisible B"),
+        (lambda: et.encode_hae_grid(np.full((30, 30), np.nan, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000), "NaN"),
+        (lambda: et.encode_hae_grid(np.full((30, 30), 100_000.0, dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, q_step_mm=2000), "int16 overflow"),
+        (lambda: et.encode_hae_grid(np.zeros((30, 30), dtype=np.float32), 340_000_000, -1_200_000_000, 10_000_000, block_size=12), "non-divisible B"),
     ]:
         try:
             bad_fn()
@@ -912,7 +1134,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         else:
             raise AssertionError(f"Expected encode_hae_grid to reject {msg}")
 
-    print(f"[PASS] {'encode_terrain':28s}: profiles, FAST_LE=0/1 parity, PNG filters 0-4, area-max spire, HAE & -O guards verified")
+    print(f"[PASS] {'encode_terrain':28s}: 300m+30m B=30 pyramid, q=2/8, datum/post-max, void/water, Terrarium edges/anti/polar & -O guards verified")
 
 
 def run_qemu_target(

@@ -29,7 +29,7 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 | `mcu_geo_egm2008_sh` | `src/egm2008_sh.c` | EGM2008 bit-packed geodetic spherical harmonics ($L=106, M=83$, $q=0.0625\text{ m}$) |
 | `mcu_geo_egm2008_dct15` | `src/egm2008_dct15.c` | EGM2008 random-access 15×15 2D-DCT tiles on a 30′ grid ($q=4.0\text{ m}$, sparse v2) |
 | `mcu_geo_egm2008_dct32` | `src/egm2008_dct32.c` | EGM2008 random-access 32×32 2D-DCT tiles on a 5′ grid ($q=1.45\text{ m}$, sparse v2) |
-| `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `1°` & `0.1°` tiles, `30/90/300 m`, O(1) TAWS block/box max) |
+| `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `300 m` area-max TAWS base + `30 m` `B=30` residual/standalone, `q=2/8 m`, O(1) TAWS block/box max) |
 
 ## Usage
 
@@ -51,14 +51,20 @@ mcu_geo_mag_elements(&b, &el);          /* declination_deg, inclination_deg, H, 
 float undulation_m = mcu_geo_egm2008_dct32(-37.8f, 144.9f);
 float alt_msl_m = alt_hae_m - undulation_m;   /* HAE = MSL + N */
 
-/* Compressed WGS84 HAE terrain tile (4-byte-aligned .mgt blob in flash or RAM) */
-mcu_geo_terrain_t tile;
-if (mcu_geo_terrain_open(tile_blob, tile_blob_bytes, &tile)) {
-    float terrain_hae_m, bmax_hae_m, corridor_max_m;
-    mcu_geo_terrain_hae_e7_m(&tile, 344500000, -1197500000, &terrain_hae_m); /* exact cell HAE */
-    mcu_geo_terrain_block_max_e7_m(&tile, 344500000, -1197500000, &bmax_hae_m); /* O(1) TAWS max */
-    mcu_geo_terrain_box_max_e7_m(&tile, 344200000, 344800000, -1197800000, -1197200000,
+/* Compressed WGS84 HAE terrain tiles (4-byte-aligned .mgt blobs in flash or RAM) */
+mcu_geo_terrain_t taws_300m, fine_30m;
+if (mcu_geo_terrain_open(base_300m_blob, base_300m_bytes, &taws_300m)) {
+    float bmax_hae_m, corridor_max_m;
+    /* O(1) TAWS clearance queries directly on the 300 m area-max base tile */
+    mcu_geo_terrain_block_max_e7_m(&taws_300m, 344500000, -1197500000, &bmax_hae_m);
+    mcu_geo_terrain_box_max_e7_m(&taws_300m, 344200000, 344800000, -1197800000, -1197200000,
                                  &corridor_max_m);
+
+    /* Optional: bind a 30 m residual tile (pass NULL for zero-RAM, or decoded base_cache_q) */
+    if (mcu_geo_terrain_open_with_base(res_30m_blob, res_30m_bytes, &taws_300m, NULL, &fine_30m)) {
+        float terrain_hae_m;
+        mcu_geo_terrain_hae_e7_m(&fine_30m, 344500000, -1197500000, &terrain_hae_m);
+    }
 }
 ```
 
@@ -130,24 +136,31 @@ Takeaways:
 
 ### Terrain elevation tiles (MGT1)
 
-`tools/encode_terrain.py` encodes terrain grids (Mapzen Terrarium `z=13` RGB PNGs, cached `.npz` grids, or SRTM `.hgt`) into random-access **MGT1** binary tiles decoded by `src/terrain.c` (`4,282 B` flash on Cortex-M7/M4F, `4,490 B` on Cortex-M0+, `0 B` static RAM, `280 B` dynamic stack, zero `libm`, safe under `CCR.UNALIGN_TRP=1`):
+`tools/encode_terrain.py` encodes terrain grids (SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz`, Mapzen Terrarium PNGs, or cached `.npz` grids) into random-access **MGT1** binary tiles decoded by `src/terrain.c` (`10,712 B` flash on Cortex-M7, `10,730 B` on Cortex-M4F, `11,394 B` on Cortex-M0+, `0 B` static RAM, `848–1,032 B` dynamic stack, zero `libm`, safe under `CCR.UNALIGN_TRP=1`):
 
-- **Direct WGS84 HAE storage:** adds EGM2008 geoid undulation (`HAE = MSL + N`, from GeographicLib `egm2008-1.pgm` or the built-in `mcu_geo_egm2008_dct32` fallback) at encode time, eliminating runtime EGM2008 conversion on the MCU.
-- **Terrain-avoidance safety:** clamps negative ocean bathymetry to `0 m` MSL (sea surface) by default, uses conservative **area-max pooling** (`3×3` for `90 m`, `10×10` for `~300 m`) so ridges and peaks are never averaged down, and defaults to **2 m `ceil` quantization** (`0.00 m` under-prediction, `[+0.00, +2.00] m` error, zero DCT Gibbs ringing).
-- **Exact block MED-DPCM vs. lossy 2D-DCT:** unlike smooth geoid fields, steep mountains and coastal cliffs suffer **6.6–18.6 m terrain under-prediction** under lossy 2D-DCT (`q=4..8 m`). Exact `q=2 m` per-block MED-DPCM with adaptive `CONST` (1-bit ocean/flat blocks) + `SPARSE` + `RICE` modes achieves comparable or better compression with **zero under-prediction**, requires **zero FP math** during pixel decode, and uses a **32-byte rolling 1-row stack buffer** (`int16_t row[16]`).
-- **O(1) TAWS clearance queries:** each block optionally embeds a Rice-coded `block_max_q - dc_q` delta (~1% overhead) so `mcu_geo_terrain_block_max_e7_m()` and `mcu_geo_terrain_box_max_e7_m()` return exact block/corridor maxima without decoding any pixels.
+- **Two-tier `300 m` TAWS base + `30 m` (`B=30`) pyramid:**
+  - **`1° × 1° @ 300 m` TAWS base (`360 × 360`, `10×10` area-max):** standalone DPCM tile (`CONST` / `DPCM_MED` / 6-neighbor `DPCM_SLOPE` with `SPARSE` or `RICE` coding) embedding per-block `block_max_q - dc_q` deltas (`HAS_BMAX=1`) so `mcu_geo_terrain_block_max_e7_m()` and `mcu_geo_terrain_box_max_e7_m()` return conservative clearance maxima in O(1) (~780–1,400 instructions) without decoding any pixels.
+  - **`1° × 1°` or `0.1° × 0.1° @ 30 m` detail (`B=30`, `q=2 m` or `q=8 m`):** binds to the `300 m` base tile via `mcu_geo_terrain_open_with_base()` (passing `NULL` for zero-RAM on-the-fly base decoding, or a caller-decoded `int16_t[360*360]` cache from `mcu_geo_terrain_decode_tile()` for O(1) bilinear base lookups). Each `30 × 30` residual block picks the smallest strictly bounded encoding among **SKIP** (`0` payload bits), **SPARSE_FIX** (half-step outlier fixes), **DCT_GUARD** (Chebyshev 2D-DCT with sparse half-step guard fixes guaranteeing `[0, +q)` strictly, with direct $O(\text{nnz})$ single-cell evaluation), **DPCM_MED**, and **DPCM_SLOPE**.
+- **Explicit datum, conservative ordering, and void/water separation:**
+  - Requires explicit `--source-datum {egm96,egm2008,wgs84}` for MSL inputs (`egm96` for SRTM/Mapzen Skadi/Terrarium, `egm2008` for Copernicus GLO-30) and rejects mismatched geoid PGM headers.
+  - Converts **every valid source post/pixel** to WGS84 HAE (`HAE = MSL + N`) *before* taking 4-corner cell maxima, pixel-edge overlap maxima (Terrarium), `10×10` area-max pooling, and upward `ceil` quantization — guaranteeing **0.00 m under-prediction** (`[0, +q)` error for both `q=2 m` and `q=8 m`) against every converted corner post.
+  - Preserves below-sea-level land by default (no silent negative clamping; use `--water-mask` for sea-surface clamping without altering below-sea-level land, or explicit `--clamp-negative-msl`), rejects `.hgt` voids loudly by default (`--void-policy {error,fill-hgt,fill-value}`), splits antimeridian-crossing Terrarium requests, and rejects Terrarium requests beyond Web Mercator latitude bounds (`±85.0511°`).
+  - Optional `--dted-lon-thin` applies conservative MIL-PRF-89020B area-max column thinning at `≥ 50°` latitude (`÷2/3/4/6`, all evenly divisible by `B=30`) with zero decoder changes.
 
-Measured on a real **1° × 1° Southern California coastal + mountain tile** (`34°N–35°N, 120°W–119°W` — Santa Barbara Channel `27.4%` water, Santa Ynez & Topatopa Mountains up to Mt. Pinos `2,687 m` MSL / `2,656 m` HAE, stitched from 696 Mapzen Terrarium `z=13` PNGs + `egm2008-1.pgm`, `q=2 m ceil`, `HAS_BMAX=1`, verified exact on **100% of cells** across every tile):
+Measured on a real **1° × 1° Southern California coastal + mountain tile** (`N34W120.hgt.gz` from AWS Skadi, `34°N–35°N, 120°W–119°W` — Mt. Pinos up to `2,687 m` MSL with raw ocean bathymetry down to `-657 m` preserved, `--source-datum egm96 --geoid-pgm egm96-15.pgm`, `B=30, s=4`, `ceil` quantization, verified `0.0000 m` under-prediction on **100% of cells** across every tile):
 
-| Tile profile (SoCal `34°–35°N, 120°–119°W`) | Grid | Raw `int16` | MGT1 (`B=15, s=4`) | bpp (Ratio) | M7 `-Oz` `hae_e7` avg / max | M7 `-O2` `hae_e7` avg (`+FAST_LE`) | M7 `-Oz` `block_max` | M7 `-Oz` 5×5 km `box_max` | M7 `-Oz` `decode_block` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`1° × 1° @ 300 m`** (10″, `10×10` max) | `360 × 360` | 253.1 KiB | **70.4 KiB** | 4.45 (`3.60×`) | **8,188** / 21,040 | **6,736** (`6,440`) | **777** | **1,995** | 13,958 |
-| **`0.1° × 0.1° @ 30 m`** (Santa Barbara coast+mtns) | `360 × 360` | 253.1 KiB | **43.4 KiB** | 2.74 (`5.84×`) | **9,788** / 20,120 | **7,998** (`7,605`) | **776** | 33,131 | 18,563 |
-| **`0.1° × 0.1° @ 30 m`** (Topatopa steep mtns) | `360 × 360` | 253.1 KiB | **58.0 KiB** | 3.66 (`4.37×`) | **10,732** / 20,520 | **8,752** (`8,365`) | **777** | 33,131 | 19,398 |
-| **`1° × 1° @ 90 m`** (3″, `3×3` max) | `1200 × 1200` | 2.75 MiB | **601.1 KiB** | 3.42 (`4.68×`) | **7,128** / 20,160 | **5,832** (`5,573`) | **785** | **7,436** | 14,416 |
-| **`1° × 1° @ 30 m`** (1″ native) | `3600 × 3600` | 24.7 MiB | **3.75 MiB** | 2.43 (`6.60×`) | **6,639** / 20,200 | **5,436** (`5,185`) | **799** | 41,194 | 13,756 |
+| Tile profile (SoCal `N34W120`, `B=30, s=4`) | Grid | Raw `int16` | MGT1 Size | bpp (Ratio) | M7 `-Oz` `hae_e7` avg / max | M7 `-O2` `hae_e7` avg (`+FAST_LE`) | M7 `-Oz` `block_max` | M7 `-Oz` 5×5 km `box_max` | M7 `-Oz` `decode_block_m` | Stack |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`q=2 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **75.5 KiB** | 4.77 (`3.35×`) | **64,100** / 127,960 | **48,629** (`46,788`) | **783** | **1,392** | 120,661 | 848 B |
+| **`q=2 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **37.7 KiB** | 2.38 (`6.71×`) | **56,328** / 126,920 *(120,795)* | **42,960** (`41,304`) *(93,151)* | **1,034** | **1,733** | 279,078 | 848 B *(1,032 B)* |
+| **`q=2 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **47.4 KiB** | 3.00 (`5.34×`) | **65,790** / 128,160 *(129,847)* | **51,135** (`49,275`) *(101,005)* | **1,135** | **1,843** | 270,065 | 848 B *(1,032 B)* |
+| **`q=2 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **3.20 MiB** | 2.07 (`7.73×`) | **38,873** / 128,720 *(109,165)* | **29,948** (`28,848`) *(83,322)* | **785** | **1,391** | 278,567 | 848 B *(1,032 B)* |
+| **`q=8 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **50.9 KiB** | 3.22 (`4.97×`) | **61,112** / 127,960 | **45,427** (`43,795`) | **783** | **1,392** | 115,296 | 848 B |
+| **`q=8 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **18.1 KiB** | 1.15 (`13.96×`) | **27,370** / 122,280 *(91,300)* | **21,700** (`20,703`) *(71,271)* | **1,036** | **1,732** | 327,316 | 848 B *(1,032 B)* |
+| **`q=8 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **25.8 KiB** | 1.63 (`9.80×`) | **44,464** / 125,800 *(108,521)* | **34,606** (`33,057`) *(84,472)* | **1,135** | **1,846** | 324,075 | 848 B *(1,032 B)* |
+| **`q=8 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **1.70 MiB** | 1.10 (`14.54×`) | **29,988** / 126,800 *(97,155)* | **22,692** (`21,763`) *(72,721)* | **785** | **1,390** | 281,005 | 848 B *(1,032 B)* |
 
-*Faster uncached point-query preset (`--block-size 12 --sub-stride 4`, same MCU decoder): adds only 2.0–3.8% tile size (`71.8 KiB` for `1°@300 m`, `44.9 KiB` / `59.7 KiB` for `0.1°@30 m`, `616.4 KiB` for `1°@90 m`, `3.89 MiB` for `1°@30 m`) while cutting uncached `hae_e7` instructions by **~35%** to **4,680–6,737 avg** (`-Oz`) / **3,847–5,502 avg** (`-O2`, **3,671–5,251** with `FAST_UNALIGNED_LE=1`), `block_max` **730–769**, and `decode_block` **8,821–12,762** (dynamic stack `280 B` throughout). Pairing `mcu_geo_terrain_decode_block()` with a small caller-owned LRU cache of decoded `int16_t[B*B]` blocks amortizes decode cost across ~150–225 adjacent cells along a flight track.*
+*For residual rows, `block_max` and `5×5 km box_max` are queried directly on the bound `300 m` TAWS base tile; parenthesized values show zero-RAM (`base_cache_q = NULL`) uncached base lookup costs. Pairing `mcu_geo_terrain_decode_block_m()` with a small caller-owned LRU cache of decoded `float[900]` blocks amortizes decode cost across ~900 adjacent `30 m` cells (`900 m × 900 m`) along a flight track.*
 
 ### Optional unaligned little-endian bit reader (`MCU_GEO_FAST_UNALIGNED_LE=1`)
 
@@ -173,7 +186,7 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `egm2008_sh` | 2,458 B | 2,462 B | 2,877 B | 2,624 B |
 | `egm2008_dct15` | 14,932 B | 14,936 B | 15,917 B | 15,476 B |
 | `egm2008_dct32` | 166,344 B | 166,352 B | 167,291 B | 166,852 B |
-| `terrain` (all 7 API fns) | 4,282 B | 4,282 B | 7,108 B | 6,060 B |
+| `terrain` (all 10 API fns) | 10,712 B | 10,730 B | 17,439 B | 14,684 B |
 
 On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_SQRT=1`), all 9 translation units build cleanly with zero `libm` symbols (linking IEEE-754 soft-float `__aeabi_*` helpers from `libgcc` adds ~4.5 KiB once), and optional `-DMCU_GEO_WMM_NORM_LUT=1` cuts Cortex-M3 `-Oz` instructions by 37–39% (`wmm2025_sweet` `150,680 → 91,688`, `wmm2025_lossless` `228,315 → 144,691`).
 
@@ -186,7 +199,7 @@ On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_
 - **EGM2008 spherical harmonics (`egm2008_sh`):** Projects geoid height directly onto 4π-orthonormal geodetic harmonics $Y_n^m(\phi,\lambda)$ from the 5′ subgrid (avoiding WGS84 conversion, normal gravity $\gamma(\phi)$, and `CORRCOEF`), quantized with a single global step $q = 0.0625\text{ m}$ (optimal under Parseval's theorem). A per-order last-nonzero-degree table `egm2008_sh_end[m]` ($M=83$) trims trailing zero tails from both flash and the inner loop (`2,377` recurrence steps vs. `5,778`), the algebraic identity $b_{n,m} = a_{n,m} / a_{n-1,m}$ eliminates the second square root per recurrence step, and each $(C_{n,m}, S_{n,m})$ coefficient pair ($w \le 12$, $2w \le 24$) is decoded from a single 25-bit aligned peek.
 - **EGM2008 random-access 2D-DCT tiles (`egm2008_dct15`, `egm2008_dct32`):** Divides the 30′ (`360×720`) or 5′ (`2161×4320`, smoothly pole-reflected to `2176×4320`) grid into $15\times 15$ or $32\times 32$ tiles, transforms each with an orthonormal 2D-DCT, quantizes uniformly by $q$, and entropy-codes per tile-row with Golomb-Rice DC deltas, an unsigned Golomb-Rice AC payload bit-length (`K_AC`), and versioned AC payloads: **v2 sparse** (default: unsigned Exp-Golomb-0 zero-gap + unsigned Exp-Golomb-0 `|v| - 1` + 1 sign bit, decoding most `(gap, value)` pairs in a single peek) or **v1 dense** (`--dct-format dense`: LSB-first Exp-Golomb-0 coefficients up to the last nonzero anti-diagonal, skipping runs of up to 32 consecutive 1-bit zeros via `ctz`). Sub-row `uint16_t` checkpoints every 8 (`dct15`) or 9 (`dct32`) tiles bound tile-seeking to at most 7–8 tiles, jumping past each intervening tile's AC payload in a single addition (`pos += ac_bits`). Exact single-valued north and south pole constants guarantee longitude-independent pole heights and continuous polar-band interpolation. Precomputed 15- or 32-entry starting cosines $\cos((i + \tfrac{1}{2})\pi/B)$ drive 2-term Chebyshev recurrences $T_k(c) = 2c\,T_{k-1}(c) - T_{k-2}(c)$ with zero trig calls, zero 2D DCT matrix LUT, and zero 2D tile buffer: queries strictly inside a tile (~87% for `dct15`, ~93.7% for `dct32`) blend both 1D bases in 1 tile pass; single-axis seam queries blend along the shared axis in 2 tile passes (1 pass in polar bands), falling back to 4 tiles only on tile corners.
 
-- **Terrain tiles (`src/terrain.c`, `tools/encode_terrain.py`, MGT1 format):** Stores a 9-word (`36 B`) header (`"MGT1"` magic, exact `int32_t` `1e-7°` bounds, grid dimensions, block size $B \in [1, 16]$, checkpoint stride, Rice parameters, flags, global `tile_min_q`/`tile_max_q`, quantization step in mm, and bitstream word count), a `uint32_t` checkpoint bit-offset table (never overflows even on `3600×3600` rows), and an aligned `uint32_t` bitstream ending in a zero guard word. Each $B \times B$ block stores a checkpoint-reset Rice DC delta, optional unsigned Rice `block_max_q - dc_q` delta for O(1) TAWS clearance queries, unsigned Rice payload length `ac_bits` (`0` = constant ocean/flat block), and either **SPARSE** (`ueg0(gap) + ueg0(|e|-1) + sign`) or **RICE** (4-bit optimal $k \in [0, 13]$ + signed Rice) JPEG-LS/LOCO-I Median Edge Detector (MED) residuals. Point queries decode only rows `0..ly` up to column `lx` into a rolling `int16_t row[16]` (32 B on stack), with full bounds checking on untrusted buffers and exact 32-bit coordinate scaling (zero 64-bit division helpers).
+- **Terrain tiles (`src/terrain.c`, `tools/encode_terrain.py`, MGT1 format):** Stores a 10-word (`40 B`) header (`"MGT1"` magic, exact `int32_t` `1e-7°` bounds, grid dimensions, block size $B \in [1, 30]$, checkpoint stride, Rice parameters, flags `HAS_BMAX | CEIL_QUANT | MAX_POOLED | HAS_BASE`, global `tile_min_q`/`tile_max_q`, quantization step in mm, bitstream word count, and optional DCT quantization step `q_dct_mm`), a `uint32_t` checkpoint bit-offset table, and an aligned `uint32_t` bitstream ending in a zero guard word. Standalone tiles (`!HAS_BASE`, e.g. `300 m` area-max TAWS tiles) store checkpoint-reset Rice DC deltas, optional unsigned Rice `block_max_q - dc_q` deltas for O(1) TAWS clearance queries, `ac_bits` (`0` = `CONST`), and per-block optimal **DPCM_MED** or 6-neighbor **DPCM_SLOPE** (`SPARSE` or `RICE`) residuals decoded in a rolling 3-row `int16_t[3][30]` stack buffer (`180 B`). Pyramid residual tiles (`HAS_BASE`) bind to a standalone `300 m` base tile using bit-exact FMA-invariant 1/128-weight integer bilinear interpolation (`base_cache_q` for O(1) lookups, or zero-RAM on-the-fly base block decoding) and choose per `30×30` block among `SKIP` (`ac_bits = 0`), `SPARSE_FIX` (half-step sparse corrections), `DCT_GUARD` (Chebyshev 2D-DCT using 88 B of cosine seeds + sparse half-step guard fixes, with direct $O(\text{nnz})$ single-cell evaluation and in-place symmetric separable full-block IDCT), `DPCM_MED`, and `DPCM_SLOPE`. Float degree queries keep longitudes already in `[-180, 180)` intact without wrapping through `[0, 360)` to preserve full 24-bit float32 precision near cell boundaries.
 
 ## Building, testing and regenerating
 
@@ -223,22 +236,26 @@ make bench WMM=path/to/WMM.COF EGM2008=path/to/egm2008-1.pgm
 python3 tools/benchmark.py --wmm path/to/WMM.COF --egm2008 path/to/egm2008-1.pgm
 ```
 
-Encoding and benchmarking compressed WGS84 HAE terrain tiles from Mapzen Terrarium (requires Python 3 and `numpy`; downloads `z=13` PNGs on demand with `--fetch-terrarium`, converts to HAE using `--egm2008` or built-in `--egm2008-builtin`):
+Encoding and benchmarking compressed WGS84 HAE terrain tiles from SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz` or Mapzen Terrarium (requires Python 3 and `numpy`; `--source-datum` is explicit for MSL inputs):
 
 ```bash
-# Fetch & encode 1 deg @ 300 m (10x10 area-max, 2 m ceil HAE) and cache stitched 30 m HAE grid:
+# Encode 1 deg @ 300 m area-max TAWS base (B=30, q=2 m or q=8 m ceil HAE from Skadi EGM96):
 python3 tools/encode_terrain.py \
     --lat 34.0 --lon -120.0 --tile-deg 1.0 --posting 300m \
-    --terrarium-dir /path/to/terrarium-cache --fetch-terrarium \
-    --save-npz /path/to/socal_34N_120W_30m_hae.npz \
-    --out-bin socal_300m.mgt --out-header socal_300m.h --verify
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 2 --out-bin socal_300m_q2.mgt --verify
 
-# Encode 1 deg @ 90 m, 1 deg @ 30 m, or 0.1 deg @ 30 m sub-tiles from the cached .npz:
-python3 tools/encode_terrain.py --lat 34.0 --lon -120.0 --tile-deg 1.0 --posting 90m \
-    --npz /path/to/socal_34N_120W_30m_hae.npz --out-bin socal_90m.mgt --verify
-python3 tools/encode_terrain.py --lat 34.4 --lon -119.8 --tile-deg 0.1 --posting 30m \
-    --npz /path/to/socal_34N_120W_30m_hae.npz --block-size 12 --out-bin sb_30m.mgt --verify
+# Encode 1 deg @ 30 m (or 0.1 deg @ 30 m) residual over the 300 m TAWS base (q=2 m or q=8 m):
+python3 tools/encode_terrain.py \
+    --lat 34.0 --lon -120.0 --tile-deg 1.0 --posting 30m \
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 2 --base-tile socal_300m_q2.mgt --out-bin socal_30m_q2.mgt --verify
+python3 tools/encode_terrain.py \
+    --lat 34.4 --lon -119.8 --tile-deg 0.1 --posting 30m \
+    --hgt /path/to/N34W120.hgt.gz --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm \
+    --quant-m 8 --base-tile socal_300m_q8.mgt --out-bin sb_30m_q8.mgt --verify
 
-# Run Cortex-M7 QEMU compression & instruction benchmarks across all 4 profiles:
-python3 tools/bench_terrain.py --npz /path/to/socal_34N_120W_30m_hae.npz
+# Run Cortex-M7 QEMU compression & instruction benchmarks (q=2 m & q=8 m, cached & 0-RAM):
+python3 tools/bench_terrain.py --hgt /path/to/N34W120.hgt.gz \
+    --source-datum egm96 --geoid-pgm /path/to/egm96-15.pgm
 ```

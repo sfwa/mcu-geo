@@ -339,34 +339,85 @@ static void check_true(const char *label, bool cond)
 
 static void test_terrain(void)
 {
-    /* Tile 1: 24x24, B=8, s=2, [34..35N, -120..-119E], q=2 m ceil, HAS_BMAX=1 (3 const, 3 sparse, 3 rice). */
-    static const uint32_t tile1_words[74] = {
-        0x3154474dU, 0x1443fd00U, 0xb8797400U, 0x00989680U, 0x00180018U, 0x76770208U, 0x02dcffeeU, 0x000007d0U,
-        0x0000003bU, 0x00000000U, 0x000000adU, 0x0000028bU, 0x000004b4U, 0x0000050eU, 0x0000056cU, 0x80000042U,
-        0x3a507e1aU, 0x046c051fU, 0x89b03936U, 0xca609302U, 0x7dff34c1U, 0x244e5c07U, 0xa52364ecU, 0x8b13b88dU,
-        0x25cf65edU, 0x489d348fU, 0xc9cf7510U, 0x8180160fU, 0x649e0d10U, 0x18d44806U, 0x348f544fU, 0x277909e7U,
-        0xb326d663U, 0x28d499faU, 0x695a84ceU, 0xbf4cfecbU, 0x34add8e4U, 0x22306020U, 0x8c8b8ec9U, 0x60a261b0U,
-        0x52662838U, 0x1c951d80U, 0xc9acc891U, 0xf138b08fU, 0xb8e0a021U, 0x1e6b794fU, 0x720b46d6U, 0x10801d5cU,
-        0xb87b6724U, 0xa4d6c909U, 0x0835241cU, 0x53d31ac9U, 0xcc80000cU, 0x4a850430U, 0x9b321a73U, 0x00118ce1U,
-        0x06078000U, 0x9e85d024U, 0xdc583f43U, 0xdb6d9691U, 0xe35b880dU, 0x081350a2U, 0x5402a4ecU, 0xc734ce3dU,
-        0x208c184dU, 0x03f2501cU, 0x865288c5U, 0xd19a9645U, 0x0015493aU, 0x4a0a1687U, 0x76c279a4U, 0x86e98cf8U,
-        0x00001044U, 0x00000000U,
+    /* Tile 1: 24x24, B=8, s=2, [34..35N, -120..-119E], q=2 m ceil, HAS_BMAX=1 (3 const, 2 med, 4 slope). */
+    static const uint32_t tile1_words[56] = {
+        0x3154474dU, 0x1443fd00U, 0xb8797400U, 0x00989680U, 0x00180018U, 0x36670208U, 0x02c6ffefU, 0x000007d0U,
+        0x00000028U, 0x00000000U, 0x00000000U, 0x00000064U, 0x00000096U, 0x00000289U, 0x000002f7U, 0x00000459U,
+        0x29000042U, 0x80900e12U, 0x20e49044U, 0x2cb67219U, 0x1fde3871U, 0xdd1fe4eaU, 0x15ac78a2U, 0xef3eaab3U,
+        0x89cd8105U, 0x0fb65cc0U, 0x48d00ea2U, 0x14ab2615U, 0x910b7145U, 0xbf83fa1eU, 0x62c1a708U, 0x2f0b72f4U,
+        0xa40f80b8U, 0x103c72d2U, 0x80af1080U, 0x03371ad7U, 0x5d796800U, 0xe85d0280U, 0xf150f439U, 0x643c71e3U,
+        0xf5112000U, 0x09fb9dc5U, 0x03de5ba6U, 0x00c912f1U, 0x64258274U, 0xd20fba88U, 0x1a22144cU, 0x8dc2ed45U,
+        0x154e65d5U, 0x0260ea39U, 0xc6dd2541U, 0xf0a517f2U, 0x84108210U, 0x08210420U, 0x00000001U, 0x00000000U,
     };
     /* Tile 2: 16x16, B=8, s=1, [-10..-9S, +179.5..-179.5W] (antimeridian), q=2 m, HAS_BMAX=0. */
-    static const uint32_t tile2_words[28] = {
-        0x3154474dU, 0xfa0a1f00U, 0x6afd86c0U, 0x00989680U, 0x00100010U, 0x20660108U, 0x00c8fff6U, 0x000007d0U,
-        0x0000000fU, 0x00000000U, 0x0000000eU, 0x00000166U, 0x000001a8U, 0x47e44026U, 0x4a52949cU, 0xa5290d29U,
-        0x29ca5294U, 0x1a5294a5U, 0xa5294a52U, 0x294a5394U, 0x94a434a5U, 0xa7294a52U, 0x694a5294U, 0x94a52948U,
-        0x0e0d0992U, 0x0e5504a8U, 0x00083faaU, 0x00000000U,
+    static const uint32_t tile2_words[21] = {
+        0x3154474dU, 0xfa0a1f00U, 0x6afd86c0U, 0x00989680U, 0x00100010U, 0x20460108U, 0x00c8fff6U, 0x000007d0U,
+        0x00000007U, 0x00000000U, 0x00000000U, 0x0000000cU, 0x00000071U, 0x0000007eU, 0x93e63026U, 0x19053824U,
+        0x92674a35U, 0xc003dce9U, 0x9c290763U, 0x00006f01U, 0x00000000U,
+    };
+    /* Tile 3 base: 15x15, B=15, s=1, [34..35N, -120..-119E], q=8 m ceil, HAS_BMAX=1. */
+    static const uint32_t base3_words[14] = {
+        0x3154474dU, 0x1443fd00U, 0xb8797400U, 0x00989680U, 0x000f000fU, 0x7534010fU, 0x0053000dU, 0x00001f40U,
+        0x00000003U, 0x00000000U, 0x00000000U, 0x8296cce9U, 0x00000036U, 0x00000000U,
+    };
+    /* Tile 3 residual: 60x60, B=30, s=2, HAS_BASE=1, q=8 m, q_dct=12 m (SKIP, SPARSE_FIX, DCT_GUARD, DPCM_MED). */
+    static const uint32_t res3_words[156] = {
+        0x3154474dU, 0x1443fd00U, 0xb8797400U, 0x00989680U, 0x003c003cU, 0xa090021eU, 0x005a000dU, 0x00001f40U,
+        0x00000090U, 0x00002ee0U, 0x00000000U, 0x00000059U, 0x20222800U, 0x48f80287U, 0x2021d402U, 0x0a81263aU,
+        0xe2471687U, 0x06f0ce15U, 0x30008378U, 0x8da7fd9aU, 0x29a62643U, 0xd58069afU, 0xdc702de7U, 0x94336b07U,
+        0xb735025cU, 0xb96e33e8U, 0x19531e37U, 0x2ba9cba0U, 0x691476daU, 0x5a6c5801U, 0x7d872c6dU, 0x0fb0c3dcU,
+        0x66225f93U, 0x23c1b74dU, 0x19805479U, 0xb169eaa9U, 0x996923a0U, 0x1cb0945bU, 0x9f610914U, 0x5c8d8baaU,
+        0xe6cf271aU, 0xa7ec5651U, 0x8d876e35U, 0x81201c02U, 0x3a41d081U, 0x19455925U, 0x27d0c302U, 0xfb8b601bU,
+        0x8902a810U, 0x3c6c5076U, 0x4a9d400aU, 0x531925c0U, 0xa24da483U, 0x1e868586U, 0x0a60b2a4U, 0x91110cb4U,
+        0xaa599430U, 0x030b8f63U, 0x56e7e870U, 0xf685870aU, 0x21e8d169U, 0xa5b94943U, 0xb0c13536U, 0x2cc932d8U,
+        0x73686452U, 0xc7591175U, 0xc50189aaU, 0x2db73910U, 0xb11c0d36U, 0x9053aa69U, 0x347a4089U, 0xae2771a6U,
+        0x8c134339U, 0x54edd049U, 0x6d92db83U, 0x4482495cU, 0x30e28493U, 0x5281f154U, 0x5925516dU, 0x9ee23693U,
+        0x3d0cbcfaU, 0x4c943532U, 0xf80b5985U, 0xb7d9442cU, 0x99736d38U, 0xda495621U, 0x84da6b02U, 0xc1d30746U,
+        0xc65b4397U, 0x40f82d64U, 0x3635e749U, 0x91815cb5U, 0x2b4b60a0U, 0xa125a163U, 0x13532ab5U, 0x636cf560U,
+        0x1a79b887U, 0x1c4c3169U, 0x02a7b92bU, 0xd9002cb1U, 0x41183ee7U, 0x59665b44U, 0x88dd043aU, 0xc3901d85U,
+        0x6d36c136U, 0x08b353a3U, 0xeb9f25a5U, 0xa4a590b8U, 0xda3eef3aU, 0x06586502U, 0xd643c51aU, 0x13b9f781U,
+        0xe19cf599U, 0xdb34d6b0U, 0x2591b812U, 0xe12c8358U, 0x9632cb70U, 0x3400f698U, 0x8c9b792bU, 0xdc036a93U,
+        0x24f45846U, 0x17148a40U, 0x5070a2c4U, 0x4e6178b7U, 0xbcf1a22dU, 0xbccbe516U, 0x01640464U, 0x675ee475U,
+        0xaa0a7de1U, 0x4e499aa6U, 0xa04e5f3aU, 0x9cb24ed2U, 0x00eb4c2aU, 0x31c5cd80U, 0x1c7617b0U, 0x52885b05U,
+        0x4407b0a3U, 0x16680a9bU, 0x605a8852U, 0x2d45419fU, 0x9365ad4cU, 0xcbc4a3a9U, 0xaa280658U, 0x2590741cU,
+        0x2585d205U, 0xb8322c75U, 0x525d6479U, 0x571065e6U, 0xe0f0d4a1U, 0x0dd4d88bU, 0x5f43a36bU, 0x0e1b0f06U,
+        0x285b9426U, 0x40634c50U, 0x0006d509U, 0x00000000U,
+    };
+    /* Tile 3b residual: 15x15, B=15, s=1, HAS_BASE=1, HAS_BMAX=1, DCT_GUARD (odd-B cosine path). */
+    static const uint32_t res15_words[17] = {
+        0x3154474dU, 0x1443fd00U, 0xb8797400U, 0x00989680U, 0x000f000fU, 0xb066010fU, 0x0054000dU, 0x00001f40U,
+        0x00000006U, 0x00002ee0U, 0x00000000U, 0x2b4fcb43U, 0xc8851196U, 0x4af9a116U, 0x60245c69U, 0x0000004cU,
+        0x00000000U,
+    };
+    /* Float longitude regression tile: 0.1 deg [34.3..34.4N, -118.6..-118.5E], 360x360, B=30,
+     * col 0..155 = 650 m, col 156..359 = 852 m.  Tests (34.3409729f, -118.5566635f) => col 156. */
+    static const uint32_t lonreg_words[133] = {
+        0x3154474dU, 0x1471c3c0U, 0xb94f1380U, 0x000f4240U, 0x01680168U, 0x3307041eU, 0x01aa0145U, 0x000007d0U,
+        0x00000057U, 0x00000000U, 0x00000000U, 0x00000039U, 0x000000abU, 0x000000e5U, 0x0000011eU, 0x00000190U,
+        0x000001caU, 0x00000203U, 0x00000275U, 0x000002afU, 0x000002e8U, 0x0000035aU, 0x00000394U, 0x000003cdU,
+        0x0000043fU, 0x00000479U, 0x000004b2U, 0x00000524U, 0x0000055eU, 0x00000597U, 0x00000609U, 0x00000643U,
+        0x0000067cU, 0x000006eeU, 0x00000728U, 0x00000761U, 0x000007d3U, 0x0000080dU, 0x00000846U, 0x000008b8U,
+        0x000008f2U, 0x0000092bU, 0x0000099dU, 0x000009d7U, 0x00000a10U, 0x00000a82U, 0x0000029fU, 0x3e000000U,
+        0x7ff80005U, 0x81fffffdU, 0x01294b02U, 0x0151f800U, 0x00000000U, 0x000053e0U, 0xc0000000U, 0xff0000a7U,
+        0x3fffffafU, 0x25296050U, 0x2a3f0000U, 0x00000000U, 0x000a7c00U, 0x00000000U, 0xe00014f8U, 0xfffff5ffU,
+        0xa52c0a07U, 0x47e00004U, 0x00000005U, 0x014f8000U, 0x00000000U, 0x00029f00U, 0xfffebffcU, 0xa58140ffU,
+        0xfc000094U, 0x000000a8U, 0x29f00000U, 0x00000000U, 0x0053e000U, 0xffd7ff80U, 0xb0281fffU, 0x80001294U,
+        0x0000151fU, 0x3e000000U, 0x00000005U, 0x0a7c0000U, 0xfafff000U, 0x0503ffffU, 0x00025296U, 0x0002a3f0U,
+        0xc0000000U, 0x000000a7U, 0x4f800000U, 0x5ffe0001U, 0xa07fffffU, 0x004a52c0U, 0x00547e00U, 0x00000000U,
+        0x000014f8U, 0xf0000000U, 0xffc00029U, 0x0fffffebU, 0x094a5814U, 0x0a8fc000U, 0x00000000U, 0x00029f00U,
+        0x00000000U, 0xf800053eU, 0xfffffd7fU, 0x294b0281U, 0x51f80001U, 0x00000001U, 0x0053e000U, 0x00000000U,
+        0x0000a7c0U, 0xffffafffU, 0x2960503fU, 0x3f000025U, 0x0000002aU, 0x0a7c0000U, 0x00000000U, 0x0014f800U,
+        0xfff5ffe0U, 0x2c0a07ffU, 0xe00004a5U, 0x00000547U, 0x4f800000U, 0x00000001U, 0x029f0000U, 0xfebffc00U,
+        0x8140ffffU, 0x000094a5U, 0x0000a8fcU, 0x00000000U, 0x00000000U,
     };
 
     mcu_geo_terrain_t t1;
     check_true("terrain open tile1", mcu_geo_terrain_open(tile1_words, sizeof(tile1_words), &t1));
     check_true("terrain tile1 dims", t1.rows == 24U && t1.cols == 24U && t1.block_size == 8U);
     check_near("terrain tile1 q_step", t1.q_step_m, 2.0f, 1e-6f);
-    check_true("terrain tile1 minmax", t1.tile_min_q == -18 && t1.tile_max_q == 732);
+    check_true("terrain tile1 minmax", t1.tile_min_q == -17 && t1.tile_max_q == 710);
 
-    /* Exact cell center queries covering CONST, SPARSE, RICE, skipped and checkpoint blocks */
+    /* Exact cell center queries covering CONST, MED, SLOPE, skipped and checkpoint blocks */
     static const struct {
         unsigned r, c;
         float exp_m;
@@ -374,12 +425,12 @@ static void test_terrain(void)
         { 0U,  0U,  -34.0f},
         { 4U, 12U,  120.0f},
         { 6U, 14U,   48.0f},
-        { 0U, 23U,  378.0f},
-        { 7U, 23U,  660.0f},
+        { 0U, 23U,  354.0f},
+        { 7U, 23U,  564.0f},
         {12U,  4U, 1420.0f},
         {10U, 10U,  500.0f},
         {14U, 22U,   90.0f},
-        {23U, 23U,  356.0f},
+        {23U, 23U,  426.0f},
     };
     for (size_t i = 0; i < sizeof(pts1) / sizeof(pts1[0]); ++i) {
         int32_t lat_e7 = 350000000 - (int32_t)((pts1[i].r * 2U + 1U) * 10000000U / 48U);
@@ -394,10 +445,20 @@ static void test_terrain(void)
     check_true("terrain north-west edge", mcu_geo_terrain_hae_e7_m(&t1, 350000000, -1200000000, &h));
     check_near("terrain north-west val", h, -34.0f, 1e-4f);
     check_true("terrain south-east edge", mcu_geo_terrain_hae_e7_m(&t1, 340000000, -1190000000, &h));
-    check_near("terrain south-east val", h, 356.0f, 1e-4f);
+    check_near("terrain south-east val", h, 426.0f, 1e-4f);
     check_true("terrain float wrapper +360",
                mcu_geo_terrain_hae_m(&t1, 34.4791667f, 240.1875f, &h)); /* cell (12, 4) */
     check_near("terrain float wrapper val", h, 1420.0f, 1e-4f);
+
+    /* Float longitude precision regression: (34.3409729f, -118.5566635f) must not drift across col 156/155 */
+    mcu_geo_terrain_t tlon;
+    check_true("terrain open lonreg", mcu_geo_terrain_open(lonreg_words, sizeof(lonreg_words), &tlon));
+    float h_flt = 0.0f;
+    float h_e7 = 0.0f;
+    check_true("terrain lonreg hae_m", mcu_geo_terrain_hae_m(&tlon, 34.3409729f, -118.5566635f, &h_flt));
+    check_true("terrain lonreg hae_e7_m", mcu_geo_terrain_hae_e7_m(&tlon, 343409729, -1185566635, &h_e7));
+    check_near("terrain lonreg exact 852m", h_flt, 852.0f, 1e-4f);
+    check_near("terrain lonreg flt == e7", h_flt, h_e7, 1e-6f);
 
     /* Out-of-bounds and non-finite rejection */
     union {
@@ -420,18 +481,18 @@ static void test_terrain(void)
     check_true("terrain bmax(0,1)", mcu_geo_terrain_block_max_e7_m(&t1, 349000000, -1195000000, &bm));
     check_near("terrain bmax(0,1) val", bm, 120.0f, 1e-4f);
     check_true("terrain bmax(0,2)", mcu_geo_terrain_block_max_m(&t1, 34.9f, -119.1f, &bm));
-    check_near("terrain bmax(0,2) val", bm, 700.0f, 1e-4f);
+    check_near("terrain bmax(0,2) val", bm, 564.0f, 1e-4f);
     check_true("terrain bmax(1,0)", mcu_geo_terrain_block_max_e7_m(&t1, 345000000, -1199000000, &bm));
-    check_near("terrain bmax(1,0) val", bm, 1464.0f, 1e-4f);
+    check_near("terrain bmax(1,0) val", bm, 1420.0f, 1e-4f);
     check_true("terrain box top-left 2 blks",
                mcu_geo_terrain_box_max_e7_m(&t1, 348000000, 349500000, -1199500000, -1195000000, &bm));
     check_near("terrain box top-left val", bm, 120.0f, 1e-4f);
     check_true("terrain box clipped west",
                mcu_geo_terrain_box_max_e7_m(&t1, 344000000, 346000000, -1205000000, -1198000000, &bm));
-    check_near("terrain box clipped val", bm, 1464.0f, 1e-4f);
+    check_near("terrain box clipped val", bm, 1420.0f, 1e-4f);
     check_true("terrain box full-tile fast path",
                mcu_geo_terrain_box_max_e7_m(&t1, 330000000, 360000000, -1210000000, -1180000000, &bm));
-    check_near("terrain box full-tile val", bm, 1464.0f, 1e-4f);
+    check_near("terrain box full-tile val", bm, 1420.0f, 1e-4f);
     check_true("terrain box disjoint",
                !mcu_geo_terrain_box_max_e7_m(&t1, 340000000, 350000000, -1220000000, -1210000000, &bm));
     check_true("terrain box swapped lat",
@@ -439,13 +500,16 @@ static void test_terrain(void)
     check_true("terrain box swapped lon",
                !mcu_geo_terrain_box_max_e7_m(&t1, 342000000, 348000000, -1192000000, -1198000000, &bm));
 
-    /* Full decode_block consistency against point queries for every block in tile 1 */
+    /* Full decode_block and decode_tile consistency against point queries */
     int16_t blk[64];
+    static int16_t t1_full[24 * 24];
+    check_true("terrain decode_tile t1", mcu_geo_terrain_decode_tile(&t1, t1_full));
     for (unsigned tr = 0U; tr < 3U; ++tr) {
         for (unsigned tc = 0U; tc < 3U; ++tc) {
             check_true("terrain decode_block", mcu_geo_terrain_decode_block(&t1, tr, tc, blk));
             unsigned r = tr * 8U + 5U;
             unsigned c = tc * 8U + 3U;
+            check_true("terrain tile vs blk", t1_full[r * 24U + c] == blk[5U * 8U + 3U]);
             int32_t lat_e7 = 350000000 - (int32_t)((r * 2U + 1U) * 10000000U / 48U);
             int32_t lon_e7 = -1200000000 + (int32_t)((c * 2U + 1U) * 10000000U / 48U);
             check_true("terrain blk vs pt", mcu_geo_terrain_hae_e7_m(&t1, lat_e7, lon_e7, &h));
@@ -465,10 +529,83 @@ static void test_terrain(void)
     check_near("terrain antimeridian west val", h, 200.0f, 1e-4f);
     check_true("terrain nobmax block_max(0,1)",
                mcu_geo_terrain_block_max_e7_m(&t2, -92812500, -1797187500, &bm));
-    check_near("terrain nobmax block_max(0,1) val", bm, 276.0f, 1e-4f);
+    check_near("terrain nobmax block_max(0,1) val", bm, 280.0f, 1e-4f);
     check_true("terrain antimeridian box_max",
                mcu_geo_terrain_box_max_e7_m(&t2, -99000000, -91000000, 1796000000, -1799000000, &bm));
     check_near("terrain antimeridian box_max val", bm, 400.0f, 1e-4f);
+
+    /* Pyramid base + residual pair (B=30 SKIP/SPARSE_FIX/DCT_GUARD/DPCM_MED & B=15 DCT+HAS_BMAX) */
+    mcu_geo_terrain_t b3, r3_c, r3_u, r15_c, r15_u;
+    static int16_t b3_cache[15 * 15];
+    static float blk_m[30 * 30];
+    static float blk_m_u[30 * 30];
+    check_true("terrain open base3", mcu_geo_terrain_open(base3_words, sizeof(base3_words), &b3));
+    check_true("terrain decode_tile base3", mcu_geo_terrain_decode_tile(&b3, b3_cache));
+    /* Standalone open() MUST reject HAS_BASE, and open_with_base() MUST reject standalone or OOB base */
+    check_true("terrain open rejects HAS_BASE", !mcu_geo_terrain_open(res3_words, sizeof(res3_words), &r3_c));
+    check_true("terrain open_with_base rejects standalone",
+               !mcu_geo_terrain_open_with_base(tile1_words, sizeof(tile1_words), &b3, b3_cache, &r3_c));
+    check_true("terrain open_with_base rejects mismatched base",
+               !mcu_geo_terrain_open_with_base(res3_words, sizeof(res3_words), &t2, NULL, &r3_c));
+    check_true("terrain open_with_base r3 cached",
+               mcu_geo_terrain_open_with_base(res3_words, sizeof(res3_words), &b3, b3_cache, &r3_c));
+    check_true("terrain open_with_base r3 uncached",
+               mcu_geo_terrain_open_with_base(res3_words, sizeof(res3_words), &b3, NULL, &r3_u));
+    check_true("terrain open_with_base r15 cached",
+               mcu_geo_terrain_open_with_base(res15_words, sizeof(res15_words), &b3, b3_cache, &r15_c));
+    check_true("terrain open_with_base r15 uncached",
+               mcu_geo_terrain_open_with_base(res15_words, sizeof(res15_words), &b3, NULL, &r15_u));
+    check_true("terrain decode_block rejects HAS_BASE", !mcu_geo_terrain_decode_block(&r3_c, 0U, 0U, blk));
+
+    static const struct {
+        unsigned r, c;
+        float exp_m;
+    } pts3[] = {
+        { 4U,  4U, 129.0f},
+        { 5U, 35U, 283.0f},
+        {10U, 40U, 309.0f},
+        {40U, 10U, 416.5347f},
+        {45U, 15U, 416.9267f},
+        {55U, 25U, 484.2346f},
+        {35U, 35U, 447.0f},
+        {58U, 58U, 672.0f},
+    };
+    for (size_t i = 0; i < sizeof(pts3) / sizeof(pts3[0]); ++i) {
+        int32_t lat_e7 = 350000000 - (int32_t)((pts3[i].r * 2U + 1U) * 10000000U / 120U);
+        int32_t lon_e7 = -1200000000 + (int32_t)((pts3[i].c * 2U + 1U) * 10000000U / 120U);
+        float hc = 0.0f, hu = 0.0f;
+        check_true("terrain r3 cached hae", mcu_geo_terrain_hae_e7_m(&r3_c, lat_e7, lon_e7, &hc));
+        check_true("terrain r3 uncached hae", mcu_geo_terrain_hae_e7_m(&r3_u, lat_e7, lon_e7, &hu));
+        check_near("terrain r3 cached val", hc, pts3[i].exp_m, 0.01f);
+        check_near("terrain r3 cached == uncached", hc, hu, 1e-5f);
+    }
+
+    /* Full decode_block_m across all 4 residual modes + cached vs uncached parity + block_max fallback */
+    static const float r3_exp_bmax[4] = {379.0f, 503.0f, 549.8204f, 717.0f};
+    for (unsigned tr = 0U; tr < 2U; ++tr) {
+        for (unsigned tc = 0U; tc < 2U; ++tc) {
+            check_true("terrain r3 decode_block_m c", mcu_geo_terrain_decode_block_m(&r3_c, tr, tc, blk_m));
+            check_true("terrain r3 decode_block_m u", mcu_geo_terrain_decode_block_m(&r3_u, tr, tc, blk_m_u));
+            for (unsigned i = 0U; i < 900U; ++i) {
+                check_near("terrain r3 blk_m c == u", blk_m[i], blk_m_u[i], 1e-5f);
+            }
+            int32_t lat_e7 = 350000000 - (int32_t)((tr * 30U + 15U) * 10000000U / 60U);
+            int32_t lon_e7 = -1200000000 + (int32_t)((tc * 30U + 15U) * 10000000U / 60U);
+            check_true("terrain r3 block_max", mcu_geo_terrain_block_max_e7_m(&r3_c, lat_e7, lon_e7, &bm));
+            check_near("terrain r3 block_max val", bm, r3_exp_bmax[tr * 2U + tc], 0.02f);
+        }
+    }
+
+    /* B=15 DCT_GUARD odd-size middle symmetry (7, 7) + HAS_BASE + HAS_BMAX O(1) max */
+    float h15c = 0.0f, h15u = 0.0f;
+    check_true("terrain r15 center c", mcu_geo_terrain_hae_e7_m(&r15_c, 345000000, -1195000000, &h15c));
+    check_true("terrain r15 center u", mcu_geo_terrain_hae_e7_m(&r15_u, 345000000, -1195000000, &h15u));
+    check_near("terrain r15 center val", h15c, 434.9019f, 0.01f);
+    check_near("terrain r15 c == u", h15c, h15u, 1e-5f);
+    check_true("terrain r15 decode_block_m", mcu_geo_terrain_decode_block_m(&r15_c, 0U, 0U, blk_m));
+    check_near("terrain r15 blk_m[7,7]", blk_m[7U * 15U + 7U], h15c, 0.01f);
+    check_true("terrain r15 bmax", mcu_geo_terrain_block_max_e7_m(&r15_c, 345000000, -1195000000, &bm));
+    check_near("terrain r15 bmax val", bm, 672.0f, 1e-4f);
 
     /* Malformed / unaligned / truncated / corrupted buffer guards */
     mcu_geo_terrain_t bad_t;
@@ -478,23 +615,26 @@ static void test_terrain(void)
     check_true("terrain open truncated",
                !mcu_geo_terrain_open(tile1_words, sizeof(tile1_words) - 4U, &bad_t));
 
-    uint32_t mut[28];
+    uint32_t mut[21];
     volatile uint32_t *vmut = mut;
-    for (size_t i = 0; i < 28; ++i) {
+    for (size_t i = 0; i < 21; ++i) {
         vmut[i] = tile2_words[i];
     }
     mut[0] ^= 1U; /* bad magic */
     check_true("terrain bad magic", !mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));
     mut[0] = tile2_words[0];
-    mut[5] |= 0x80000000U; /* reserved flag bit */
-    check_true("terrain reserved flag", !mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));
+    mut[5] |= 0x80000000U; /* HAS_BASE flag bit rejected by standalone open() */
+    check_true("terrain standalone rejects HAS_BASE bit", !mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));
     mut[5] = tile2_words[5];
-    mut[27] = 1U; /* missing trailing zero guard word */
+    mut[9] = 1000001U; /* q_dct_mm > 1000000 */
+    check_true("terrain bad q_dct_mm", !mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));
+    mut[9] = 0U;
+    mut[20] = 1U; /* missing trailing zero guard word */
     check_true("terrain missing guard word", !mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));
-    mut[27] = 0U;
+    mut[20] = 0U;
 
     /* Corrupt bitstream payload with all-1s (except guard word) -> must fail safely without OOB/loop */
-    for (size_t i = 13; i < 27; ++i) {
+    for (size_t i = 14; i < 20; ++i) {
         vmut[i] = 0xffffffffU;
     }
     check_true("terrain open corrupt payload", mcu_geo_terrain_open(mut, sizeof(mut), &bad_t));

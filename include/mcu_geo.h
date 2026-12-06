@@ -122,54 +122,76 @@ float mcu_geo_egm2008_dct32(float lat_deg, float lon_deg);
 /* ---- Compressed WGS84 HAE terrain elevation tiles (MGT1 format) -------------------------- */
 
 #define MCU_GEO_TERRAIN_MAGIC          0x3154474DU /* "MGT1" little-endian word */
-#define MCU_GEO_TERRAIN_HEADER_WORDS   9U
-#define MCU_GEO_TERRAIN_MAX_BLOCK_SIZE 16U
+#define MCU_GEO_TERRAIN_HEADER_WORDS   10U
+#define MCU_GEO_TERRAIN_MAX_BLOCK_SIZE 30U
 
-#define MCU_GEO_TERRAIN_FLAG_HAS_BMAX   0x01U /* Per-block inline max delta for O(1) TAWS queries */
-#define MCU_GEO_TERRAIN_FLAG_CEIL_QUANT 0x02U /* Quantized via ceil() (zero under-prediction) */
-#define MCU_GEO_TERRAIN_FLAG_MAX_POOLED 0x04U /* Downsampled via area-max pooling */
+#define MCU_GEO_TERRAIN_FLAG_HAS_BMAX   0x01U /* Per-block inline max for O(1) TAWS queries */
+#define MCU_GEO_TERRAIN_FLAG_CEIL_QUANT 0x02U /* Quantized for [0, +q_step) zero under-prediction */
+#define MCU_GEO_TERRAIN_FLAG_MAX_POOLED 0x04U /* Downsampled via area-max pooling (e.g. 300 m TAWS) */
+#define MCU_GEO_TERRAIN_FLAG_HAS_BASE   0x08U /* Residual tile predicted by a coarse base tile */
 
 /*
  * Handle to an opened, 4-byte-aligned MGT1 terrain elevation tile in flash or RAM.
  *
- * Elevations are stored directly as height above the WGS84 ellipsoid (HAE) in integer steps of
- * q_step_m (default 2.0 m), eliminating runtime EGM2008 geoid conversion.  All queries use zero
- * heap allocation, zero static RAM, and zero libm calls.
+ * Elevations are stored directly as height above the WGS84 ellipsoid (HAE), eliminating runtime
+ * EGM2008 geoid conversion.  Supports standalone tiles (300 m TAWS area-max or 30 m) and
+ * multi-resolution pyramid residual tiles (30 m predicted by bilinear upsampling of a 300 m
+ * TAWS base tile).  Zero heap allocation, zero static RAM, and zero libm calls.
  */
-typedef struct {
-    const uint32_t *chk_off; /* Checkpoint bit offsets (nt_r * sub_count entries) */
-    const uint32_t *bits;    /* Bitstream words (including trailing zero guard word) */
-    uint32_t max_bits;       /* Exclusive bit-offset upper bound: (bit_words - 1) * 32 */
-    int32_t lat_south_e7;    /* South tile boundary in 1e-7 deg */
-    int32_t lat_north_e7;    /* North tile boundary in 1e-7 deg (lat_south_e7 + span_e7) */
-    int32_t lon_west_e7;     /* West tile boundary in 1e-7 deg */
-    uint32_t lon_west_u;     /* West tile boundary normalized to [0, 3600000000) */
-    uint32_t span_e7;        /* Tile angular span (height & width) in 1e-7 deg */
-    uint32_t row_num;        /* Reduced rows / gcd(rows, span_e7) */
-    uint32_t row_den;        /* Reduced span_e7 / gcd(rows, span_e7) */
-    uint32_t col_num;        /* Reduced cols / gcd(cols, span_e7) */
-    uint32_t col_den;        /* Reduced span_e7 / gcd(cols, span_e7) */
-    float q_step_m;          /* Quantization step in metres (q_step_mm * 1e-3f) */
-    uint16_t rows;           /* Grid rows (north to south) */
-    uint16_t cols;           /* Grid columns (west to east) */
-    uint16_t nt_r;           /* Block rows (rows / block_size) */
-    uint16_t nt_c;           /* Block columns (cols / block_size) */
-    int16_t tile_min_q;      /* Minimum quantized elevation across tile */
-    int16_t tile_max_q;      /* Maximum quantized elevation across tile */
-    uint8_t block_size;      /* Block side length B in [1, 16] */
-    uint8_t sub_stride;      /* Blocks per checkpoint in [1, 255] */
-    uint8_t k_dc;            /* Rice parameter for block DC deltas [0, 13] */
-    uint8_t k_ac;            /* Rice parameter for block payload bit lengths [0, 13] */
-    uint8_t k_max;           /* Rice parameter for block max deltas [0, 13] */
-    uint8_t flags;           /* MCU_GEO_TERRAIN_FLAG_* bitmask */
-    uint16_t sub_count;      /* Checkpoints per block row: ceil(nt_c / sub_stride) */
-} mcu_geo_terrain_t;
+typedef struct mcu_geo_terrain mcu_geo_terrain_t;
+
+struct mcu_geo_terrain {
+    const uint32_t *chk_off;       /* Checkpoint bit offsets (nt_r * sub_count entries) */
+    const uint32_t *bits;          /* Bitstream words (including trailing zero guard word) */
+    const mcu_geo_terrain_t *base; /* Optional coarse base tile (non-NULL iff HAS_BASE) */
+    const int16_t *base_cache_q;   /* Optional caller-decoded base grid [base->rows*base->cols] */
+    uint32_t max_bits;             /* Exclusive bit-offset upper bound: (bit_words - 1) * 32 */
+    int32_t lat_south_e7;          /* South tile boundary in 1e-7 deg */
+    int32_t lat_north_e7;          /* North tile boundary in 1e-7 deg (lat_south_e7 + span_e7) */
+    int32_t lon_west_e7;           /* West tile boundary in 1e-7 deg */
+    uint32_t lon_west_u;           /* West tile boundary normalized to [0, 3600000000) */
+    uint32_t span_e7;              /* Tile angular span (height & width) in 1e-7 deg */
+    uint32_t row_num;              /* Reduced rows / gcd(rows, span_e7) */
+    uint32_t row_den;              /* Reduced span_e7 / gcd(rows, span_e7) */
+    uint32_t col_num;              /* Reduced cols / gcd(cols, span_e7) */
+    uint32_t col_den;              /* Reduced span_e7 / gcd(cols, span_e7) */
+    float q_step_m;                /* Quantization step in metres (q_step_mm * 1e-3f) */
+    float q_dct_m;                 /* DCT quantization step in metres (q_dct_mm * 1e-3f) */
+    float base_r_scale;            /* Base row step per residual row (0 when standalone) */
+    float base_r_off;              /* Base row offset for residual row 0 */
+    float base_c_scale;            /* Base col step per residual col (0 when standalone) */
+    float base_c_off;              /* Base col offset for residual col 0 */
+    uint16_t rows;                 /* Grid rows (north to south) */
+    uint16_t cols;                 /* Grid columns (west to east) */
+    uint16_t nt_r;                 /* Block rows (rows / block_size) */
+    uint16_t nt_c;                 /* Block columns (cols / block_size) */
+    int16_t tile_min_q;            /* Minimum quantized elevation across tile */
+    int16_t tile_max_q;            /* Maximum quantized elevation across tile */
+    uint8_t block_size;            /* Block side length B in [1, 30] */
+    uint8_t sub_stride;            /* Blocks per checkpoint in [1, 255] */
+    uint8_t k_dc;                  /* Rice parameter for block DC/bmax deltas [0, 13] */
+    uint8_t k_ac;                  /* Rice parameter for block payload bit lengths [0, 13] */
+    uint8_t k_max;                 /* Rice parameter for block max deltas [0, 13] */
+    uint8_t flags;                 /* MCU_GEO_TERRAIN_FLAG_* bitmask */
+    uint16_t sub_count;            /* Checkpoints per block row: ceil(nt_c / sub_stride) */
+};
 
 /*
- * Validate and open an MGT1 terrain tile buffer (must be 4-byte aligned, little-endian uint32_t
- * words).  Returns false if buf/out is NULL, unaligned, truncated, or malformed.
+ * Validate and open a standalone MGT1 terrain tile buffer (4-byte aligned little-endian
+ * uint32_t words).  Rejects HAS_BASE residual tiles (use mcu_geo_terrain_open_with_base).
  */
 bool mcu_geo_terrain_open(const void *buf, size_t size_bytes, mcu_geo_terrain_t *out);
+
+/*
+ * Validate and open an MGT1 residual terrain tile (MCU_GEO_TERRAIN_FLAG_HAS_BASE) bound to an
+ * already-opened standalone coarse base tile (e.g. 1 deg 300 m TAWS tile).  The residual tile's
+ * footprint (1 deg or 0.1 deg) must lie within `base`.  If `base_cache_q` is non-NULL, it must
+ * point to a caller-decoded buffer filled by mcu_geo_terrain_decode_tile(base, base_cache_q) for
+ * O(1) base lookups; pass NULL for zero-RAM on-the-fly base decoding.
+ */
+bool mcu_geo_terrain_open_with_base(const void *buf, size_t size_bytes,
+                                    const mcu_geo_terrain_t *base, const int16_t *base_cache_q,
+                                    mcu_geo_terrain_t *out);
 
 /*
  * Query terrain HAE (metres above WGS84 ellipsoid) at exact 1e-7 deg coordinates.
@@ -207,10 +229,25 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
 /*
  * Decode an entire B x B block (tr in [0, nt_r), tc in [0, nt_c)) into out_q[B * B] in row-major
  * north-to-south, west-to-east order (quantized int16_t units; multiply by tile->q_step_m for
- * metres HAE).  Useful when pairing the decoder with a caller-owned block LRU cache.
+ * metres HAE).  Valid for standalone DPCM tiles (e.g. 300 m TAWS tiles); returns false if the
+ * block uses DCT_GUARD or HAS_BASE (use mcu_geo_terrain_decode_block_m instead).
  */
 bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                   int16_t *out_q);
+
+/*
+ * Decode an entire B x B block of any MGT1 tile (standalone or pyramid residual, including
+ * DCT_GUARD and SPARSE_FIX modes) into out_hae_m[B * B] in metres HAE.
+ */
+bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
+                                    float *out_hae_m);
+
+/*
+ * Decode an entire standalone DPCM tile (e.g. a 360 x 360 300 m TAWS base tile) into a caller
+ * buffer out_q[rows * cols], which may then be passed as `base_cache_q` to
+ * mcu_geo_terrain_open_with_base() for O(1) bilinear base lookups.
+ */
+bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q);
 
 #ifdef __cplusplus
 }
