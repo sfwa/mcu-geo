@@ -36,6 +36,9 @@ SRCS = [
     ROOT / "src" / "egm2008_dct15.c",
     ROOT / "src" / "egm2008_dct32.c",
     ROOT / "src" / "terrain.c",
+    ROOT / "src" / "wgs84.c",
+    ROOT / "src" / "isa.c",
+    ROOT / "src" / "gnss_time.c",
 ]
 
 STRICT_FLAGS = [

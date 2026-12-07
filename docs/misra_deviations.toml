@@ -1,0 +1,5 @@
+# Audited MISRA-C:2012 deviations for sfwa/mcu-geo.
+# Every entry must specify an exact rule ID (no wildcards), scoped file path(s),
+# rationale, mitigation, and approved_by. Mandatory MISRA C:2012 rules cannot be deviated.
+# Every entry must match at least one finding (CI fails on stale deviations).
+schema_version = 1

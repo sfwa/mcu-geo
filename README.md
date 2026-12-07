@@ -1,6 +1,6 @@
 # sfwa/mcu-geo
 
-Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, and **compressed WGS84 HAE terrain elevation tiles (MGT1)**, written for Cortex-M microcontrollers. MIT licence.
+Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, **compressed WGS84 HAE terrain elevation tiles (MGT1)**, **WGS84 ellipsoid / ECEF / NED / gravity / geodesic math**, **ISA atmosphere & compressible airspeed**, and **pure-integer GNSS/UTC time conversions**, written for Cortex-M microcontrollers. MIT licence.
 
 Every implementation lives in its own translation unit (`src/*.c`) with zero static RAM, zero heap allocation, and bounded stack usage. It needs only `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, plus `<math.h>` by default — or **zero `libm` and zero libc calls** when built with `-DMCU_GEO_NO_LIBM=1` (tested with `arm-none-eabi-nm -u` returning no undefined symbols on Cortex-M4F and Cortex-M7).
 
@@ -12,6 +12,7 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
   - [WMM2025](#wmm2025-benchmarks)
   - [EGM2008](#egm2008-benchmarks)
   - [Terrain elevation tiles (MGT1)](#terrain-elevation-tiles-mgt1)
+  - [WGS84, ISA atmosphere & GNSS time](#wgs84-isa-atmosphere--gnss-time)
   - [Optional unaligned little-endian bit reader](#optional-unaligned-little-endian-bit-reader)
   - [Cross-architecture footprint](#cross-architecture-footprint)
 - [How the encodings work](#how-the-encodings-work)
@@ -24,19 +25,22 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 | `mcu_geo_wmm2025_coarse` | `src/wmm2025_coarse.c` | WMM2025 spherical ($N=5$), no SV (centred at 2027.5), `int8_t` + $g_1^0$ pre-init |
 | `mcu_geo_wmm2025_sweet` | `src/wmm2025_sweet.c` | WMM2025 bit-packed sweet spot ($N=10$, $N_{\text{sv}}=4$ centred at 2027.5), WGS84 |
 | `mcu_geo_wmm2025_lossless` | `src/wmm2025_lossless.c` | WMM2025 bit-exact `0.1 nT` / `0.1 nT/yr` ($N=12$, $N_{\text{sv}}=12$), WGS84 |
-| `mcu_geo_mag_elements` | `src/mcu_geo_mag_elements.c` | Optional helper: derives `(H, F, D, I)` from a NED vector |
+| `mcu_geo_mag_elements*` | `src/mcu_geo_mag_elements.c` | Optional helper: derives `(H, F, D, I)` + WMM2025 validity & polar-blackout checks |
 | `mcu_geo_egm2008_tiny` | `src/egm2008_tiny.c` | EGM2008 15° × 15° `uint8_t` bilinear grid (zero trig, zero `sqrt`) |
 | `mcu_geo_egm2008_sh` | `src/egm2008_sh.c` | EGM2008 bit-packed geodetic spherical harmonics ($L=106, M=83$, $q=0.0625\text{ m}$) |
 | `mcu_geo_egm2008_dct15` | `src/egm2008_dct15.c` | EGM2008 random-access 15×15 2D-DCT tiles on a 30′ grid ($q=4.0\text{ m}$, sparse v2) |
 | `mcu_geo_egm2008_dct32` | `src/egm2008_dct32.c` | EGM2008 random-access 32×32 2D-DCT tiles on a 5′ grid ($q=1.45\text{ m}$, sparse v2) |
 | `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `300 m` area-max TAWS base + `30 m` `B=30` residual/standalone, `q=2/8 m`, O(1) TAWS block/box max) |
+| `mcu_geo_wgs84_*` | `src/wgs84.c` | Zero-double WGS84 `e7`/`e8` coords, Q30/Bowring LLA↔ECEF↔NED, curvature radii, Somigliana gravity, great-circle SLERP & Lambert/Vincenty geodesics |
+| `mcu_geo_isa_*` / `mcu_geo_airspeed_*` | `src/isa.c` | Zero-`powf` ISA atmosphere, barometric altitude / QNH offset, dry-air density, compressible Saint-Venant IAS/TAS, variance & EAS/Mach helpers |
+| `mcu_geo_civil_*` / `mcu_geo_gps_*` / `mcu_geo_gnss_*` | `src/gnss_time.c` | Pure-integer proleptic Gregorian, GPS week/iTOW/fTOW, DroneCAN TAI/GPS/UTC leap-second normalization & WMM2025 decimal-year conversion |
 
 ## Usage
 
 Either build `libmcu_geo.a` (or an isolated per-configuration archive via `make config-lib`) and link with `-ffunction-sections -fdata-sections -Wl,--gc-sections`, or copy the source files for only the model(s) you need:
 
 - Always include `include/mcu_geo.h` and `src/mcu_geo_internal.h`.
-- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c` and `src/terrain.c`, which have no compiled-in data header).
+- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c`, `src/terrain.c`, `src/wgs84.c`, `src/isa.c`, and `src/gnss_time.c`, which have no compiled-in data header).
 - `src/wmm2025_sweet.c` and `src/wmm2025_lossless.c` also require `src/wmm2025_bitpack_impl.h`.
 - `src/egm2008_dct15.c` and `src/egm2008_dct32.c` also require `src/egm2008_dct_impl.h`.
 
@@ -76,7 +80,7 @@ Build switches (define via `-D` or before `#include "mcu_geo.h"`):
 - `MCU_GEO_NO_LIBM=1`: no `<math.h>`, no `-lm`. Uses a built-in degree-9 minimax $\sin(\pi x)$ (compiled float32 peak error `≤ 1.9 × 10⁻⁷` on reduced inputs — `1.87 × 10⁻⁷` exhaustive non-FMA, `1.56 × 10⁻⁷` with FMA), single-instruction hardware `vsqrt.f32` / `fsqrt` / `sqrtss` / `f32.sqrt`, and a degree-7 minimax `atan2` (`0.0047°` peak / `0.0033°` RMS error) in `mcu_geo_mag_elements`.
 - `MCU_GEO_NO_HW_SQRT=1`: with `MCU_GEO_NO_LIBM=1`, replaces the hardware `sqrt` instruction with a 4-iteration float32 Newton-Raphson `sqrt` for FPU-less cores such as Cortex-M0+.
 - `MCU_GEO_FAST_UNALIGNED_LE=1`: opt-in speedup (defaults to `0`). By default, all packed bitstreams are stored as 4-byte-aligned `uint32_t` arrays and read via naturally aligned 32-bit word loads (tested in QEMU under both ARM GCC and ARM Clang at `-Oz` and `-O2` with `CCR.UNALIGN_TRP=1` enabled). Firmware that enables `CCR.UNALIGN_TRP=1` should still pass `-mno-unaligned-access` to the compiler (since compilers may otherwise synthesize unaligned accesses outside the bit reader) and must keep `MCU_GEO_FAST_UNALIGNED_LE=0`. On little-endian targets with `CCR.UNALIGN_TRP=0` (or x86/ARM64/WASM), enabling `MCU_GEO_FAST_UNALIGNED_LE=1` cuts QEMU `-Oz` instructions by a further 1–17% (see [below](#optional-unaligned-little-endian-bit-reader)); verify your target's alignment policy and measure on physical flash before enabling.
-- `MCU_GEO_WMM_NORM_LUT=1`: opt-in speedup for FPU-less cores such as Cortex-M0+/M3 (defaults to `0`). Precomputes the WMM2025 Schmidt normalization square roots in flash (`+256 B` for `wmm2025_sweet`, `+356 B` for `wmm2025_lossless`), cutting Cortex-M3 soft-float `-Oz` instructions by **39.2%** (`150,680 → 91,688`) and **36.6%** (`228,315 → 144,691`). Keep `0` on hardware-FPU targets (`vsqrt.f32`).
+- `MCU_GEO_WMM_NORM_LUT=1`: opt-in speedup for FPU-less cores such as Cortex-M0+/M3 (defaults to `0`). Precomputes the WMM2025 Schmidt normalization square roots in flash (`+256 B` LUT / `+208 B` net for `wmm2025_sweet`, `+356 B` LUT / `+308 B` net for `wmm2025_lossless`), cutting Cortex-M3 soft-float `-Oz` instructions by **39.2%** (`150,674 → 91,681`) and **36.6%** (`228,310 → 144,690`). Keep `0` on hardware-FPU targets (`vsqrt.f32`).
 
 ## Benchmarks
 
@@ -84,7 +88,7 @@ All numbers below are produced by `tools/benchmark.py` (`make bench`):
 
 - **Flash size:** `arm-none-eabi-gcc 15.2.1` (`-mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Oz -fno-math-errno -fno-trapping-math`), exact `.text` + `.rodata` per translation unit (`data` and `bss` are `0` for every `mcu-geo` model).
 - **Evaluation cost:** executed instructions per query on bare-metal Cortex-M7 under QEMU `mps2-an500 -icount shift=0` (25 MHz SysTick at 1 ns/instruction = 40 instructions/tick). Average and sample-max counts use 64 globally distributed coordinates covering oceans, mountain belts, trenches, poles and tile seams; for DCT15 and DCT32, exhaustive QEMU instruction maxima are also measured across **every** horizontal seam, **every** vertical seam (including the final tile row), and **every** 4-tile corner on Earth (1,104 corners / 2,256 seams for DCT15; 9,045 corners / 18,225 seams for DCT32). Physical-board wall-clock latency is not measured here; as rough guidance, dual-issue Cortex-M7 typically runs at ~0.9–1.2× executed instructions (`vdiv.f32`/`vsqrt.f32` take 14 cycles) and single-issue Cortex-M4F at ~1.1–1.4×.
-- **Stack:** zero-floor QEMU stack-painting high-water marks (`-Oz`, `MCU_GEO_NO_LIBM=1` for `mcu-geo` TUs, `libm` for the reference baselines). For the 8 shipped zero-`libm` `mcu-geo` translation units, GCC `-fstack-usage` static call-chain bounds match the QEMU dynamic high-water marks down to the byte on 7 of 8 TUs (and within 4 bytes on `egm2008_sh`: `56 B` static vs. `52 B` dynamic); for the two `libm`-calling reference baselines, dynamic marks (`2,976 B` / `92 B`) include external `libm` frames omitted from local static analysis (`2,864 B` / `80 B`).
+- **Stack:** zero-floor QEMU stack-painting high-water marks (`-Oz`, `MCU_GEO_NO_LIBM=1` for `mcu-geo` TUs, `libm` for the reference baselines). For the 8 WMM2025/EGM2008 zero-`libm` translation units, GCC `-fstack-usage` static call-chain bounds match the QEMU dynamic high-water marks down to the byte on 7 of 8 TUs (and within 4 bytes on `egm2008_sh`: `56 B` static vs. `52 B` dynamic); for the two `libm`-calling reference baselines, dynamic marks (`2,976 B` / `92 B`) include external `libm` frames omitted from local static analysis (`2,864 B` / `80 B`).
 - **WMM2025 accuracy:** 20,000 evaluations (2,000 equal-area Fibonacci-sphere points × 10 midpoint epochs across `[2025.0, 2030.0]`, `h = 0`) against double-precision WMM2025, computing inclination ($I$) and declination ($D$) through the public `mcu_geo_mag_elements()` C helper in both `libm` and `zero-libm` configurations. $D_{2k}$ excludes the NOAA polar blackout zone ($H < 2000\text{ nT}$); $D_{6k}$ excludes the caution zone ($H < 6000\text{ nT}$). At the exact geographic poles ($\pm 90^\circ$), `wmm2025_lossless` stays within `0.015 nT` (`libm`) / `0.027 nT` (zero `libm`) across 73 meridians, 3 altitudes, and 3 epochs. For context, NOAA/BGS's published $1\sigma$ uncertainty for base WMM2025 against the real geomagnetic field is **216 nT** 3D RMS ($X=137, Y=89, Z=141\text{ nT}$), $I = 0.20^\circ$, and $D = \sqrt{0.262^2 + (5417/H)^2}^\circ$.
 - **EGM2008 accuracy:** RMS, p99, and 20k sample max are measured on 20,000 continuous off-grid equal-area global points against GeographicLib's 1-arcminute `egm2008-1.pgm` (which itself matches exact degree-2190 EGM2008 to `0.8 mm` RMS bilinear / `0.7 mm` RMS cubic). **Global Max** is derived directly from the compiled evaluators and encoded tables across all **233,301,600 nodes** (`10801 × 21600`) of `egm2008-1.pgm` and verified with the public C functions. For context, EGM2008's own real-world accuracy vs. the true geoid is **~0.05–0.15 m** RMS (~6 cm ocean, ~10–18 cm land).
 
@@ -94,20 +98,20 @@ All numbers below are produced by `tools/benchmark.py` (`make bench`):
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | *Uncompressed `float64` ref*\* | `868 + 3,600` = **4,468 B** | *uses `libm`* | 0.00 (0.0) nT | 0.0000° | 0.0000° / 0.0000° | 45,770 / 47,760 | 45,497 | 2,976 B |
 | *Uncompressed `float32` ref* | `664 + 1,344` = **2,008 B** | *uses `libm`* | 0.01 (0.1) nT | 0.0000° | 0.0000° / 0.0000° | 5,393 / 5,440 | 6,236 | 92 B |
-| **`wmm2025_coarse`** ($N=5$, Sph) | `908 + 40` = **948 B** | `1,052 + 40` = **1,092 B** | **781** (1,997) nT | **0.754° / 0.753°** | **1.483° / 1.133°** | **1,565 / 1,600** | **1,580** | **80 B** |
-| **`wmm2025_sweet`** ($N=10$, SV=4) | `1,152 + 102` = **1,254 B** | `1,332 + 102` = **1,434 B** | **79.0** (203) nT | **0.081° / 0.081°** | **0.122° / 0.108°** | **8,223 / 8,240** | **8,211** | **124 B** |
-| **`wmm2025_lossless`** ($N=12$, SV=12) | `1,152 + 312` = **1,464 B** | `1,332 + 312` = **1,644 B** | **0.013** (0.06) nT | **0.00001° / 0.0033°** | **0.0033° / 0.0033°**† | **12,993 / 13,000** | **13,113** | **124 B** |
+| **`wmm2025_coarse`** ($N=5$, Sph) | `908 + 40` = **948 B** | `1,044 + 40` = **1,084 B** | **781** (1,997) nT | **0.754° / 0.753°** | **1.483° / 1.133°** | **1,570 / 1,600** | **1,579** | **80 B** |
+| **`wmm2025_sweet`** ($N=10$, SV=4) | `1,148 + 102` = **1,250 B** | `1,328 + 102` = **1,430 B** | **79.0** (203) nT | **0.081° / 0.081°** | **0.122° / 0.108°** | **8,225 / 8,240** | **8,206** | **124 B** |
+| **`wmm2025_lossless`** ($N=12$, SV=12) | `1,148 + 312` = **1,460 B** | `1,328 + 312` = **1,640 B** | **0.013** (0.05) nT | **0.00001° / 0.0033°** | **0.0033° / 0.0033°**† | **12,993 / 13,000** | **13,109** | **124 B** |
 
-*\*Textbook `double` evaluator (`geo.cpp`-style: 90 structs = 3,600 B, `P[13][13]` + `dP[13][13]` on stack, `pow`/`asin`/`hypot`/`sin`/`cos`); flash excludes linked double-precision `libm`. On Cortex-M7 it was compiled and timed with hardware double FPU (`fpv5-d16`); on Cortex-M4F (`fpv4-sp-d16`, single-precision FPU only, QEMU `mps2-an386`), software double emulation increases the reference cost to **1,278,268** instructions at `-Oz` (**27.9×** M7) and **1,278,539** at `-O2` (**28.1×** M7), whereas single-precision `wmm2025_lossless` stays at **12,982** (`-Oz`) / **13,116** (`-O2`) — **97–98× faster** than the `float64` reference on Cortex-M4F.*
-*†With `MCU_GEO_NO_LIBM=0` (`libm`), `wmm2025_lossless` + `mcu_geo_mag_elements` achieves `0.00001°` RMS (`0.00011°` max) on $D_{2k}$ and `0.00001°` RMS (`0.00005°` max) on $I$. With `MCU_GEO_NO_LIBM=1`, the degree-7 minimax `atan2` bounds peak angle error to `0.0047°` (`0.0033°` RMS).*
+*\*Textbook `double` evaluator (`geo.cpp`-style: 90 structs = 3,600 B, `P[13][13]` + `dP[13][13]` on stack, `pow`/`asin`/`hypot`/`sin`/`cos`); flash excludes linked double-precision `libm`. On Cortex-M7 it was compiled and timed with hardware double FPU (`fpv5-d16`); on Cortex-M4F (`fpv4-sp-d16`, single-precision FPU only, QEMU `mps2-an386`), software double emulation increases the reference cost to **1,278,268** instructions at `-Oz` (**27.9×** M7) and **1,278,539** at `-O2` (**28.1×** M7), whereas single-precision `wmm2025_lossless` stays at **12,998** (`-Oz`) / **13,116** (`-O2`) — **97–98× faster** than the `float64` reference on Cortex-M4F.*
+*†With `MCU_GEO_NO_LIBM=0` (`libm`), `wmm2025_lossless` + `mcu_geo_mag_elements` achieves `0.00001°` RMS (`0.00013°` max) on $D_{2k}$ and `0.00001°` RMS (`0.00005°` max) on $I$. With `MCU_GEO_NO_LIBM=1`, the degree-7 minimax `atan2` bounds peak angle error to `0.0047°` (`0.0033°` RMS).*
 
-Optional derived elements helper (`mcu_geo_mag_elements`): **100 B** (`libm`) or **320 B** (zero `libm`), **8 B** stack, **138 avg / 160 max** instructions at `-Oz` (`132` avg at `-O2`, vs. `255` avg with `libm`).
+Optional derived elements & validity helper (`src/mcu_geo_mag_elements.c`): `mcu_geo_mag_elements()` alone is **100 B** (`libm`) or **320 B** (zero `libm`) with `--gc-sections` (**392 B** `libm` / **612 B** zero `libm` for all 3 functions including `mcu_geo_mag_elements_valid` and `mcu_geo_wmm2025_params_valid`), **8 B** stack, **138 avg / 160 max** instructions at `-Oz` (`132` avg at `-O2`, vs. `255` avg with `libm`).
 
 Takeaways:
 
-- **`wmm2025_lossless`** fits the entire bit-exact WMM2025 model (exact at $\pm 90^\circ$ with exact arbitrary-float32 longitude reduction) in **1.43 KiB** (`libm`) / **1.61 KiB** (zero `libm`) — **2.7–3.1× smaller**, **3.5× faster** on Cortex-M7 (**97–98× faster** on Cortex-M4F), and **24× less stack** (`124 B`) than the uncompressed `float64` reference, with **0.013 nT RMS** loss.
-- **`wmm2025_sweet`** fits in **1,254 B** (`libm`) / **1,434 B** (zero `libm`) and evaluates in **8.2k instructions** (`124 B` stack), adding only ~14 nT in quadrature to WMM2025's own 216 nT uncertainty (optional `--wmm-sweet-qm 6.0 --wmm-sweet-qs 6.25` keeps the same `102 B` table while lowering 20k 3D RMS to `70.2 nT` / `194.8 nT` max, trading higher blackout-edge $D_{2k}$ max).
-- **`wmm2025_coarse`** fits in **948–1,092 B** and evaluates in **1,565 instructions** for ~1.1–1.5° declination RMS.
+- **`wmm2025_lossless`** fits the entire bit-exact WMM2025 model (exact at $\pm 90^\circ$ with exact arbitrary-float32 longitude reduction) in **1.43 KiB** (`libm`) / **1.60 KiB** (zero `libm`) — **2.7–3.1× smaller**, **3.5× faster** on Cortex-M7 (**97–98× faster** on Cortex-M4F), and **24× less stack** (`124 B`) than the uncompressed `float64` reference, with **0.013 nT RMS** loss.
+- **`wmm2025_sweet`** fits in **1,250 B** (`libm`) / **1,430 B** (zero `libm`) and evaluates in **8.2k instructions** (`124 B` stack), adding only ~14 nT in quadrature to WMM2025's own 216 nT uncertainty (optional `--wmm-sweet-qm 6.0 --wmm-sweet-qs 6.25` keeps the same `102 B` table while lowering 20k 3D RMS to `70.2 nT` / `194.8 nT` max, trading higher blackout-edge $D_{2k}$ max).
+- **`wmm2025_coarse`** fits in **948–1,084 B** and evaluates in **1,570 instructions** for ~1.1–1.5° declination RMS.
 
 ### EGM2008 benchmarks
 
@@ -118,27 +122,27 @@ Takeaways:
 | *Uncompressed `egm2008-5` (5′ PGM)* | `304 + 18,671,040` = **17.8 MiB** | **17.8 MiB** | 0.0117 m | 0.049 m | 0.168 m | **0.465 m** | *~93 / 120*‡ | *~100*‡ | 8 B |
 | *Uncompressed `egm2008-15` (15′ PGM)* | `304 + 2,076,480` = **1.98 MiB** | **1.98 MiB** | 0.0785 m | 0.327 m | 1.155 m | **2.712 m** | 93 / 120 | 100 | 8 B |
 | **`egm2008_tiny`** (15° `u8` grid)§ | `452 + 312` = **764 B** | `452 + 312` = **764 B** | **4.668 m** | 14.85 m | 24.76 m | **30.54 m** | **85 / 120** | **97** | **8 B** |
-| **`egm2008_sh`** (SH bitpack, $L=106, M=83$) | `752 + 1,534` = **2,286 B** | `924 + 1,534` = **2,458 B** | **1.690 m** | 5.36 m | 14.01 m | **22.07 m** | **166,384 / 166,400** | **175,753** | **52 B** |
-| **`egm2008_dct15`** (30′ 15×15, $q=4$)‖ | `1,584 + 13,348` = **14.6 KiB** | `1,584 + 13,348` = **14.6 KiB** | **0.527 m** | 1.64 m | 4.52 m | **7.21 m** | **2,105 / 7,040** (**15,800**) | **1,856** (**13,560**) | **240 B** |
-| **`egm2008_dct32`** (5′ 32×32, $q=1.45$) | `1,596 + 164,748` = **162.4 KiB** | `1,596 + 164,748` = **162.4 KiB** | **0.107 m** | 0.32 m | 0.73 m | **1.39 m** | **3,271 / 10,040** (**24,720**) | **2,931** (**21,560**) | **384 B** |
+| **`egm2008_sh`** (SH bitpack, $L=106, M=83$) | `776 + 1,534` = **2,310 B** | `944 + 1,534` = **2,478 B** | **1.690 m** | 5.36 m | 14.01 m | **22.07 m** | **166,386 / 166,400** | **175,823** | **52 B** |
+| **`egm2008_dct15`** (30′ 15×15, $q=4$)‖ | `1,544 + 13,348` = **14.5 KiB** | `1,544 + 13,348` = **14.5 KiB** | **0.527 m** | 1.64 m | 4.52 m | **7.21 m** | **2,045 / 6,800** (**15,160**) | **1,754** (**12,520**) | **248 B** |
+| **`egm2008_dct32`** (5′ 32×32, $q=1.45$) | `1,552 + 164,748` = **162.4 KiB** | `1,552 + 164,748` = **162.4 KiB** | **0.107 m** | 0.32 m | 0.73 m | **1.39 m** | **3,166 / 9,600** (**23,520**) | **2,779** (**19,960**) | **392 B** |
 
 *†`egm2008-1` and `egm2008-2_5` accuracy figures are GeographicLib's published bilinear errors vs. exact degree-2190 EGM2008 (cubic: `0.7 mm / 2.2 mm max` for `1'`, `0.8 mm / 31 mm max` for `2.5'`, `4.5 mm / 294 mm max` for `5'`).*
 *‡Identical O(1) bilinear lookup function as `egm2008-15` (measured in QEMU at 93 avg / 120 max instructions); larger PGM grids exceed QEMU `mps2-an500`'s 4 MiB ROM.*
 *§The checked-in `egm2008_tiny_data.h` uses exact 15° node sampling (`0.375 m` max error on the 15° nodes). Regenerating with `--tiny-mode fitted` fits the same 312-byte bilinear table via latitude-weighted least squares with fixed poles, lowering off-grid RMS from `4.668 m → 3.678 m`, p99 from `14.85 m → 11.93 m`, and 1′ global max from `30.54 m → 28.91 m` (at the trade-off of up to `11.57 m` error on the original 15° grid nodes).*
 *‖Optional `--dct15-mode fitted` fits the 30′ lattice before DCT quantization: at `q=4.0`, global max drops from `7.21 m → 5.99 m` (`0.514 m` RMS); at `q=4.5`, global max is `5.99 m` (`0.549 m` RMS). Regenerating with `--dct-format dense` selects v1 dense EG0 tables (decoded with `ctz` zero-run skipping).*
 
-Exhaustive 2-tile single-axis seam QEMU instruction maxima (sweeping every horizontal seam and every vertical seam across all tile rows and columns, including the final tile row): `8,280` (`-Oz`) / `7,160` (`-O2`) for `egm2008_dct15`, and `13,360` (`-Oz`) / `11,720` (`-O2`) for `egm2008_dct32`.
+Exhaustive 2-tile single-axis seam QEMU instruction maxima (sweeping every horizontal seam and every vertical seam across all tile rows and columns, including the final tile row): `7,920` (`-Oz`) / `6,600` (`-O2`) for `egm2008_dct15`, and `12,760` (`-Oz`) / `10,840` (`-O2`) for `egm2008_dct32`.
 
 Takeaways:
 
 - **`egm2008_tiny`** needs **764 B total**, **8 B** stack, zero `libm`, and **85 instructions** for coarse ~4.7 m RMS (or ~3.7 m RMS with `--tiny-mode fitted`).
-- **`egm2008_sh`** reaches **1.69 m RMS** in **2.40 KiB** (zero `libm`) and **52 B** stack; per-order truncation (`2,377` vs. `5,778` steps), 1-sqrt recurrence (`b = a / a_prev`), and paired single-peek coefficient decoding cut runtime to **166.4k instructions** at `-Oz`.
-- **`egm2008_dct15`** hits **0.53 m RMS** (`7.21 m` global max across 233.3M nodes) with zero trig calls in **14.6 KiB** (**139× smaller** than 15′ PGM, **1,253× smaller** than 5′ PGM), **240 B** stack, and **1.86k avg instructions** at `-O2` (`13.6k` exhaustive 4-tile corner max).
-- **`egm2008_dct32`** hits **10.7 cm RMS** (`1.39 m` global max across 233.3M nodes) — matching EGM2008's own real-world ~10 cm land accuracy — with zero trig calls in **162.4 KiB** (**112× smaller** than 5′ `egm2008-5.pgm` and **2,806× smaller** than 1′ `egm2008-1.pgm`), **384 B** stack, and **2.93k avg instructions** at `-O2` (`21.6k` exhaustive 4-tile corner max across all 9,045 tile corners; the 4-tile corner path triggers on only ~0.1% of random queries).
+- **`egm2008_sh`** reaches **1.69 m RMS** in **2.42 KiB** (zero `libm`) and **52 B** stack; per-order truncation (`2,377` vs. `5,778` steps), 1-sqrt recurrence (`b = a / a_prev`), and paired single-peek coefficient decoding cut runtime to **166.4k instructions** at `-Oz`.
+- **`egm2008_dct15`** hits **0.53 m RMS** (`7.21 m` global max across 233.3M nodes) with zero trig calls in **14.5 KiB** (**139× smaller** than 15′ PGM, **1,254× smaller** than 5′ PGM), **248 B** stack, and **1.75k avg instructions** at `-O2` (`12.5k` exhaustive 4-tile corner max).
+- **`egm2008_dct32`** hits **10.7 cm RMS** (`1.39 m` global max across 233.3M nodes) — matching EGM2008's own real-world ~10 cm land accuracy — with zero trig calls in **162.4 KiB** (**112× smaller** than 5′ `egm2008-5.pgm` and **2,806× smaller** than 1′ `egm2008-1.pgm`), **392 B** stack, and **2.78k avg instructions** at `-O2` (`20.0k` exhaustive 4-tile corner max across all 9,045 tile corners; the 4-tile corner path triggers on only ~0.1% of random queries).
 
 ### Terrain elevation tiles (MGT1)
 
-`tools/encode_terrain.py` encodes terrain grids (SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz`, Mapzen Terrarium PNGs, or cached `.npz` grids) into random-access **MGT1** binary tiles decoded by `src/terrain.c` (`11,886 B` flash on Cortex-M7, `11,912 B` on Cortex-M4F, `12,550 B` on Cortex-M0+, `0 B` static RAM, `896–1,104 B` dynamic stack, zero `libm`, safe under `CCR.UNALIGN_TRP=1`):
+`tools/encode_terrain.py` encodes terrain grids (SRTM/Skadi/Copernicus `.hgt` / `.hgt.gz`, Mapzen Terrarium PNGs, or cached `.npz` grids) into random-access **MGT1** binary tiles decoded by `src/terrain.c` (`11,810 B` flash on Cortex-M7, `11,832 B` on Cortex-M4F, `12,434 B` on Cortex-M0+, `0 B` static RAM, `888–1,096 B` dynamic stack, zero `libm`, safe under `CCR.UNALIGN_TRP=1`):
 
 - **Two-tier `300 m` TAWS base + `30 m` (`B=30`) pyramid:**
   - **`1° × 1° @ 300 m` TAWS base (`360 × 360`, `10×10` area-max):** standalone DPCM tile (`CONST` / `DPCM_MED` / 6-neighbor `DPCM_SLOPE` with `SPARSE` or `RICE` coding) embedding per-block `block_max_q - dc_q` deltas (`HAS_BMAX=1`) so `mcu_geo_terrain_block_max_e7_m()` and `mcu_geo_terrain_box_max_e7_m()` return conservative clearance maxima in O(1) (~920–1,630 instructions) without decoding any pixels.
@@ -156,14 +160,14 @@ Measured on a real **1° × 1° Southern California coastal + mountain tile** (`
 
 | Tile profile (SoCal `N34W120`, `B=30, s=4`) | Grid | Raw `int16` | MGT1 Size | bpp (Ratio) | M7 `-Oz` `hae_e7` avg / max | M7 `-O2` `hae_e7` avg (`+FAST_LE`) | M7 `-Oz` `block_max` | M7 `-Oz` 5×5 km `box_max` | M7 `-Oz` `decode_block_m` | Stack |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`q=2 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **75.5 KiB** | 4.77 (`3.35×`) | **69,911** / 139,720 | **53,706** (`51,976`) | **920** | **1,630** | 131,392 | 912 B |
-| **`q=2 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **37.7 KiB** | 2.39 (`6.71×`) | **61,823** / 139,600 *(132,335)* | **47,385** (`45,778`) *(103,424)* | **1,221** | **2,036** | 290,580 | 912 B *(1,088 B)* |
-| **`q=2 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **47.4 KiB** | 3.00 (`5.33×`) | **71,942** / 139,920 *(142,034)* | **57,030** (`55,173`) *(112,782)* | **1,339** | **2,168** | 282,020 | 912 B *(1,088 B)* |
-| **`q=2 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **3.20 MiB** | 2.07 (`7.73×`) | **42,458** / 140,480 *(119,131)* | **33,259** (`32,189`) *(92,226)* | **920** | **1,630** | 285,571 | 912 B *(1,104 B)* |
-| **`q=8 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **50.9 KiB** | 3.22 (`4.97×`) | **66,235** / 139,720 | **49,961** (`48,434`) | **920** | **1,629** | 125,407 | 896 B |
-| **`q=8 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **18.2 KiB** | 1.15 (`13.94×`) | **30,444** / 134,520 *(100,335)* | **23,889** (`23,002`) *(79,230)* | **1,220** | **2,035** | 332,225 | 896 B *(1,088 B)* |
-| **`q=8 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **25.9 KiB** | 1.64 (`9.78×`) | **49,584** / 138,400 *(119,676)* | **38,169** (`36,730`) *(93,917)* | **1,339** | **2,167** | 337,505 | 912 B *(1,088 B)* |
-| **`q=8 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **1.70 MiB** | 1.10 (`14.54×`) | **32,785** / 139,480 *(105,621)* | **24,591** (`23,704`) *(79,647)* | **920** | **1,629** | 286,780 | 912 B *(1,088 B)* |
+| **`q=2 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **75.5 KiB** | 4.77 (`3.35×`) | **69,911** / 139,720 | **53,706** (`51,976`) | **919** | **1,630** | 131,391 | 904 B |
+| **`q=2 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **37.7 KiB** | 2.39 (`6.71×`) | **61,797** / 139,600 *(132,307)* | **47,379** (`45,771`) *(103,418)* | **1,220** | **2,037** | 283,468 | 904 B *(1,080 B)* |
+| **`q=2 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **47.4 KiB** | 3.00 (`5.33×`) | **71,934** / 139,880 *(142,026)* | **57,023** (`55,167`) *(112,776)* | **1,339** | **2,168** | 274,821 | 904 B *(1,080 B)* |
+| **`q=2 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **3.20 MiB** | 2.07 (`7.73×`) | **42,435** / 140,480 *(119,111)* | **33,252** (`32,182`) *(92,219)* | **922** | **1,627** | 278,975 | 904 B *(1,096 B)* |
+| **`q=8 m`: `1° @ 300 m` TAWS base** | `360 × 360` | 253.1 KiB | **50.9 KiB** | 3.22 (`4.97×`) | **66,235** / 139,720 | **49,961** (`48,434`) | **921** | **1,630** | 125,403 | 888 B |
+| **`q=8 m`: `0.1° @ 30 m` coast** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **18.2 KiB** | 1.15 (`13.94×`) | **30,332** / 134,520 *(100,222)* | **23,880** (`22,994`) *(79,222)* | **1,220** | **2,034** | 325,838 | 888 B *(1,080 B)* |
+| **`q=8 m`: `0.1° @ 30 m` mtn** (cached / 0-RAM) | `360 × 360` | 253.1 KiB | **25.9 KiB** | 1.64 (`9.78×`) | **49,470** / 138,400 *(119,560)* | **38,162** (`36,723`) *(93,910)* | **1,340** | **2,168** | 330,630 | 904 B *(1,080 B)* |
+| **`q=8 m`: `1° @ 30 m` residual** (cached / 0-RAM) | `3600 × 3600` | 24.7 MiB | **1.70 MiB** | 1.10 (`14.54×`) | **32,736** / 139,440 *(105,572)* | **24,583** (`23,696`) *(79,639)* | **921** | **1,628** | 280,207 | 904 B *(1,080 B)* |
 
 *For residual rows, `block_max` and `5×5 km box_max` are queried directly on the bound `300 m` TAWS base tile; parenthesized values show zero-RAM (`base_cache_q = NULL`) uncached base lookup costs. Pairing `mcu_geo_terrain_decode_block_m()` with a small caller-owned LRU cache of decoded `float[900]` blocks amortizes decode cost across ~900 adjacent `30 m` cells (`900 m × 900 m`) along a flight track.*
 
@@ -187,33 +191,55 @@ tar -xzf mcu-geo-mgt1-30m-q8.tar.gz
 
 Each archive includes a `README.md` with usage examples and full upstream attribution (also hosted at [terrain.e76.ch/README.md](https://terrain.e76.ch/README.md)). Source terrain data is derived from [Mapzen / Tilezen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (`skadi`, inheriting upstream attributions per [`tilezen/joerd/docs/attribution.md`](https://github.com/tilezen/joerd/blob/master/docs/attribution.md): USGS 3DEP/NED/GMTED2010/SRTM, NOAA ETOPO1, Copernicus EU-DEM, ArcticDEM [NSF 1043681/1559691/1542736, DigitalGlobe], Geoscience Australia, Austria DGM, Open Government Licence – Canada, INEGI Mexico, LINZ New Zealand [CC BY 3.0 NZ], Kartverket Norway, UK Environment Agency) and converted to WGS84 HAE with NGA/NASA EGM96 via [GeographicLib](https://geographiclib.sourceforge.io/) (`egm96-5.pgm`, MIT). Provided as-is; **not** certified aviation terrain data. Below-sea-level land and source coastal ocean bathymetry are preserved without clamping.
 
+### WGS84, ISA atmosphere & GNSS time
+
+Measured on bare-metal Cortex-M7 (`arm-none-eabi-gcc 15.2.1`, `MCU_GEO_NO_LIBM=1`, QEMU `mps2-an500 -icount shift=0`, zero `libm`, zero double soft-float, zero static RAM):
+
+| Function | Module | Cortex-M7 Inst `-Oz` avg / max | Cortex-M7 Inst `-O2` avg / max | Stack (`-Oz` / `-O2` dyn) |
+| --- | --- | ---: | ---: | ---: |
+| `mcu_geo_wgs84_lla_e8_to_ecef_q10` | `src/wgs84.c` | **658** / 720 | **650** / 720 | 148 B / 120 B |
+| `mcu_geo_wgs84_ecef_q10_to_lla_e8` | `src/wgs84.c` | **2,280** / 2,360 | **2,207** / 2,320 | 292 B / 272 B |
+| `mcu_geo_wgs84_rot_ned_from_ecef_q10` | `src/wgs84.c` | **598** / 640 | **606** / 640 | 104 B / 96 B |
+| `mcu_geo_wgs84_great_circle_interp_q10` | `src/wgs84.c` | **3,497** / 3,600 | **3,440** / 3,560 | 460 B / 416 B |
+| `mcu_geo_wgs84_distance_bearing_e7` (10 km / global) | `src/wgs84.c` | **3,119** / **3,042** avg | **2,999** / **2,833** avg | 396 B / 384 B |
+| `mcu_geo_wgs84_destination_e7` (10 km / 714 km Vincenty) | `src/wgs84.c` | **5,168** / **2,308** avg | **4,942** / **2,019** avg | 484 B / 220 B |
+| `mcu_geo_isa_pressure_to_alt_m` | `src/isa.c` | **123** / 160 | **133** / 160 | 16 B / 12 B |
+| `mcu_geo_airspeed_tas_mps` | `src/isa.c` | **105** / 120 | **115** / 120 | 8 B / 8 B |
+| `mcu_geo_gnss_to_utc_us` | `src/gnss_time.c` | **55** / 80 | **60** / 80 | 12 B / 8 B |
+| `mcu_geo_wmm2025_utc_us_to_decimal_year` | `src/gnss_time.c` | **70** / 80 | **61** / 80 | 8 B / 8 B |
+
 ### Optional unaligned little-endian bit reader (`MCU_GEO_FAST_UNALIGNED_LE=1`)
 
 On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex-M7/M4F with `CCR.UNALIGN_TRP=0`), compiling with `-DMCU_GEO_FAST_UNALIGNED_LE=1` replaces the aligned 2-word `uint32_t` peek in `mcu_geo_peek25` with a single 4-byte `__builtin_memcpy` (zero `libc` dependency). Measured QEMU Cortex-M7 (`-Oz`, `MCU_GEO_NO_LIBM=1`) instruction counts:
 
 | Model | Default aligned `uint32_t` (`FAST_UNALIGNED_LE=0`) | `FAST_UNALIGNED_LE=1` | Change | Flash delta |
 | --- | ---: | ---: | ---: | ---: |
-| `wmm2025_sweet` | 8,223 avg | **7,720 avg** | **-6.1%** | -12 B |
-| `wmm2025_lossless` | 12,993 avg | **12,825 avg** | **-1.3%** | -16 B |
-| `egm2008_sh` | 166,384 avg | **154,631 avg** | **-7.1%** | -32 B |
-| `egm2008_dct15` | 2,105 avg (15,800 corner max) | **1,830 avg** (**13,200** corner max) | **-13.1%** | +12 B |
-| `egm2008_dct32` | 3,271 avg (24,720 corner max) | **2,876 avg** (**20,640** corner max) | **-12.1%** | +12 B |
+| `wmm2025_sweet` | 8,225 avg | **7,721 avg** | **-6.1%** | -12 B |
+| `wmm2025_lossless` | 12,993 avg | **12,826 avg** | **-1.3%** | -16 B |
+| `egm2008_sh` | 166,386 avg | **154,634 avg** | **-7.1%** | -36 B |
+| `egm2008_dct15` | 2,045 avg (15,160 corner max) | **1,768 avg** (**12,560** corner max) | **-13.5%** | -20 B |
+| `egm2008_dct32` | 3,166 avg (23,520 corner max) | **2,771 avg** (**19,520** corner max) | **-12.5%** | -20 B |
 
 ### Cross-architecture footprint (`MCU_GEO_NO_LIBM=1`, `-Oz`)
 
-| Model | Cortex-M7 (`fpv5-sp-d16`) | Cortex-M4F (`fpv4-sp-d16`) | WASM32 (stripped `.wasm`) | ARM64 (Apple Clang) |
+| Model / Module | Cortex-M7 (`fpv5-sp-d16`) | Cortex-M4F (`fpv4-sp-d16`) | WASM32 (stripped `.wasm`) | ARM64 (Apple Clang) |
 | --- | ---: | ---: | ---: | ---: |
-| `wmm2025_coarse` | 1,092 B | 1,096 B | 1,435 B | 1,176 B |
-| `wmm2025_sweet` | 1,434 B | 1,434 B | 1,832 B | 1,676 B |
-| `wmm2025_lossless` | 1,644 B | 1,640 B | 2,037 B | 1,892 B |
-| `mcu_geo_mag_elements` | 320 B | 332 B | 369 B | 304 B |
+| `wmm2025_coarse` | 1,084 B | 1,088 B | 1,425 B | 1,184 B |
+| `wmm2025_sweet` | 1,430 B | 1,426 B | 1,822 B | 1,680 B |
+| `wmm2025_lossless` | 1,640 B | 1,632 B | 2,027 B | 1,896 B |
+| `mcu_geo_mag_elements` (all 3 fns)* | 612 B | 624 B | 770 B | 668 B |
 | `egm2008_tiny` | 764 B | 768 B | 1,030 B | 816 B |
-| `egm2008_sh` | 2,458 B | 2,462 B | 2,877 B | 2,624 B |
-| `egm2008_dct15` | 14,932 B | 14,936 B | 15,917 B | 15,476 B |
-| `egm2008_dct32` | 166,344 B | 166,352 B | 167,291 B | 166,852 B |
-| `terrain` (all 14 API fns) | 11,886 B | 11,912 B | 19,611 B | 16,560 B |
+| `egm2008_sh` | 2,478 B | 2,482 B | 2,883 B | 2,636 B |
+| `egm2008_dct15` | 14,892 B | 14,896 B | 15,860 B | 15,408 B |
+| `egm2008_dct32` | 166,300 B | 166,300 B | 167,222 B | 166,776 B |
+| `terrain` (all 14 API fns) | 11,810 B | 11,832 B | 19,204 B | 16,352 B |
+| `wgs84` (all 29 API fns) | 8,942 B | 8,962 B | 12,013 B | 9,760 B |
+| `isa` (all 13 API fns) | 2,144 B | 2,156 B | 2,779 B | 2,788 B |
+| `gnss_time` (all 8 API fns) | 1,052 B | 1,060 B | 1,310 B | 1,140 B |
 
-On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_SQRT=1`), all 9 translation units build cleanly with zero `libm` symbols (linking IEEE-754 soft-float `__aeabi_*` helpers from `libgcc` adds ~4.5 KiB once), and optional `-DMCU_GEO_WMM_NORM_LUT=1` cuts Cortex-M3 `-Oz` instructions by 37–39% (`wmm2025_sweet` `150,680 → 91,688`, `wmm2025_lossless` `228,315 → 144,691`).
+*\*With `--gc-sections`, linking only `mcu_geo_mag_elements()` (without `_valid` / `params_valid`) uses **320 B** on Cortex-M7 (`369 B` WASM32).*
+
+On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_SQRT=1`), all 12 translation units build cleanly with zero `libm` symbols (linking IEEE-754 soft-float `__aeabi_*` helpers from `libgcc` adds ~4.5 KiB once), and optional `-DMCU_GEO_WMM_NORM_LUT=1` cuts Cortex-M3 `-Oz` instructions by 37–39% (`wmm2025_sweet` `150,674 → 91,681`, `wmm2025_lossless` `228,310 → 144,690`).
 
 ## How the encodings work
 
@@ -228,7 +254,7 @@ On FPU-less cores (e.g. Cortex-M0+/M3 with `-DMCU_GEO_NO_LIBM=1 -DMCU_GEO_NO_HW_
 
 ## Building, testing and regenerating
 
-The `Makefile` keeps immutable target/ABI flags (`ARM_TARGET_CFLAGS`: `-mcpu`, `-mthumb`, `-mfpu`, `-mfloat-abi`) and model switches (`MODEL_CFLAGS`: `-Iinclude`, `NO_LIBM`/`NO_HW_SQRT`/`FAST_UNALIGNED_LE`/`WMM_NORM_LUT`) separate from overridable `CFLAGS`/`ARM_CFLAGS`, hashes compiler and flags verbatim (preserving quotes and repeated whitespace inside quoted names), isolates objects, `.d` header dependencies (`-MMD -MP` in compile recipes), and per-configuration archives under `cfg-<cksum>/libmcu_geo.a`, and publishes the shared top-level `libmcu_geo.a` and `.active` marker atomically via `tools/publish_archive.py` under a process-lifetime kernel `flock` (released immediately by the OS if interrupted).
+The `Makefile` keeps immutable target/ABI flags (`ARM_TARGET_CFLAGS`: `-mcpu`, `-mthumb`, `-mfpu`, `-mfloat-abi`) and model switches (`MODEL_CFLAGS`: `-Iinclude`, `NO_LIBM`/`NO_HW_SQRT`/`FAST_UNALIGNED_LE`/`WMM_NORM_LUT`/`NO_BUILTIN_CTZ`) separate from overridable `CFLAGS`/`ARM_CFLAGS`, hashes compiler and flags verbatim (preserving quotes and repeated whitespace inside quoted names), isolates objects, `.d` header dependencies (`-MMD -MP` in compile recipes), and per-configuration archives under `cfg-<cksum>/libmcu_geo.a`, and publishes the shared top-level `libmcu_geo.a` and `.active` marker atomically via `tools/publish_archive.py` under a process-lifetime kernel `flock` (released immediately by the OS if interrupted).
 
 ```bash
 make                        # build & publish host build/host/libmcu_geo.a (uses libm)
@@ -239,9 +265,45 @@ make arm NO_LIBM=1 FAST_UNALIGNED_LE=1   # opt-in unaligned little-endian bit re
 make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
 make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1 WMM_NORM_LUT=1
 make test                   # host (libm, zero-libm, fast-LE, soft-sqrt, WMM LUT, ASan/UBSan), Makefile, generator + ARM GCC/Clang QEMU tests
+make coverage               # Clang source-based code coverage + MC/DC across all 6 host build configs (build/coverage/)
+make COVERAGE=1 NO_LIBM=1 CC=clang config-lib   # isolated coverage-instrumented archive (-O0 -g + MC/DC)
 ```
 
-CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`).
+CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all 12 modules), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), `mcu_geo::terrain` (standalone MGT1 terrain decoder), `mcu_geo::wgs84` (WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics), `mcu_geo::isa` (ISA atmosphere, barometric altitude & compressible airspeed), and `mcu_geo::gnss_time` (pure-integer GNSS/UTC/civil/WMM-year time conversions), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
+
+### Verification, QA & MC/DC coverage (`sfwa/qa` v0.2.0)
+
+`sfwa/mcu-geo` uses the centralized [`sfwa/qa`](https://github.com/sfwa/qa) `v0.2.0` verification and DO-178C / FAA AC 20-148 pre-qualification workflow declared in [`.sfwa-qa.toml`](.sfwa-qa.toml) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+
+- **Requirements & bidirectional traceability:** 88 requirements (15 HLRs, 70 LLRs, 3 CONs) under [`spec/reqs/`](spec/reqs/) traced to all source/header files via `@implements` and verified against passing CTest cases via `@verifies` (`sfwa-qa trace --svr-dir`).
+- **Pre-qualification documentation:** [`docs/safety_manual.md`](docs/safety_manual.md) (AC 20-148 integration & safety manual), [`docs/deactivated_code.toml`](docs/deactivated_code.toml) (DO-178C §6.4.4.3.d compile-switch registry), [`docs/misra_deviations.toml`](docs/misra_deviations.toml), and [`docs/misra_baseline.json`](docs/misra_baseline.json).
+- **100% structural coverage (`per-instantiation-v2`):** Clang `-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` across all 6 compile-time switch configurations (`no-libm`, `libm`, `no-libm-fast-le`, `no-libm-soft-sqrt`, `no-libm-wmm-lut`, `no-libm-soft-ctz`), plus static resource/call-graph stack bounds (`resources`), bare-metal Cortex-M7 QEMU execution with `DIV_0_TRP=1` and `UNALIGN_TRP=1` (`target-test`), LLVM IR Data & Control Coupling (`coupling`), DO-332 / deactivated-code audit (`do332`), MISRA-C:2012 (`misra`), 71-objective DAL A `scorecard`, and hashed QDP assembly (`release-pack`).
+
+```bash
+# Run sfwa-qa gates locally (or via ghcr.io/sfwa/qa-toolchain:0.2.0):
+sfwa-qa validate && sfwa-qa check-sync
+sfwa-qa coverage --no-html                                             # all 6 configs at 100.00% MC/DC
+sfwa-qa test-report --out-dir build-svr/svr
+sfwa-qa trace --svr-dir build-svr/svr --out-dir build-trace/trace
+sfwa-qa embedded && sfwa-qa resources && sfwa-qa target-test
+sfwa-qa coupling --coverage-dir build-coverage-no-libm/coverage
+sfwa-qa do332 --coverage-dir build-coverage-no-libm/coverage
+
+# Single-configuration CMake coverage target:
+cmake -S . -B build-coverage -DCMAKE_C_COMPILER=clang -DMCU_GEO_COVERAGE=ON
+cmake --build build-coverage --target coverage
+```
+
+Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Apple Clang 21.0.0; full per-file and MC/DC decision breakdown tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
+
+| Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `unit` / `no-libm` (primary) | 3,189 / 3,189 (**100.00%**) | 168 / 168 (**100.00%**) | 4,102 / 4,102 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `libm` | 3,119 / 3,119 (**100.00%**) | 165 / 165 (**100.00%**) | 4,037 / 4,037 (**100.00%**) | 1,698 / 1,698 (**100.00%**) | 313 / 313 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 3,191 / 3,191 (**100.00%**) | 168 / 168 (**100.00%**) | 4,097 / 4,097 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 3,189 / 3,189 (**100.00%**) | 168 / 168 (**100.00%**) | 4,111 / 4,111 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 3,193 / 3,193 (**100.00%**) | 168 / 168 (**100.00%**) | 4,108 / 4,108 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 3,191 / 3,191 (**100.00%**) | 168 / 168 (**100.00%**) | 4,107 / 4,107 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 315 / 315 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

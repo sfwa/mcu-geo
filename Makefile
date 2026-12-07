@@ -1,4 +1,4 @@
-# sfwa/mcu-geo.  make | make NO_LIBM=1 | make config-lib | make arm | make test | make bench
+# sfwa/mcu-geo.  make | make NO_LIBM=1 | make config-lib | make arm | make test | make coverage | make bench
 CC ?= cc
 PYTHON ?= python3
 TOOLCHAIN ?= $(wildcard $(CURDIR)/../.toolchains/arm-none-eabi/bin)
@@ -11,8 +11,14 @@ NO_LIBM ?= 0
 NO_HW_SQRT ?= 0
 FAST_UNALIGNED_LE ?= 0
 WMM_NORM_LUT ?= 0
-OPT ?= -Oz
+NO_BUILTIN_CTZ ?= 0
+COVERAGE ?= 0
+COVERAGE_MCDC ?= 1
+OPT ?= $(if $(filter 1,$(COVERAGE)),-O0 -g,-Oz)
 BUILD ?= build/host
+COVERAGE_BUILD ?= build/coverage
+COVERAGE_CC ?= clang
+COVERAGE_ARGS ?=
 WMM ?=
 EGM2008 ?=
 
@@ -20,14 +26,17 @@ MODEL_CFLAGS := -Iinclude \
 	-DMCU_GEO_NO_LIBM=$(NO_LIBM) \
 	-DMCU_GEO_NO_HW_SQRT=$(NO_HW_SQRT) \
 	-DMCU_GEO_FAST_UNALIGNED_LE=$(FAST_UNALIGNED_LE) \
-	-DMCU_GEO_WMM_NORM_LUT=$(WMM_NORM_LUT)
+	-DMCU_GEO_WMM_NORM_LUT=$(WMM_NORM_LUT) \
+	-DMCU_GEO_NO_BUILTIN_CTZ=$(NO_BUILTIN_CTZ)
+
+COVERAGE_CFLAGS := $(if $(filter 1,$(COVERAGE)),-fprofile-instr-generate -fcoverage-mapping$(if $(filter 1,$(COVERAGE_MCDC)), -fcoverage-mcdc,),)
 
 COMMON_CFLAGS := -std=c11 -Wall -Wextra -Wshadow -Wundef \
 	-Wconversion -Wno-sign-conversion -Wdouble-promotion -Werror \
 	-ffunction-sections -fdata-sections -fno-math-errno -fno-trapping-math
 
 CFLAGS ?= $(OPT) $(COMMON_CFLAGS)
-EFFECTIVE_HOST_CFLAGS := $(MODEL_CFLAGS) $(CFLAGS) $(EXTRA_CFLAGS)
+EFFECTIVE_HOST_CFLAGS := $(MODEL_CFLAGS)$(if $(COVERAGE_CFLAGS), $(COVERAGE_CFLAGS),) $(CFLAGS) $(EXTRA_CFLAGS)
 
 ARM_CPU ?= cortex-m7
 ARM_FPU ?= fpv5-sp-d16
@@ -48,7 +57,10 @@ SRCS := \
 	src/egm2008_sh.c \
 	src/egm2008_dct15.c \
 	src/egm2008_dct32.c \
-	src/terrain.c
+	src/terrain.c \
+	src/wgs84.c \
+	src/isa.c \
+	src/gnss_time.c
 
 # Hash (compiler, model defs, flags) literally via single-quote escaping without $(strip ...)
 # so quotes, repeated spaces inside quoted names, and shell metacharacters stay distinct.
@@ -71,7 +83,7 @@ ARM_OBJS := $(patsubst src/%.c,$(ARM_CFG_DIR)/%.o,$(SRCS))
 ARM_DEPS := $(ARM_OBJS:.o=.d)
 
 .PHONY: all config-lib publish-host arm arm-config-lib publish-arm \
-	print-config-lib print-arm-config-lib test bench generate clean
+	print-config-lib print-arm-config-lib test coverage bench generate clean
 
 all: $(BUILD)/libmcu_geo.a
 
@@ -119,6 +131,9 @@ $(ARM_BUILD)/libmcu_geo.a: publish-arm
 
 test:
 	$(PYTHON) tests/test_suite.py
+
+coverage:
+	$(PYTHON) tools/coverage.py --cc "$(COVERAGE_CC)" --out-dir "$(COVERAGE_BUILD)" $(COVERAGE_ARGS)
 
 bench:
 	$(PYTHON) tools/benchmark.py $(DATA_ARGS)

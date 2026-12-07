@@ -918,6 +918,7 @@ def generate_egm2008_dct(
     ac = cq[:, :, 1:]
     ac_lens = np.zeros((nt_r, nt_c), dtype=np.int64)
     ac_lnz = np.zeros((nt_r, nt_c), dtype=np.int32)
+    max_entry_bits = 0
     for tr in range(nt_r):
         for tc in range(nt_c):
             row_ac = ac[tr, tc]
@@ -932,7 +933,10 @@ def generate_egm2008_dct(
                     bits_ac = 0
                     for idx in nz:
                         ii = int(idx)
-                        bits_ac += _ueg0_bit_len(ii - prev - 1) + _nz_magsign_bit_len(int(row_ac[ii]))
+                        eb = _ueg0_bit_len(ii - prev - 1) + _nz_magsign_bit_len(int(row_ac[ii]))
+                        if eb > max_entry_bits:
+                            max_entry_bits = eb
+                        bits_ac += eb
                         prev = ii
                     ac_lnz[tr, tc] = len(nz)
                     ac_lens[tr, tc] = bits_ac
@@ -984,9 +988,13 @@ def generate_egm2008_dct(
     words = bw.to_u32_words_padded(guard_words=1)
     P = prefix.upper()
     p = prefix.lower()
+    entry_bits_macro = (
+        f"#define {P}_MAX_ENTRY_BITS {max_entry_bits}U\n" if fmt_ver == 2 else ""
+    )
     body = (
-        f"#define {P}_FORMAT      {fmt_ver}U\n"
-        f"#define {P}_B           {B}U\n"
+        f"#define {P}_FORMAT         {fmt_ver}U\n"
+        f"{entry_bits_macro}"
+        f"#define {P}_B              {B}U\n"
         f"#define {P}_LAT_STEPS   {lat_steps}U\n"
         f"#define {P}_GRID_COLS   {sc}U\n"
         f"#define {P}_SUB_STRIDE  {sub_stride}U\n"

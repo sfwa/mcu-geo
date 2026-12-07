@@ -5,6 +5,7 @@
 #include "mcu_geo_internal.h"
 #include "data/egm2008_tiny_data.h"
 
+/* @implements REQ-EGM-LLR-001 */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg)
 {
     lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);

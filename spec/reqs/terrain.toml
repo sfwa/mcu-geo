@@ -1,0 +1,212 @@
+# MGT1 compressed WGS84 HAE terrain elevation tile decoder requirements.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-TER-HLR-001"
+level = "HLR"
+title = "MGT1 terrain tile integrity, header validation, and handle opening"
+text = "The library shall validate MGT1 tile CRC-32 checksums, 12-word headers, alignment, window capacities, sentinel words, and pyramid base-tile containment before opening memory-mapped or windowed-storage terrain handles, rejecting malformed or corrupted inputs cleanly."
+rationale = "Terrain elevation tiles loaded from flash or removable media must be rigorously validated before TAWS/navigation use."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "MGT1 Binary Format Specification"
+
+[[requirement]]
+id = "REQ-TER-HLR-002"
+level = "HLR"
+title = "MGT1 bounded-stack bitstream, predictor, base-pyramid, and multi-mode block decoding primitives"
+text = "The library shall provide bounds-checked coordinate scaling, sliding-window bitstream I/O, Golomb-Rice/sparse entropy readers, causal DPCM (MED and 6-neighbor slope) decoders, bilinear base-pyramid predictors, and DCT_GUARD separable 2D IDCT decoders with zero heap and zero 64-bit integer division."
+rationale = "Enables deterministic O(1) random-access terrain decoding on Cortex-M microcontrollers with strict alignment and small stack frames."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "MGT1 Binary Format Specification"
+
+[[requirement]]
+id = "REQ-TER-HLR-003"
+level = "HLR"
+title = "MGT1 point, block-max, bounding-box max, full-block, and full-tile terrain elevation queries"
+text = "The library shall query WGS84 HAE point elevations, O(1) or exact block maxima, conservative antimeridian-safe bounding-box maxima, and full-block or full-tile elevation grids from opened standalone and pyramid-residual MGT1 tiles."
+rationale = "Supports both high-rate single-point AGL queries and conservative TAWS look-ahead obstacle/terrain clearance envelopes."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "MGT1 Binary Format Specification"
+
+[[requirement]]
+id = "REQ-TER-LLR-001"
+level = "LLR"
+parent = "REQ-TER-HLR-001"
+title = "MGT1 IEEE 802.3 CRC-32 verification (terrain_crc32_update, mcu_geo_terrain_verify_crc, mcu_geo_terrain_verify_crc_reader)"
+text = "terrain_crc32_update, mcu_geo_terrain_verify_crc, and mcu_geo_terrain_verify_crc_reader shall validate alignment/size/header layout, chk_off[0] == 0, trailing guard word == 0, and IEEE 802.3 CRC-32 over header words 0..10 and payload for both contiguous buffers and 256-byte streaming windowed reads."
+rationale = "Detects storage bit-flips or truncation at mount/provisioning time before O(1) queries trust the tile."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-002"
+level = "LLR"
+parent = "REQ-TER-HLR-001"
+title = "MGT1 12-word header parser and geometry validator (terrain_gcd, terrain_parse_header_words)"
+text = "terrain_parse_header_words shall verify MGT1 magic, block size B in [1, 30], non-zero sub_stride, B-divisible non-zero rows/cols, Rice parameters <= 13, span in (0, 180 deg], valid latitude/longitude bounds, min_q <= max_q, quantization steps <= 1e6 mm, bit_words in [2, 0x07ffffff], no checkpoint table overflow, and sufficient size_bytes, initializing all scalar geometry and provenance fields."
+rationale = "Prevents out-of-bounds memory accesses, integer overflows, and invalid division denominators from malformed headers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-003"
+level = "LLR"
+parent = "REQ-TER-HLR-001"
+title = "Memory-mapped standalone tile opener (terrain_open_common, mcu_geo_terrain_open)"
+text = "terrain_open_common shall reject NULL pointers, non-4-byte-aligned buffers, undersized buffers, invalid headers, and non-zero chk_off[0] or trailing guard words; mcu_geo_terrain_open shall additionally reject HAS_BASE residual tiles."
+rationale = "Ensures standalone memory-mapped handles reference valid, aligned, sentinel-terminated MGT1 tiles."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-004"
+level = "LLR"
+parent = "REQ-TER-HLR-001"
+title = "Windowed-storage standalone tile opener (terrain_open_reader_common, mcu_geo_terrain_open_reader)"
+text = "terrain_open_reader_common shall reject NULL pointers, misaligned or undersized (< 64 B) win_buf, read callback failures, invalid headers, and invalid sentinels, capping window capacity words safely and initializing window metadata; mcu_geo_terrain_open_reader shall additionally reject HAS_BASE tiles."
+rationale = "Allows reading large terrain tiles from SD/QSPI flash into a small caller-owned scratch window with bounded memory."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-005"
+level = "LLR"
+parent = "REQ-TER-HLR-001"
+title = "Pyramid base-tile binding and residual openers (terrain_bind_base, mcu_geo_terrain_open_with_base, mcu_geo_terrain_open_with_base_reader)"
+text = "terrain_bind_base and the open_with_base* functions shall reject NULL, residual, or DCT-enabled base tiles, reject non-HAS_BASE child tiles, enforce geographic footprint containment (including antimeridian-crossing tiles), and compute affine child-to-base row/col scale and offset parameters."
+rationale = "Guarantees residual 30 m tiles map strictly inside a valid standalone DPCM coarse base tile."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-006"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Terrain coordinate conversion, index scaling, and cell lookup (terrain_norm_lon_e7, terrain_scale_index, terrain_float_to_e7, terrain_locate_cell)"
+text = "terrain_norm_lon_e7, terrain_scale_index, terrain_float_to_e7, and terrain_locate_cell shall normalize longitudes to [0, 360e7), compute exact floor(delta * num / den) without 64-bit division, reject NaN/Inf and out-of-range latitudes/footprints, and map valid coordinates to grid cells (r, c)."
+rationale = "Provides bit-exact GNSS e7 and float32 coordinate-to-cell mapping without libgcc 64-bit division helpers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-007"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Causal DPCM predictors and DCT-II cosine basis (terrain_med, terrain_round_div4, terrain_slope_pred, terrain_dpcm_pred, terrain_fill_cos_n)"
+text = "terrain_med, terrain_round_div4, terrain_slope_pred, and terrain_dpcm_pred shall compute exact encoder-matching JPEG-LS MED and 6-neighbor causal slope predictions across all interior and block-edge cases; terrain_fill_cos_n shall generate orthonormal DCT-II cosines for B=15 and B=30 via Chebyshev recurrence."
+rationale = "Exact integer predictor parity with the MGT1 encoder is required for lossless/bounded-error terrain reconstruction."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-008"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Memory-mapped and windowed checkpoint/bitstream access (terrain_read_chk, terrain_win_peek25, terrain_peek25)"
+text = "terrain_read_chk shall serve checkpoint offsets directly or via a 1-entry windowed cache; terrain_win_peek25 and terrain_peek25 shall enforce bit_pos < max_bits, refill the sliding window on cache misses (invalidating cache on I/O failure), and return >= 25 valid LSB-first bits."
+rationale = "Unifies memory-mapped and windowed storage I/O behind a single bounds-checked bitstream interface."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-009"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Bounds-checked Golomb-Rice and sparse entry readers (terrain_read_urice, terrain_read_rice, terrain_read_rice_fast, terrain_sparse_advance)"
+text = "terrain_read_urice, terrain_read_rice, terrain_read_rice_fast, and terrain_sparse_advance shall decode Golomb-Rice and Exp-Golomb sparse (gap, residual) tokens strictly within [pos, limit), rejecting truncated streams, excessive unary runs (> MCU_GEO_MAX_URICE), invalid gap/value prefixes, or slot-limit overruns."
+rationale = "Guarantees malformed or truncated terrain bitstreams fail deterministically without infinite loops or out-of-bounds reads."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-010"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Block header parsing and checkpoint seek (terrain_read_block_hdr, terrain_seek_block)"
+text = "terrain_read_block_hdr and terrain_seek_block shall seek from the nearest row checkpoint, decode running standalone DC / bmax_delta or residual bmax_diff with int16 [-32768, 32767] bounds checks, decode ac_bits within remaining max_bits, and reject corrupted headers or offsets."
+rationale = "Enables O(1) random access to any B x B terrain block while preventing int16 wraparound or out-of-bounds payload lengths."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-011"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "DPCM_MED and DPCM_SLOPE block decoders (terrain_dpcm_init, terrain_dpcm_next_err, terrain_decode_dpcm_q, terrain_decode_dpcm_m)"
+text = "terrain_dpcm_init, terrain_dpcm_next_err, terrain_decode_dpcm_q, and terrain_decode_dpcm_m shall initialize SPARSE/RICE DPCM streams (rejecting k > 13 or truncated headers), reconstruct quantized int16 or float32 HAE blocks using 3 rolling stack rows with int16 overflow guards, support early-stop 2x2 window decoding, and require exact end_pos consumption on full-block decodes."
+rationale = "Provides both low-latency point decoding and full-block decoding with small constant stack memory."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-012"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Pyramid bilinear base prediction and 8x8 stack patch cache (terrain_base_fetch_win, terrain_base_fetch_cell, terrain_bilerp_q, terrain_base_coords, terrain_base_pred_m, terrain_base_fill_subblock, terrain_base_patch_init, terrain_base_patch_pred_m)"
+text = "The base-prediction helpers shall map residual cells to clamped base corners with exact 1/128 weights, compute FMA-invariant fixed-weight bilinear interpolation, and fetch base cells from caller-provided base_cache_q, 1/2/4-block on-the-fly fetches, or an 8x8 stack patch (falling back to per-cell fetch if footprint exceeds 8x8)."
+rationale = "Supports both zero-RAM on-the-fly pyramid base decoding and fast cached/patched full-block reconstruction."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-013"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "DCT_GUARD IDCT, 4-mode cell decoder, and streaming block-max evaluator (terrain_dct_parse_hdr, terrain_decode_dct_cell_m, terrain_decode_dct_block_m, terrain_decode_cell_m, terrain_decode_block_max_m)"
+text = "terrain_dct_parse_hdr, terrain_decode_dct_cell_m, terrain_decode_dct_block_m, terrain_decode_cell_m, and terrain_decode_block_max_m shall validate DCT_GUARD parameters (q_dct_m > 0, B in {15, 30}), decode single cells in O(nnz) or full blocks via separable 2D IDCT with optional half-step guard fixes, dispatch all 4 MGT1 payload modes, and compute exact non-HAS_BMAX block maxima with bounded stack."
+rationale = "Supports high-compression DCT+guard blocks alongside DPCM and SPARSE_FIX modes within MCU stack limits."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-014"
+level = "LLR"
+parent = "REQ-TER-HLR-002"
+title = "Host coverage test hooks for internal defensive guards (mcu_geo_test_*)"
+text = "When MCU_GEO_ENABLE_TEST_HOOKS is defined in host verification builds, mcu_geo_test_wrap_lon_360_large, mcu_geo_test_read_urice, mcu_geo_test_terrain_scale_index, mcu_geo_test_terrain_win_peek25, and mcu_geo_test_terrain_decode_dpcm_q shall expose retained private defensive guards for direct MC/DC verification without being compiled into flight builds."
+rationale = "Enables 100% MC/DC verification of retained defensive guards on internal helpers while preserving zero dead code in flight artifacts."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-015"
+level = "LLR"
+parent = "REQ-TER-HLR-003"
+title = "Point WGS84 HAE terrain elevation queries (mcu_geo_terrain_hae_e7_m, mcu_geo_terrain_hae_m)"
+text = "mcu_geo_terrain_hae_e7_m and mcu_geo_terrain_hae_m shall validate non-NULL pointers, coordinate finiteness/bounds, and tile footprint containment, seek the containing block, decode the target cell in metres HAE, and return false on any validation or bitstream error."
+rationale = "Primary runtime terrain elevation query API for GNSS/avionics consumers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-016"
+level = "LLR"
+parent = "REQ-TER-HLR-003"
+title = "Block maximum HAE queries (mcu_geo_terrain_block_max_e7_m, mcu_geo_terrain_block_max_m)"
+text = "mcu_geo_terrain_block_max_e7_m and mcu_geo_terrain_block_max_m shall return the inline header bmax_q * q_step_m in O(1) when MCU_GEO_TERRAIN_FLAG_HAS_BMAX is set, or compute the exact block maximum via terrain_decode_block_max_m otherwise, returning false on invalid pointers, coordinates, or bitstreams."
+rationale = "Provides O(1) TAWS clearance checks without pixel decoding when inline block maxima are present."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-017"
+level = "LLR"
+parent = "REQ-TER-HLR-003"
+title = "Bounding-box maximum HAE query (mcu_geo_terrain_box_max_e7_m)"
+text = "mcu_geo_terrain_box_max_e7_m shall validate pointers and box geometry (rejecting lat_s > lat_n, non-intersecting boxes, or longitude spans > 180 deg), clip the box (including antimeridian crossings) to the tile, return tile_max_q * q_step_m in O(1) if all blocks are covered, and otherwise scan all overlapping blocks across checkpoints."
+rationale = "Computes conservative terrain ceiling over aircraft look-ahead corridors and holding volumes."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TER-LLR-018"
+level = "LLR"
+parent = "REQ-TER-HLR-003"
+title = "Full-block and full-tile terrain decoders (mcu_geo_terrain_decode_block, mcu_geo_terrain_decode_block_m, mcu_geo_terrain_decode_tile)"
+text = "mcu_geo_terrain_decode_block and mcu_geo_terrain_decode_tile shall decode standalone DPCM tiles into quantized int16_t arrays (rejecting NULL, out-of-range block indices, HAS_BASE, or non-DPCM blocks); mcu_geo_terrain_decode_block_m shall decode any standalone or pyramid-residual block (all 4 modes) into float32 metres HAE."
+rationale = "Supports pre-decoding base tiles into caller caches and rendering terrain elevation patches."
+verification = ["test"]
+test_types = ["normal", "robustness"]
