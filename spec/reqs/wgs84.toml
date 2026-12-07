@@ -1,0 +1,152 @@
+# WGS84 ellipsoid, fixed-point coordinates, ECEF/LLA/NED transforms, gravity, and geodesics.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-WGS-HLR-001"
+level = "HLR"
+title = "Fixed-point e7/e8 coordinate validation, differencing, conversion, and angle wrapping"
+text = "The library shall validate fixed-point e7/e8 geodetic coordinates, compute antimeridian-safe shortest longitude differences, convert between fixed-point e7/e8 and float32 degrees without double precision, and wrap float32 longitudes and bearings safely."
+rationale = "Shared across MAVLink (e7), DroneCAN/SFWP (e8), and local navigation modules without float32 coordinate truncation or double softfloat."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NGA.STND.0036_1.0.0_WGS84"
+
+[[requirement]]
+id = "REQ-WGS-HLR-002"
+level = "HLR"
+title = "WGS84 LLA <-> ECEF (Q10/mm) and local NED coordinate transforms"
+text = "The library shall convert between WGS84 geodetic LLA (e7/e8, mm HAE) and fixed-point ECEF (Q10 and mm) with <= 10 mm (e7) / <= 3 mm (e8) global accuracy, compute local NED rotation matrices, Down vectors, NED displacements/offsets, and rigid NED-to-NED frame transforms using pure int64 Q30 + float32 Bowring math with zero double precision and zero 64-bit integer division."
+rationale = "Replaces double-precision ECEF/LLA/NED math in flight navigation and GNSS receiver firmware with millimetre-accurate MCU arithmetic."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NGA.STND.0036_1.0.0_WGS84"
+
+[[requirement]]
+id = "REQ-WGS-HLR-003"
+level = "HLR"
+title = "WGS84 curvature radii, normal gravity, great-circle interpolation, and geodesics"
+text = "The library shall compute WGS84 meridional and prime-vertical radii of curvature, Somigliana normal gravity with free-air altitude correction, ellipsoidal great-circle ECEF Q10 interpolation, Andoyer-Lambert surface distance and initial bearing, and geodesic destination points."
+rationale = "Provides consistent Earth geometry, gravity compensation, route leg interpolation, and waypoint navigation across flight software."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NGA.STND.0036_1.0.0_WGS84 / Lambert (1942)"
+
+[[requirement]]
+id = "REQ-WGS-LLR-001"
+level = "LLR"
+parent = "REQ-WGS-HLR-001"
+title = "Fixed-point scaling, 64-bit restoring divmod, and integer lerp helpers (wgs84_udivmod64, wgs84_round_to_i32, wgs84_div10_round_i64, wgs84_mm_to_q10, wgs84_q10_to_mm, wgs84_q10_to_m, wgs84_m_to_q10, wgs84_mul_q10_q30, wgs84_rad_to_e8, wgs84_lerp_i64, wgs84_copy_q10)"
+text = "Internal WGS84 integer helpers shall perform exact unsigned 64-bit divmod without emitting __aeabi_uldivmod, symmetric rounding, exact Q10<->mm/m scaling, split Q10*Q30 multiplication, radian-to-e8 conversion, and overflow-safe 64-bit rational interpolation."
+rationale = "Prevents libgcc 64-bit division helpers and float32 mantissa truncation on 6,378 km ECEF coordinates."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-002"
+level = "LLR"
+parent = "REQ-WGS-HLR-001"
+title = "Fixed-point LLA validation and antimeridian-safe longitude deltas (mcu_geo_lla_e7_valid, mcu_geo_lla_e8_valid, mcu_geo_dlon_e7, mcu_geo_dlon_e8)"
+text = "mcu_geo_lla_e7_valid and mcu_geo_lla_e8_valid shall verify |lat| <= 90 deg and |lon| <= 180 deg; mcu_geo_dlon_e7 and mcu_geo_dlon_e8 shall return the shortest signed longitude difference in (-180 deg, +180 deg] across arbitrary wraps and antimeridian crossings."
+rationale = "Prevents 360-degree discontinuities when operating across the +/-180 deg meridian."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-003"
+level = "LLR"
+parent = "REQ-WGS-HLR-001"
+title = "Fixed-point <-> degree conversion and float32 angle wrapping (mcu_geo_e7_to_deg, mcu_geo_e8_to_deg, mcu_geo_deg_to_e7, mcu_geo_wrap_lon_180, mcu_geo_wrap_bearing_360)"
+text = "mcu_geo_e7_to_deg and mcu_geo_e8_to_deg shall split whole and fractional degrees to retain float32 accuracy; mcu_geo_deg_to_e7 shall saturate at +/-214 deg and return 0 on non-finite input; mcu_geo_wrap_lon_180 and mcu_geo_wrap_bearing_360 shall wrap finite angles into [-180, 180) and [0, 360) and return 0.0f on NaN/Inf."
+rationale = "Prevents int32 overflow and NaN propagation when bridging float32 algorithms with fixed-point wire formats."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-004"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "WGS84 radian trig, int64 Q30 e8-degree sin/cos, and 2-iteration Bowring solver (wgs84_atan_rad, wgs84_atan2_rad, wgs84_sincos_rad, wgs84_sincos_deg_e8_q30, wgs84_bowring_sincos)"
+text = "wgs84_atan_rad and wgs84_atan2_rad shall achieve ~1 ULP accuracy without libm (handling zero and near-vertical axes); wgs84_sincos_deg_e8_q30 shall compute Q30 sin/cos via quadrant reduction, symmetric two's-complement rounding, and a 6-term integer Horner series with 32-bit divisions only; wgs84_bowring_sincos shall compute geodetic sin/cos(lat, lon) in 2 unit-sphere iterations directly from the normalized Bowring normal vector with exact polar fallback only for sub-tick radii pu < 1e-11."
+rationale = "Provides sub-centimetre forward trig and <= 0.06 arcsec inverse Bowring accuracy without double precision."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-005"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "Earth ECEF shell validity predicate (mcu_geo_wgs84_is_ecef_q10)"
+text = "mcu_geo_wgs84_is_ecef_q10(p) shall reject coordinates with any axis exceeding +/-16,384 * 1,024 m (preventing squaring overflow) and return true if and only if squared radius lies inside Earth's WGS84 ECEF shell (~6,250 km to ~6,600 km)."
+rationale = "Guards ECEF-to-LLA, NED rotation, and great-circle routines against zero/uninitialized or out-of-Earth ECEF vectors."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-006"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "Forward WGS84 LLA (e7/e8) to ECEF (Q10/mm) conversion (mcu_geo_wgs84_lla_e8_to_ecef_q10, mcu_geo_wgs84_lla_e7_to_ecef_q10, mcu_geo_wgs84_lla_e8_to_ecef_mm, mcu_geo_wgs84_lla_e7_to_ecef_mm)"
+text = "The forward LLA-to-ECEF functions shall compute prime-vertical radius N via 3-iteration Q30 inverse-sqrt Newton refinement and emit exact WGS84 ECEF coordinates in Q10 ticks (2^-10 m) or millimetres."
+rationale = "Preserves sub-3 mm global accuracy across equatorial, mid-latitude, and polar coordinates without double precision."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-007"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "Inverse ECEF (Q10/mm) to WGS84 LLA (e8/e7) conversion (mcu_geo_wgs84_ecef_q10_to_lla_e8, mcu_geo_wgs84_ecef_q10_to_lla_e7, mcu_geo_wgs84_ecef_mm_to_lla_e7)"
+text = "The inverse ECEF-to-LLA functions shall reject points outside Earth's ECEF shell (zeroing *out and returning false), initialize via Bowring, and execute 2-pass integer residual refinement using exact WGS84 curvature radii (clamping latitude to +/-90 deg and skipping longitude update at the poles) to achieve <= 3 mm (e8) / <= 10 mm (e7) accuracy."
+rationale = "Eliminates float32 coordinate quantization loss in inverse ECEF-to-geodetic conversion."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-008"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "ECEF-to-NED rotation matrix and local Down unit vector (mcu_geo_wgs84_rot_ned_from_ecef_q10, mcu_geo_wgs84_down_ecef_q10)"
+text = "mcu_geo_wgs84_rot_ned_from_ecef_q10 shall return the orthonormal row-major ECEF-to-NED rotation matrix (or identity when outside the ECEF shell), and mcu_geo_wgs84_down_ecef_q10 shall return its third row (or (0, 0, 1) when outside the shell)."
+rationale = "Provides tangent-plane orientation for INS/GNSS fusion and local NED vector projections."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-009"
+level = "LLR"
+parent = "REQ-WGS-HLR-002"
+title = "Local NED displacement, offset, and rigid frame transform (mcu_geo_wgs84_ecef_q10_delta_ned_m, mcu_geo_wgs84_ecef_q10_offset_ned_m, mcu_geo_wgs84_lla_e8_delta_ned_m, mcu_geo_wgs84_lla_e8_offset_ned_m, mcu_geo_wgs84_ned_transform)"
+text = "The NED delta, offset, and transform functions shall project ECEF/LLA differences into local NED metres, apply NED offsets back to ECEF Q10 / LLA e8, and compute the rigid rotation rot = R_to * R_from^T and translation vector between two local NED origins."
+rationale = "Supports EKF origin rebasing, relative positioning, and local navigation frame transformations."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-010"
+level = "LLR"
+parent = "REQ-WGS-HLR-003"
+title = "WGS84 curvature radii and Somigliana normal gravity (mcu_geo_wgs84_radii_m, mcu_geo_wgs84_gravity_mps2)"
+text = "mcu_geo_wgs84_radii_m shall compute meridional (R_M) and prime-vertical (R_N) radii of curvature at clamped latitude; mcu_geo_wgs84_gravity_mps2 shall compute WGS84 Somigliana normal gravity minus 3.086e-6 * hae_m, clamping below 0.0f and returning 9.80665 m/s^2 on non-finite inputs."
+rationale = "Provides consistent ellipsoid curvature and local gravity magnitude for inertial navigation and barometric/AHRS subsystems."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-011"
+level = "LLR"
+parent = "REQ-WGS-HLR-003"
+title = "Ellipsoidal great-circle ECEF Q10 interpolation (mcu_geo_wgs84_great_circle_interp_q10)"
+text = "mcu_geo_wgs84_great_circle_interp_q10 shall clamp num <= 0 or den <= 0 to *p0 and num >= den to *p1, fall back to linear int64 chord interpolation if either endpoint is non-ECEF or separated by sin(omega) < 1e-4 with positive dot product (returning *p0 for antipodes with dot < 0), otherwise perform cancellation-free orthonormal great-circle SLERP onto the WGS84 ellipsoid, and set HAE linearly between hae0_mm and hae1_mm."
+rationale = "Produces smooth constant-altitude great-circle trajectory points between distant waypoints."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-012"
+level = "LLR"
+parent = "REQ-WGS-HLR-003"
+title = "Surface distance, initial bearing, and geodesic destination (mcu_geo_wgs84_distance_bearing_e7, mcu_geo_wgs84_destination_e7)"
+text = "mcu_geo_wgs84_distance_bearing_e7 shall return 0 for coincident points, use cancellation-free ECEF chord + arc correction for <= 50 km and Lambert (1942) ellipsoidal formula (with near-antipodal guard c_term <= 1e-6) for > 50 km, writing optional bearing in [0, 360) deg; mcu_geo_wgs84_destination_e7 shall normalize negative distances, project tangent-plane WGS84 steps for <= 50 km and 4-iteration Vincenty (1975) direct geodesics on WGS84 for > 50 km, and preserve origin on zero or non-finite inputs."
+rationale = "Delivers millimetre-accurate short-range and accurate global navigation leg calculations without float32 cancellation."
+verification = ["test"]
+test_types = ["normal", "robustness"]

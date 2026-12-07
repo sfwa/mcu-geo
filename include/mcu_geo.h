@@ -24,6 +24,7 @@ extern "C" {
 #define MCU_GEO_VERSION_MINOR 1
 
 /* ---- Build switches ---------------------------------------------------------------------- */
+/* @implements REQ-CORE-HLR-001, REQ-CORE-HLR-002, REQ-CORE-HLR-003 */
 
 /* Set to 1 for zero libm/libc dependency: uses a built-in degree-9 minimax sin/cos and
  * single-instruction hardware sqrt (or software Newton-Raphson sqrt if MCU_GEO_NO_HW_SQRT=1). */
@@ -58,6 +59,7 @@ extern "C" {
 #endif
 
 /* ---- WMM2025 geomagnetic field (epoch 2025.0–2030.0) ------------------------------------- */
+/* @implements REQ-WMM-HLR-001, REQ-WMM-HLR-002 */
 
 /* Geodetic North-East-Down magnetic field vector in nanotesla (nT). */
 typedef struct {
@@ -117,6 +119,7 @@ bool mcu_geo_mag_elements_valid(const mcu_geo_mag_t *field, mcu_geo_mag_elements
 bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, float year);
 
 /* ---- EGM2008 geoid undulation ------------------------------------------------------------ */
+/* @implements REQ-EGM-HLR-001 */
 
 /*
  * EGM2008 geoid height evaluators.
@@ -142,6 +145,7 @@ float mcu_geo_egm2008_dct15(float lat_deg, float lon_deg);
 float mcu_geo_egm2008_dct32(float lat_deg, float lon_deg);
 
 /* ---- Compressed WGS84 HAE terrain elevation tiles (MGT1 format) -------------------------- */
+/* @implements REQ-TER-HLR-001, REQ-TER-HLR-002, REQ-TER-HLR-003 */
 
 #define MCU_GEO_TERRAIN_MAGIC            0x3154474DU /* "MGT1" little-endian word */
 #define MCU_GEO_TERRAIN_HEADER_WORDS     12U
@@ -344,6 +348,7 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
 bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q);
 
 /* ---- WGS84 ellipsoid, fixed-point coordinates, ECEF/NED, gravity & geodesics ------------- */
+/* @implements REQ-WGS-HLR-001, REQ-WGS-HLR-002, REQ-WGS-HLR-003 */
 
 #define MCU_GEO_WGS84_A_M        6378137.0f
 #define MCU_GEO_WGS84_B_M        6356752.314245f
@@ -472,6 +477,7 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
                                   float distance_m, int32_t *lat2_e7_out, int32_t *lon2_e7_out);
 
 /* ---- ISA atmosphere, barometric altitude & compressible airspeed ------------------------- */
+/* @implements REQ-ISA-HLR-001, REQ-ISA-HLR-002 */
 
 #define MCU_GEO_ISA_PRESSURE_PA       101325.0f
 #define MCU_GEO_ISA_TEMP_K            288.15f
@@ -516,6 +522,7 @@ float mcu_geo_tas_to_eas_mps(float tas_mps, float air_density_kg_m3);
 float mcu_geo_speed_of_sound_mps(float static_temp_k);
 
 /* ---- Pure-integer GNSS / UTC / TAI / GPS-week / civil-date & WMM decimal-year time ------- */
+/* @implements REQ-TIME-HLR-001 */
 
 #define MCU_GEO_GNSS_TIME_NONE 0U
 #define MCU_GEO_GNSS_TIME_TAI  1U

@@ -5,8 +5,9 @@
 #include "mcu_geo_internal.h"
 #include "data/wmm2025_sweet_data.h"
 
-#define WMM_FUNC_NAME  mcu_geo_wmm2025_sweet
-#define WMM_READ_COEFF wmm2025_sweet_read_coeff
+#define WMM_EVAL_IMPL     wmm2025_sweet_eval_impl
+#define WMM_READ_COEFF    wmm2025_sweet_read_coeff
+#define WMM_ALWAYS_HAS_SV 0
 #define WMM_NMAX       WMM2025_SWEET_NMAX
 #define WMM_BASE_M     WMM2025_SWEET_BASE_M
 #ifdef WMM2025_SWEET_MAX_PAIR_BITS
@@ -45,3 +46,10 @@ static const float wmm2025_sweet_snm_lut[55] = {
 #endif
 
 #include "wmm2025_bitpack_impl.h"
+
+/* @implements REQ-WMM-LLR-005 */
+void mcu_geo_wmm2025_sweet(float lat_deg, float lon_deg, float alt_m, float year,
+                           mcu_geo_mag_t *out)
+{
+    wmm2025_sweet_eval_impl(lat_deg, lon_deg, alt_m, year, out);
+}

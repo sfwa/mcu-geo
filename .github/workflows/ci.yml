@@ -7,14 +7,21 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  host-tests:
-    name: Host unit tests (${{ matrix.label }})
+  qa:
+    uses: sfwa/qa/.github/workflows/embedded-qa.yml@v0.2.0
+    with:
+      coverage_configs: '["no-libm","libm","no-libm-fast-le","no-libm-soft-sqrt","no-libm-wmm-lut","no-libm-soft-ctz"]'
+      scorecard_fail_on_missing: true
+
+  makefile-and-generators:
+    name: Makefile, CMake subset targets & Python generators (${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -26,10 +33,10 @@ jobs:
           - label: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install GCC, Clang, LLVM, CMake, and Python scientific stack
-        run: sudo apt-get update && sudo apt-get install -y gcc clang llvm make cmake python3 python3-numpy python3-scipy
+      - name: Install GCC, Clang, CMake, and Python scientific stack
+        run: sudo apt-get update && sudo apt-get install -y gcc clang make cmake python3 python3-numpy python3-scipy
 
       - name: Run unit, Makefile, and generator tests (GCC)
         run: python3 tests/test_suite.py --host-only --require-generator-tests --cc gcc
@@ -59,11 +66,11 @@ jobs:
           echo "$out" | grep -q 'src/egm2008_dct15.c'
           echo "$out" | grep -q 'src/egm2008_dct32.c'
 
-      - name: Verify CMake targets (mcu_geo, mcu_geo_nav, mcu_geo_terrain)
+      - name: Verify CMake subset targets (mcu_geo, mcu_geo_nav, mcu_geo_terrain, mcu_geo_wgs84, mcu_geo_isa, mcu_geo_gnss_time)
         run: |
           cmake -S . -B build/cmake-nolibm -DMCU_GEO_NO_LIBM=ON -DCMAKE_C_FLAGS="-Werror"
           cmake --build build/cmake-nolibm --parallel
-          if nm -u build/cmake-nolibm/libmcu_geo.a build/cmake-nolibm/libmcu_geo_nav.a build/cmake-nolibm/libmcu_geo_terrain.a | grep -E '\b(sinf|cosf|sincosf|atan2f|sqrtf)\b'; then
+          if nm -u build/cmake-nolibm/libmcu_geo*.a | grep -E '\b(sinf|cosf|sincosf|atan2f|sqrtf)\b'; then
             echo "ERROR: libm symbols found in CMake MCU_GEO_NO_LIBM=ON archives" >&2
             exit 1
           fi
@@ -72,24 +79,12 @@ jobs:
           cmake -S . -B build/cmake-libm -DMCU_GEO_NO_LIBM=OFF -DCMAKE_C_FLAGS="-Werror"
           cmake --build build/cmake-libm --parallel
 
-      - name: Verify Clang source-based code coverage (100% line, branch, MC/DC across all configs)
-        run: |
-          make config-lib CC=clang NO_LIBM=1 COVERAGE=1
-          cmake -S . -B build/cmake-cov -DCMAKE_C_COMPILER=clang \
-            -DMCU_GEO_NO_LIBM=ON -DMCU_GEO_COVERAGE=ON -DCMAKE_C_FLAGS="-Werror"
-          cmake --build build/cmake-cov --parallel
-          cmake --build build/cmake-cov --target coverage
-          python3 tools/coverage.py --cc clang --no-html --out-dir build/coverage \
-            --gate-config all --min-region 100 --min-function 100 --min-line 100 --min-branch 100 --min-mcdc 100
-          python3 tools/coverage.py --cc clang --no-html --suite full --configs no-libm,no-libm-fast-le --out-dir build/coverage-full \
-            --gate-config all --min-region 100 --min-function 100 --min-line 100 --min-branch 100 --min-mcdc 100
-
-  cortex-m:
-    name: Cortex-M builds and bare-metal QEMU tests (M7, M4F, M3, M0+, GCC + Clang)
+  cortex-m-matrix:
+    name: Multi-core Cortex-M builds & QEMU tests (M7, M4F, M3, M0+, GCC + Clang)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Arm GNU toolchain, Clang, and QEMU
         run: |

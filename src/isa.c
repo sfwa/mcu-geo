@@ -15,6 +15,7 @@
 #define ISA_TROP_SIGMA       0.2970756f /* rho(11 km) / rho0 */
 #define ISA_SAINT_VENANT_K   2009.3701f /* 2 * gamma / (gamma - 1) * R */
 
+/* @implements REQ-ISA-LLR-001 */
 static float isa_pow2_i32(int32_t e)
 {
     union {
@@ -26,6 +27,7 @@ static float isa_pow2_i32(int32_t e)
 }
 
 /* Single-precision exp(x) to ~1 ULP without libm or double promotion. */
+/* @implements REQ-ISA-LLR-001 */
 static float isa_expf(float x)
 {
     if (x < -87.3f) {
@@ -49,6 +51,7 @@ static float isa_expf(float x)
 }
 
 /* Single-precision ln(x) for positive normal float32 x via IEEE-754 split + degree-9 atanh. */
+/* @implements REQ-ISA-LLR-001 */
 static float isa_logf_pos(float x)
 {
     union {
@@ -75,6 +78,7 @@ static float isa_logf_pos(float x)
 }
 
 /* Cancellation-free 1 - exp(-x) for x >= 0. */
+/* @implements REQ-ISA-LLR-001 */
 static float isa_one_minus_exp_neg(float x)
 {
     if (x < 0.35f) {
@@ -89,6 +93,7 @@ static float isa_one_minus_exp_neg(float x)
     return 1.0f - isa_expf(-x);
 }
 
+/* @implements REQ-ISA-LLR-001 */
 static float isa_clamp_variance(float v)
 {
     if (!mcu_geo_isfinite(v) || v < 1e-4f) {
@@ -100,6 +105,7 @@ static float isa_clamp_variance(float v)
     return v;
 }
 
+/* @implements REQ-ISA-LLR-002 */
 float mcu_geo_isa_temperature_k(float alt_m)
 {
     if (!mcu_geo_isfinite(alt_m)) {
@@ -111,6 +117,7 @@ float mcu_geo_isa_temperature_k(float alt_m)
     return MCU_GEO_ISA_TROPOPAUSE_K;
 }
 
+/* @implements REQ-ISA-LLR-002 */
 float mcu_geo_isa_pressure_pa(float alt_m)
 {
     if (!mcu_geo_isfinite(alt_m)) {
@@ -124,6 +131,7 @@ float mcu_geo_isa_pressure_pa(float alt_m)
            isa_expf(-(alt_m - MCU_GEO_ISA_TROPOPAUSE_M) / ISA_STRAT_SCALE_H_M);
 }
 
+/* @implements REQ-ISA-LLR-002 */
 float mcu_geo_isa_density_ratio(float alt_m)
 {
     if (!mcu_geo_isfinite(alt_m)) {
@@ -136,6 +144,7 @@ float mcu_geo_isa_density_ratio(float alt_m)
     return ISA_TROP_SIGMA * isa_expf(-(alt_m - MCU_GEO_ISA_TROPOPAUSE_M) / ISA_STRAT_SCALE_H_M);
 }
 
+/* @implements REQ-ISA-LLR-003 */
 float mcu_geo_isa_pressure_to_alt_m(float static_pa, float ref_pa)
 {
     if (!mcu_geo_isfinite(static_pa) || static_pa <= 5000.0f || static_pa >= 150000.0f) {
@@ -153,11 +162,13 @@ float mcu_geo_isa_pressure_to_alt_m(float static_pa, float ref_pa)
     return -ISA_ALT_SCALE_M * isa_expf(y) * isa_one_minus_exp_neg(y);
 }
 
+/* @implements REQ-ISA-LLR-003 */
 float mcu_geo_isa_qnh_offset_m(float qnh_pa)
 {
     return mcu_geo_isa_pressure_to_alt_m(MCU_GEO_ISA_PRESSURE_PA, qnh_pa);
 }
 
+/* @implements REQ-ISA-LLR-003 */
 float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k)
 {
     if (!mcu_geo_isfinite(static_pressure_pa) || !mcu_geo_isfinite(static_temp_k) ||
@@ -167,6 +178,7 @@ float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k)
     return static_pressure_pa / (MCU_GEO_ISA_R_AIR * static_temp_k);
 }
 
+/* @implements REQ-ISA-LLR-004 */
 float mcu_geo_pow_two_sevenths_m1(float u)
 {
     if (!mcu_geo_isfinite(u) || u <= 0.0f) {
@@ -203,6 +215,7 @@ float mcu_geo_pow_two_sevenths_m1(float u)
     return y;
 }
 
+/* @implements REQ-ISA-LLR-005 */
 float mcu_geo_airspeed_tas_mps(float diff_pressure_pa, float static_pressure_pa,
                                float static_temp_k)
 {
@@ -222,11 +235,13 @@ float mcu_geo_airspeed_tas_mps(float diff_pressure_pa, float static_pressure_pa,
     return mcu_geo_sqrtf(term);
 }
 
+/* @implements REQ-ISA-LLR-005 */
 float mcu_geo_airspeed_ias_mps(float diff_pressure_pa)
 {
     return mcu_geo_airspeed_tas_mps(diff_pressure_pa, MCU_GEO_ISA_PRESSURE_PA, MCU_GEO_ISA_TEMP_K);
 }
 
+/* @implements REQ-ISA-LLR-006 */
 float mcu_geo_airspeed_variance_mps2(float airspeed_mps, float diff_pressure_var_pa2,
                                      float static_pressure_pa, float static_pressure_var_pa2,
                                      float static_temp_k, float static_temp_var_k2)
@@ -261,6 +276,7 @@ float mcu_geo_airspeed_variance_mps2(float airspeed_mps, float diff_pressure_var
     return isa_clamp_variance(var);
 }
 
+/* @implements REQ-ISA-LLR-007 */
 float mcu_geo_eas_to_tas_mps(float eas_mps, float air_density_kg_m3)
 {
     if (!mcu_geo_isfinite(eas_mps)) {
@@ -272,6 +288,7 @@ float mcu_geo_eas_to_tas_mps(float eas_mps, float air_density_kg_m3)
     return eas_mps * mcu_geo_sqrtf(MCU_GEO_ISA_DENSITY_KG_M3 / air_density_kg_m3);
 }
 
+/* @implements REQ-ISA-LLR-007 */
 float mcu_geo_tas_to_eas_mps(float tas_mps, float air_density_kg_m3)
 {
     if (!mcu_geo_isfinite(tas_mps)) {
@@ -283,6 +300,7 @@ float mcu_geo_tas_to_eas_mps(float tas_mps, float air_density_kg_m3)
     return tas_mps * mcu_geo_sqrtf(air_density_kg_m3 / MCU_GEO_ISA_DENSITY_KG_M3);
 }
 
+/* @implements REQ-ISA-LLR-007 */
 float mcu_geo_speed_of_sound_mps(float static_temp_k)
 {
     if (!mcu_geo_isfinite(static_temp_k) || static_temp_k <= 0.0f) {

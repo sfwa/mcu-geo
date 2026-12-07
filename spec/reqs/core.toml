@@ -1,0 +1,169 @@
+# Core internal math, bitstream primitives, and component constraints for sfwa/mcu-geo.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-CORE-HLR-001"
+level = "HLR"
+title = "Self-contained float32 trigonometry, square root, and angle reduction"
+text = "The library shall provide single-precision IEEE-754 trigonometry, square root, latitude clamping, and exact longitude reduction primitives that execute with zero libm or double-precision dependency when MCU_GEO_NO_LIBM=1 and optionally delegate to <math.h> when MCU_GEO_NO_LIBM=0."
+rationale = "Bare-metal Cortex-M flight targets require deterministic single-precision math without pulling in newlib libm or double-precision softfloat helpers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "include/mcu_geo.h"
+
+[[requirement]]
+id = "REQ-CORE-HLR-002"
+level = "HLR"
+title = "Alignment-safe, UB-free packed bitstream and entropy-decoding primitives"
+text = "The library shall provide UB-free LSB-first packed bitstream readers, sign extension, zigzag decoding, trailing-zero counting, and Golomb-Rice decoding supporting both naturally 4-byte-aligned word loads (CCR.UNALIGN_TRP=1 safe) and optional unaligned little-endian loads."
+rationale = "WMM2025, EGM2008, and MGT1 terrain models share compact bit-packed ROM/storage streams that must decode safely on strict-alignment Cortex-M targets."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "src/mcu_geo_internal.h"
+
+[[requirement]]
+id = "REQ-CORE-HLR-003"
+level = "HLR"
+title = "Bit-level IEEE-754 float32 classification and exponent scaling"
+text = "The library shall classify IEEE-754 float32 finiteness (rejecting NaN and +/-Inf) and synthesize exact power-of-two float32 scale factors without calling libm."
+rationale = "Defensive input validation across WMM2025, WGS84, ISA, and terrain modules requires zero-libm NaN/Inf rejection and compact exponent scaling."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "IEEE 754-2008 binary32"
+
+[[requirement]]
+id = "REQ-CORE-LLR-001"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Half-turn minimax and degree sine/cosine (mcu_geo_sin_ht, mcu_geo_sin_deg, mcu_geo_cos_deg)"
+text = "mcu_geo_sin_ht, mcu_geo_sin_deg, and mcu_geo_cos_deg shall evaluate sin(deg) and cos(deg) via a degree-9 odd minimax half-turn polynomial with peak absolute error <= 1.9e-7 when MCU_GEO_NO_LIBM=1, or delegate to sinf/cosf when MCU_GEO_NO_LIBM=0."
+rationale = "Provides accurate single-precision trig across WMM2025, EGM2008, and WGS84 without libm dependencies."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-002"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Single-precision square root (mcu_geo_sqrtf_pos, mcu_geo_sqrtf)"
+text = "mcu_geo_sqrtf shall return 0.0f for x <= 0.0f under MCU_GEO_NO_LIBM=1 and compute sqrt(x) for positive x via single-instruction hardware sqrt (aarch64/ARM FPU/SSE/WASM) or 4-iteration Newton-Raphson when MCU_GEO_NO_HW_SQRT=1, or delegate to sqrtf when MCU_GEO_NO_LIBM=0."
+rationale = "Guarantees NaN-free square roots for boundary zero/negative inputs and supports both FPU and FPU-less microcontrollers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-003"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Four-quadrant degree atan2 (mcu_geo_atan2_deg)"
+text = "mcu_geo_atan2_deg(y, x) shall return 0.0f when x == 0 and y == 0, and compute atan2(y, x) in degrees across all quadrants with peak error <= 0.0047 deg via an octant-reduced degree-7 minimax polynomial when MCU_GEO_NO_LIBM=1, or atan2f when MCU_GEO_NO_LIBM=0."
+rationale = "Used by derived magnetic declination and inclination calculations across all 8 field octants and polar zero-horizontal edges."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-004"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Pole-exact latitude cosine (mcu_geo_cos_lat_deg)"
+text = "mcu_geo_cos_lat_deg(lat_deg) shall evaluate cos(lat_deg) as sin(90 - |lat_deg|) so that cos(+/-90 deg) equals exact +0.0f and remains non-negative over [-90, 90]."
+rationale = "Prevents negative or residual non-zero cosine values at the geographic poles regardless of FMA contraction or libm rounding."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-005"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Symmetric latitude clamping (mcu_geo_clamp_lat)"
+text = "mcu_geo_clamp_lat(lat_deg, lim) shall return lim when lat_deg > lim, -lim when lat_deg < -lim, and lat_deg otherwise."
+rationale = "Prevents out-of-domain latitude inputs from causing invalid grid indices or trigonometric singularities."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-006"
+level = "LLR"
+parent = "REQ-CORE-HLR-001"
+title = "Exact modulo-360 longitude reduction (mcu_geo_wrap_lon_360, mcu_geo_wrap_lon_360_large)"
+text = "mcu_geo_wrap_lon_360 shall reduce any finite float32 longitude (including |lon| up to FLT_MAX via IEEE-754 exponent decomposition in mcu_geo_wrap_lon_360_large) into [0, 360) without float-to-int overflow UB, and return 0.0f for NaN or +/-Inf."
+rationale = "Ensures Greenwich meridian continuity and robustness against unbounded or corrupted float32 longitudes."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-007"
+level = "LLR"
+parent = "REQ-CORE-HLR-002"
+title = "Sign extension and zigzag decoding (mcu_geo_sext, mcu_geo_unzigzag)"
+text = "mcu_geo_sext(u, w) shall sign-extend the low w bits (1 <= w <= 24) to int32_t without signed shift UB, and mcu_geo_unzigzag(u) shall map 0->0, 1->-1, 2->+1, 3->-2, ... without overflow."
+rationale = "Core integer bit-unpacking operations for WMM2025, EGM2008, and MGT1 terrain streams."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-008"
+level = "LLR"
+parent = "REQ-CORE-HLR-002"
+title = "LSB-first bitstream peek and fixed-width readers (mcu_geo_peek32_aligned, mcu_geo_peek25, mcu_geo_read_sbits, mcu_geo_read_ubits)"
+text = "mcu_geo_peek32_aligned and mcu_geo_peek25 shall extract at least 25 (32 when aligned) LSB-first bits from a uint32_t bitstream terminated by a trailing zero guard word; mcu_geo_read_ubits and mcu_geo_read_sbits shall extract w-bit (1 <= w <= 24) unsigned and signed integers and advance *pos by w."
+rationale = "Supports strict 4-byte-aligned reads on CCR.UNALIGN_TRP=1 targets as well as optional fast unaligned LE reads."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-009"
+level = "LLR"
+parent = "REQ-CORE-HLR-002"
+title = "Trailing zero bit count (mcu_geo_ctz32)"
+text = "mcu_geo_ctz32(v) shall return the number of trailing zero bits in a nonzero uint32_t using __builtin_ctz when available and enabled, or a portable bit-loop fallback when MCU_GEO_NO_BUILTIN_CTZ=1 or on ARMv6-M."
+rationale = "Accelerates unary Golomb-Rice and Exp-Golomb decoding while remaining portable to Cortex-M0+."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-010"
+level = "LLR"
+parent = "REQ-CORE-HLR-002"
+title = "Unsigned and signed Golomb-Rice decoding (mcu_geo_read_urice, mcu_geo_read_rice)"
+text = "mcu_geo_read_urice and mcu_geo_read_rice shall decode unary-1s-plus-0 quotient and k-bit LSB-first remainder (0 <= k <= 24) across k==0, single-peek fast, split-word slow, and multi-word unary-run paths."
+rationale = "Decodes EGM2008 DCT tile DC and AC bit-length fields with bounded deterministic work."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-011"
+level = "LLR"
+parent = "REQ-CORE-HLR-003"
+title = "Power-of-two bias scaling and finiteness check (mcu_geo_pow2_bias, mcu_geo_isfinite)"
+text = "mcu_geo_pow2_bias(exp_bias) shall construct exact float32 2^(exp_bias - 127) via IEEE-754 exponent bits, and mcu_geo_isfinite(x) shall return true if and only if the float32 exponent field is not 0xFF."
+rationale = "Enables compact exponent scaling in WMM2025 coarse tables and zero-libm NaN/Inf detection throughout the library."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "CON-CORE-001"
+level = "CON"
+title = "Zero heap, zero static RAM, zero double-precision softfloat, and acyclic call graph"
+text = "All on-device library translation units shall contain zero heap allocations, zero mutable global/static variables (.data == 0, .bss == 0), zero double-precision softfloat calls, zero dynamic stack frames, and zero recursion."
+rationale = "Required for deterministic bare-metal flight software memory budgeting and reentrancy (DO-178C §6.3.4)."
+verification = ["analysis", "inspection"]
+spec_ref = "docs/safety_manual.md"
+
+[[requirement]]
+id = "CON-CORE-002"
+level = "CON"
+title = "Flight build configuration, target hardware verification, and DO-330 tool qualification"
+text = "The certification applicant shall omit MCU_GEO_ENABLE_TEST_HOOKS in flight builds, execute requirements-based tests on the target flight processor under flight compiler flags, and satisfy DO-330 tool qualification or independent review of verification outputs."
+rationale = "Defines the AC 20-148 pre-qualification boundary between upstream component artifacts and applicant certification responsibilities."
+verification = ["inspection"]
+spec_ref = "docs/safety_manual.md"
+
+[[requirement]]
+id = "CON-CORE-003"
+level = "CON"
+title = "Integrator MGT1 storage callback stack bound and CRC verification"
+text = "Integrators using windowed MGT1 terrain handles shall bound mcu_geo_terrain_read_fn worst-case call-path stack usage to <= 256 bytes (or re-verify system stack budgets), serialize access to any shared handle/win_buf, and run CRC-32 verification before trusting tile queries."
+rationale = "Closes the indirect-call stack bound in call-graph analysis and protects TAWS queries against storage corruption."
+verification = ["inspection"]
+spec_ref = "docs/safety_manual.md"

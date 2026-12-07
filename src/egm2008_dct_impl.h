@@ -10,6 +10,7 @@
  *     the separable IDCT; exact single-valued north/south pole constants.
  */
 
+/* @implements REQ-EGM-LLR-003 */
 static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
 {
     float c1 = DCT_COS1[idx];
@@ -27,6 +28,7 @@ static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
 }
 
 /* Blended 1D cosine basis (1 - frac) * C[idx] + frac * C[idx + 1] via Chebyshev recurrence. */
+/* @implements REQ-EGM-LLR-003 */
 static void DCT_FILL_COS_BLEND(float out[DCT_B], unsigned idx, float frac)
 {
     float c0 = DCT_COS1[idx];
@@ -55,6 +57,11 @@ static void DCT_FILL_COS_BLEND(float out[DCT_B], unsigned idx, float frac)
 #define DCT_FORMAT 1U
 #endif
 
+#ifndef DCT_UPPER_TRI_ONLY
+#define DCT_UPPER_TRI_ONLY 0
+#endif
+
+/* @implements REQ-EGM-LLR-004 */
 static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], const float cx[DCT_B])
 {
     unsigned blk = tc / DCT_SUB_STRIDE;
@@ -148,9 +155,15 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
             unsigned over = p - p1 - 1U;
             d++;
             /* Generated ROM tables encode only valid in-bounds indices (d <= 2*B - 2). */
+#if DCT_UPPER_TRI_ONLY
+            /* Table proof (e.g. egm2008_dct32 max_d=24 < 32): all nonzero AC lie in d < DCT_B. */
+            p1 = d;
+            p = over;
+#else
             unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
             p1 = (d < DCT_B) ? d : (DCT_B - 1U);
             p = p0 + over;
+#endif
         }
         uint32_t vw = w >> gbits;
         int32_t cv;
@@ -183,7 +196,8 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
     return sum * DCT_SCALE_FINAL;
 }
 
-float DCT_FUNC_NAME(float lat_deg, float lon_deg)
+/* @implements REQ-EGM-LLR-005 */
+static float DCT_EVAL_IMPL(float lat_deg, float lon_deg)
 {
     if (lat_deg >= 90.0f) {
         return DCT_NPOLE_M;

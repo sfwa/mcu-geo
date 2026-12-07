@@ -1,0 +1,72 @@
+# Pure-integer GNSS, UTC, TAI, GPS-week, civil-date, and WMM2025 decimal-year time conversions.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-TIME-HLR-001"
+level = "HLR"
+title = "Pure-integer GNSS, UTC, TAI, GPS, civil-date, and WMM2025 decimal-year conversions"
+text = "The library shall convert between proleptic Gregorian civil dates, Unix UTC microseconds, GPS week/iTOW/fTOW, UBX and DroneCAN leap-second conventions, DroneCAN GNSS timestamps (UTC/TAI/GPS), and WMM2025 decimal years using pure 32-bit/64-bit integer arithmetic with zero 64-bit division and zero double precision."
+rationale = "GNSS drivers and navigation filters require exact, deterministic time-scale conversions without pulling in libgcc 64-bit division or libc timegm."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "IS-GPS-200 / DroneCAN uavcan.equipment.gnss.Fix2 / Howard Hinnant"
+
+[[requirement]]
+id = "REQ-TIME-LLR-001"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "Symmetric nanosecond-to-microsecond rounding (gnss_round_ns_to_us)"
+text = "gnss_round_ns_to_us(ns) shall round signed nanosecond offsets to the nearest microsecond with half-away-from-zero tie-breaking (r >= 500 increments, r <= -500 decrements)."
+rationale = "Preserves sub-microsecond accuracy when incorporating signed UBX nano and fTOW offsets."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TIME-LLR-002"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "Proleptic Gregorian civil date <-> epoch day conversions (mcu_geo_days_from_civil, mcu_geo_civil_from_days)"
+text = "mcu_geo_days_from_civil and mcu_geo_civil_from_days shall perform exact inverse conversions between civil (year, month, day) and days since 1970-01-01 using pure 32-bit divisions across standard years, leap years (2000, 2028), and negative eras."
+rationale = "Avoids libc calendar dependencies and 64-bit division helpers on 32-bit microcontrollers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TIME-LLR-003"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "Civil UTC date/time to Unix microseconds (mcu_geo_civil_to_utc_us)"
+text = "mcu_geo_civil_to_utc_us shall reject year < 1970, month outside [1, 12], day outside [1, 31], hour > 23, min > 59, sec > 60 (accepting leap second 60), or resulting total_us <= 0 by returning 0, and otherwise return exact Unix UTC microseconds including rounded signed nanosecond offset."
+rationale = "Safely converts UBX-NAV-PVT / NMEA civil timestamps to monotonic Unix UTC microseconds."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TIME-LLR-004"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "GPS week/iTOW/fTOW to GPS-epoch and UTC microseconds (mcu_geo_gps_to_gps_epoch_us, mcu_geo_gps_to_utc_us)"
+text = "mcu_geo_gps_to_gps_epoch_us shall return 0 when week == 0 and itow_ms == 0, and otherwise compute Unix-referenced GPS microseconds from week, iTOW (ms), and rounded fTOW (ns); mcu_geo_gps_to_utc_us shall return 0 when GPS epoch time is 0 and otherwise subtract gps_utc_leap_s seconds."
+rationale = "Converts UBX-NAV-SOL / UBX-NAV-TIMEGPS timestamps accurately into GPS and UTC time scales."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TIME-LLR-005"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "UBX leap-second translation and DroneCAN GNSS-to-UTC normalization (mcu_geo_ubx_leap_to_dronecan, mcu_geo_gnss_to_utc_us)"
+text = "mcu_geo_ubx_leap_to_dronecan shall return 0 if invalid or negative and otherwise return gps_utc_leap_s + 9 (since-1972 convention); mcu_geo_gnss_to_utc_us shall convert non-zero DroneCAN UTC, TAI (requiring leap > 0 and no underflow), and GPS (requiring leap >= 9 and no underflow) timestamps to UTC microseconds and reject zero timestamps, unknown standards, missing leap info, or underflows."
+rationale = "Prevents 9-second / 10-second leap-second convention mismatches between UBX, DroneCAN Fix2, TAI, GPS, and UTC."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-TIME-LLR-006"
+level = "LLR"
+parent = "REQ-TIME-HLR-001"
+title = "UTC microseconds to WMM2025 decimal year (mcu_geo_wmm2025_utc_us_to_decimal_year)"
+text = "mcu_geo_wmm2025_utc_us_to_decimal_year(utc_us) shall return MCU_GEO_WMM2025_FALLBACK_YEAR (2026.0f) when utc_us == 0, clamp timestamps <= 2025-01-01 to 2025.0f and >= 2030-01-01 to 2030.0f, and interpolate exact decimal year across 2025..2029 (accounting for leap year 2028) without 64-bit integer division."
+rationale = "Feeds accurate secular-variation decimal years from GNSS UTC time directly into WMM2025 evaluators."
+verification = ["test"]
+test_types = ["normal", "robustness"]

@@ -271,33 +271,39 @@ make COVERAGE=1 NO_LIBM=1 CC=clang config-lib   # isolated coverage-instrumented
 
 CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all 12 modules), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), `mcu_geo::terrain` (standalone MGT1 terrain decoder), `mcu_geo::wgs84` (WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics), `mcu_geo::isa` (ISA atmosphere, barometric altitude & compressible airspeed), and `mcu_geo::gnss_time` (pure-integer GNSS/UTC/civil/WMM-year time conversions), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
 
-### Code coverage & MC/DC baseline (Clang)
+### Verification, QA & MC/DC coverage (`sfwa/qa` v0.2.0)
 
-Both CMake (`cmake --build build-coverage --target coverage`) and `tools/coverage.py` (`make coverage`) instrument only the 12 library translation units (`src/*.c`) with `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` (keeping `tests/test_mcu_geo.c` uninstrumented), fail on any `llvm-cov` hash-mismatch warning, and emit unified artifacts (`coverage.profdata`, `report.txt`, `functions.txt`, `summary.json`, `coverage.json`, `mcdc.txt`, `html/index.html`):
+`sfwa/mcu-geo` uses the centralized [`sfwa/qa`](https://github.com/sfwa/qa) `v0.2.0` verification and DO-178C / FAA AC 20-148 pre-qualification workflow declared in [`.sfwa-qa.toml`](.sfwa-qa.toml) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+
+- **Requirements & bidirectional traceability:** 88 requirements (15 HLRs, 70 LLRs, 3 CONs) under [`spec/reqs/`](spec/reqs/) traced to all source/header files via `@implements` and verified against passing CTest cases via `@verifies` (`sfwa-qa trace --svr-dir`).
+- **Pre-qualification documentation:** [`docs/safety_manual.md`](docs/safety_manual.md) (AC 20-148 integration & safety manual), [`docs/deactivated_code.toml`](docs/deactivated_code.toml) (DO-178C §6.4.4.3.d compile-switch registry), [`docs/misra_deviations.toml`](docs/misra_deviations.toml), and [`docs/misra_baseline.json`](docs/misra_baseline.json).
+- **100% structural coverage (`per-instantiation-v2`):** Clang `-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` across all 6 compile-time switch configurations (`no-libm`, `libm`, `no-libm-fast-le`, `no-libm-soft-sqrt`, `no-libm-wmm-lut`, `no-libm-soft-ctz`), plus static resource/call-graph stack bounds (`resources`), bare-metal Cortex-M7 QEMU execution with `DIV_0_TRP=1` and `UNALIGN_TRP=1` (`target-test`), LLVM IR Data & Control Coupling (`coupling`), DO-332 / deactivated-code audit (`do332`), MISRA-C:2012 (`misra`), 71-objective DAL A `scorecard`, and hashed QDP assembly (`release-pack`).
 
 ```bash
-# Single-configuration CMake target (matching sfwa/protocol):
+# Run sfwa-qa gates locally (or via ghcr.io/sfwa/qa-toolchain:0.2.0):
+sfwa-qa validate && sfwa-qa check-sync
+sfwa-qa coverage --no-html                                             # all 6 configs at 100.00% MC/DC
+sfwa-qa test-report --out-dir build-svr/svr
+sfwa-qa trace --svr-dir build-svr/svr --out-dir build-trace/trace
+sfwa-qa embedded && sfwa-qa resources && sfwa-qa target-test
+sfwa-qa coupling --coverage-dir build-coverage-no-libm/coverage
+sfwa-qa do332 --coverage-dir build-coverage-no-libm/coverage
+
+# Single-configuration CMake coverage target:
 cmake -S . -B build-coverage -DCMAKE_C_COMPILER=clang -DMCU_GEO_COVERAGE=ON
 cmake --build build-coverage --target coverage
-
-# Multi-configuration matrix (all 6 host #if build switches) + 100% gate / baseline check:
-make coverage                                                          # all 6 configs (C unit suite) + HTML reports
-python3 tools/coverage.py --configs no-libm --no-html                  # fast single-config CLI run
-python3 tools/coverage.py --suite full                                 # include test_suite.py terrain encoder tests (needs numpy)
-python3 tools/coverage.py --check-baseline docs/coverage_baseline.json \
-  --gate-config all --min-region 100 --min-function 100 --min-line 100 --min-branch 100 --min-mcdc 100
 ```
 
-Baseline snapshot (Apple Clang 21.0.0; full per-file and MC/DC decision breakdown tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
+Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Apple Clang 21.0.0; full per-file and MC/DC decision breakdown tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 3,091 / 3,091 (**100.00%**) | 164 / 164 (**100.00%**) | 3,815 / 3,815 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
-| `unit` / `libm` | 3,021 / 3,021 (**100.00%**) | 161 / 161 (**100.00%**) | 3,750 / 3,750 (**100.00%**) | 1,610 / 1,610 (**100.00%**) | 304 / 304 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 3,092 / 3,092 (**100.00%**) | 164 / 164 (**100.00%**) | 3,813 / 3,813 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 3,091 / 3,091 (**100.00%**) | 164 / 164 (**100.00%**) | 3,824 / 3,824 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 3,093 / 3,093 (**100.00%**) | 164 / 164 (**100.00%**) | 3,818 / 3,818 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 3,093 / 3,093 (**100.00%**) | 164 / 164 (**100.00%**) | 3,820 / 3,820 (**100.00%**) | 1,658 / 1,658 (**100.00%**) | 306 / 306 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 3,164 / 3,164 (**100.00%**) | 168 / 168 (**100.00%**) | 4,019 / 4,019 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `libm` | 3,094 / 3,094 (**100.00%**) | 165 / 165 (**100.00%**) | 3,954 / 3,954 (**100.00%**) | 1,698 / 1,698 (**100.00%**) | 313 / 313 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 3,166 / 3,166 (**100.00%**) | 168 / 168 (**100.00%**) | 4,014 / 4,014 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 3,164 / 3,164 (**100.00%**) | 168 / 168 (**100.00%**) | 4,028 / 4,028 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 3,168 / 3,168 (**100.00%**) | 168 / 168 (**100.00%**) | 4,025 / 4,025 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 3,166 / 3,166 (**100.00%**) | 168 / 168 (**100.00%**) | 4,024 / 4,024 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 315 / 315 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

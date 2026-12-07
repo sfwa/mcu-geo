@@ -1,0 +1,112 @@
+# WMM2025 geomagnetic field evaluators and derived-element/validity requirements.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-WMM-HLR-001"
+level = "HLR"
+title = "WMM2025 geomagnetic NED field vector evaluation"
+text = "The library shall evaluate the WMM2025 (epoch 2025.0-2030.0) geodetic North-East-Down geomagnetic field vector in nanotesla across three flash/accuracy tiers (coarse, sweet, lossless) with singularity-free accuracy from -90 deg to +90 deg latitude and arbitrary finite longitude."
+rationale = "Provides magnetic heading reference and magnetometer calibration models sized for ultra-small to full-precision avionics MCUs."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NOAA/NCEI WMM2025 Technical Report"
+
+[[requirement]]
+id = "REQ-WMM-HLR-002"
+level = "HLR"
+title = "Derived geomagnetic elements and WMM2025 validity/blackout checks"
+text = "The library shall derive horizontal intensity H, total intensity F, declination D, and inclination I from a NED magnetic vector, reject non-finite or polar-blackout fields (H < 2000 nT), and validate WMM2025 input parameter bounds."
+rationale = "Navigation filters must guard against invalid WMM2025 query domains and polar magnetic blackout zones where heading declination is unreliable."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NOAA/NCEI WMM2025 Operational Guidelines"
+
+[[requirement]]
+id = "REQ-WMM-LLR-001"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "Coarse spherical WMM2025 evaluator (mcu_geo_wmm2025_coarse)"
+text = "mcu_geo_wmm2025_coarse shall evaluate the N=5 spherical WMM2025 model centred at 2027.5 using int8 mantissas with per-degree power-of-two exponents, axial dipole g10 pre-initialization, and pole-safe Legendre derivative recurrence, clamping latitude to [-90, 90] and wrapping longitude modulo 360."
+rationale = "Provides a ~100 B ROM geomagnetic model for severely flash-constrained targets."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-002"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "Bit-packed WMM2025 coefficient reader (WMM_READ_COEFF)"
+text = "WMM_READ_COEFF shall unpack signed main-field and secular-variation Gauss coefficients from packed bitstreams using per-degree metadata nibbles and apply secular-variation time scaling dts, supporting aligned 32-bit single-peek, unaligned LE, and WMM_ALWAYS_HAS_SV compile-time specialization."
+rationale = "Minimizes flash footprint of WMM2025 sweet and lossless coefficient tables while maintaining exact precision."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-003"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "WMM2025 WGS84 geodetic-to-geocentric coordinate transform and output rotation"
+text = "WMM_EVAL_IMPL shall clamp latitude to [-90, 90], wrap longitude modulo 360, transform WGS84 geodetic (lat, lon, HAE) to geocentric spherical coordinates (r, cos(theta), sin(theta)), and rotate spherical field components (br, bt, bl) back into geodetic NED (north_nt, east_nt, down_nt)."
+rationale = "Accounts for Earth oblateness and ellipsoid altitude per the official WMM2025 specification."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-004"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "WMM2025 factored Schmidt semi-normalized spherical harmonic synthesis"
+text = "WMM_EVAL_IMPL shall synthesize Schmidt semi-normalized associated Legendre functions with sin(theta) factored out for m >= 1 (using on-the-fly sqrt or optional flash LUTs under MCU_GEO_WMM_NORM_LUT=1) and order-0 derivative recurrence to avoid 1/sin(theta) singularities at +/-90 deg."
+rationale = "Eliminates division by zero and catastrophic cancellation at and near the geographic poles."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-005"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "Bit-packed sweet-spot WMM2025 entrypoint (mcu_geo_wmm2025_sweet)"
+text = "mcu_geo_wmm2025_sweet shall evaluate the N=10 main / N_sv=4 secular-variation WGS84 WMM2025 model centred at 2027.5 via wmm2025_sweet_eval_impl."
+rationale = "Provides sub-50 nT global accuracy in ~500 B flash."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-006"
+level = "LLR"
+parent = "REQ-WMM-HLR-001"
+title = "Lossless bit-packed WMM2025 entrypoint (mcu_geo_wmm2025_lossless)"
+text = "mcu_geo_wmm2025_lossless shall evaluate the exact 0.1 nT / 0.1 nT/yr N=12 main / N_sv=12 secular-variation WGS84 WMM2025 model (epoch 2025.0) via wmm2025_lossless_eval_impl, matching official WMM2025 test vectors within 1 nT."
+rationale = "Provides full WMM.COF precision for navigation-grade avionics."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-007"
+level = "LLR"
+parent = "REQ-WMM-HLR-002"
+title = "Derived geomagnetic elements computation (mcu_geo_mag_elements)"
+text = "mcu_geo_mag_elements(field, out) shall compute H = sqrt(X^2 + Y^2), F = sqrt(H^2 + Z^2), declination D = atan2_deg(Y, X), and inclination I = atan2_deg(Z, H) across all octants and zero-field inputs."
+rationale = "Standardizes derivation of compass declination and dip angle from NED magnetic vectors."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-008"
+level = "LLR"
+parent = "REQ-WMM-HLR-002"
+title = "Geomagnetic elements finiteness and blackout validation (mcu_geo_mag_elements_valid)"
+text = "mcu_geo_mag_elements_valid(field, out) shall zero all fields of *out and return false if any component of *field or derived horizontal_nt / total_nt is non-finite; otherwise it shall populate *out via mcu_geo_mag_elements and return true if and only if out->horizontal_nt >= MCU_GEO_WMM2025_BLACKOUT_H_NT (2000 nT)."
+rationale = "Prevents NaN propagation and enforces the NOAA WMM2025 2000 nT horizontal-intensity polar blackout threshold."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WMM-LLR-009"
+level = "LLR"
+parent = "REQ-WMM-HLR-002"
+title = "WMM2025 input parameter domain validation (mcu_geo_wmm2025_params_valid)"
+text = "mcu_geo_wmm2025_params_valid(lat_deg, lon_deg, alt_m, year) shall return true if and only if all four inputs are finite, lat_deg is in [-90, 90], alt_m is in [-1000, 850000] m, and year is in [2025.0, 2030.0]."
+rationale = "Ensures callers can detect expired WMM epochs or invalid GNSS position inputs before evaluating magnetic corrections."
+verification = ["test"]
+test_types = ["normal", "robustness"]

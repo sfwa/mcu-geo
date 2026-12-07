@@ -6,6 +6,7 @@
 #include "mcu_geo_internal.h"
 #include "data/wmm2025_coarse_data.h"
 
+/* @implements REQ-WMM-LLR-001 */
 void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float year,
                             mcu_geo_mag_t *out)
 {

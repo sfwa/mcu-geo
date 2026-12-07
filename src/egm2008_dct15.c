@@ -13,7 +13,8 @@ static const float egm2008_dct15_cos1[15] = {
     -8.660253882e-01f, -9.510565400e-01f, -9.945219159e-01f,
 };
 
-#define DCT_FUNC_NAME      mcu_geo_egm2008_dct15
+#define DCT_EVAL_IMPL      egm2008_dct15_eval_impl
+#define DCT_UPPER_TRI_ONLY 0
 #define DCT_FILL_COS       egm2008_dct15_fill_cos
 #define DCT_FILL_COS_BLEND egm2008_dct15_fill_cos_blend
 #define DCT_EVAL_TILE      egm2008_dct15_eval_tile
@@ -39,3 +40,9 @@ static const float egm2008_dct15_cos1[15] = {
 #define DCT_SUB_OFF        egm2008_dct15_sub_off
 
 #include "egm2008_dct_impl.h"
+
+/* @implements REQ-EGM-LLR-006 */
+float mcu_geo_egm2008_dct15(float lat_deg, float lon_deg)
+{
+    return egm2008_dct15_eval_impl(lat_deg, lon_deg);
+}

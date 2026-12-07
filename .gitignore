@@ -1,4 +1,6 @@
 build/
+build-*/
+qdp-inputs/
 *.o
 *.a
 *.elf

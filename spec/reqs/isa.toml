@@ -1,0 +1,92 @@
+# ISA standard atmosphere, barometric altitude / QNH, air density, and compressible airspeed.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-ISA-HLR-001"
+level = "HLR"
+title = "ISA standard atmosphere, barometric altitude, QNH offset, and dry-air density"
+text = "The library shall evaluate ISA standard atmosphere temperature, pressure, and density ratio across the troposphere and lower stratosphere, invert troposphere static pressure to barometric altitude and QNH offset (< 3 mm worst-case error over 15..125 kPa), and compute dry-air density in pure float32 with zero libm calls."
+rationale = "Provides consistent barometric altitude and atmospheric state modeling across airdata and flight-control modules."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "ICAO Doc 7488 / Manual of the ICAO Standard Atmosphere"
+
+[[requirement]]
+id = "REQ-ISA-HLR-002"
+level = "HLR"
+title = "Subsonic compressible airspeed, propagated variance, EAS/TAS conversion, and speed of sound"
+text = "The library shall compute subsonic compressible Saint-Venant true and indicated airspeed, propagated airspeed measurement variance, EAS <-> TAS density conversions, and dry-air speed of sound in pure float32 without powf/logf/double precision and with defensive fallbacks for invalid sensor readings."
+rationale = "Ensures deterministic, NaN-free airdata computation and sensor uncertainty propagation on single-precision MCUs."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "Saint-Venant Isentropic Pitot-Static Equation (gamma = 1.4)"
+
+[[requirement]]
+id = "REQ-ISA-LLR-001"
+level = "LLR"
+parent = "REQ-ISA-HLR-001"
+title = "Single-precision exponential, logarithm, 1 - exp(-x), and variance clamp helpers (isa_pow2_i32, isa_expf, isa_logf_pos, isa_one_minus_exp_neg, isa_clamp_variance)"
+text = "isa_pow2_i32, isa_expf, isa_logf_pos, isa_one_minus_exp_neg, and isa_clamp_variance shall provide ~1 ULP float32 exp(x) (clamping x < -87.3 to 0 and x > 88.7 to FLT_MAX), IEEE-754 mantissa-split ln(x), cancellation-free 1 - exp(-x) via Taylor series for x < 0.35, and variance clamping to [1e-4, 1000] (falling back to 1e-4 on non-finite input)."
+rationale = "Eliminates libm expf/logf/powf dependencies while preserving millimetre-level barometric altitude accuracy."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-002"
+level = "LLR"
+parent = "REQ-ISA-HLR-001"
+title = "ISA temperature, pressure, and density ratio profiles (mcu_geo_isa_temperature_k, mcu_geo_isa_pressure_pa, mcu_geo_isa_density_ratio)"
+text = "mcu_geo_isa_temperature_k, mcu_geo_isa_pressure_pa, and mcu_geo_isa_density_ratio shall compute the linear-lapse troposphere profile for alt_m <= 11000 m and isothermal exponential stratosphere profile for alt_m > 11000 m, returning sea-level ISA constants (288.15 K, 101325 Pa, 1.0) on non-finite input."
+rationale = "Standardizes atmospheric profile calculations for flight dynamics and airdata estimation."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-003"
+level = "LLR"
+parent = "REQ-ISA-HLR-001"
+title = "Barometric altitude, QNH height offset, and dry-air density (mcu_geo_isa_pressure_to_alt_m, mcu_geo_isa_qnh_offset_m, mcu_geo_air_density_kg_m3)"
+text = "mcu_geo_isa_pressure_to_alt_m shall validate static_pa in (5000, 150000) Pa and ref_pa in (50000, 120000) Pa (returning 0.0f otherwise) and compute cancellation-free positive and negative troposphere altitude; mcu_geo_isa_qnh_offset_m shall evaluate pressure altitude at ISA sea-level datum relative to qnh_pa; mcu_geo_air_density_kg_m3 shall return P / (R * T) or ISA sea-level density 1.225 kg/m^3 on invalid inputs."
+rationale = "Avoids catastrophic cancellation near datum pressure and guards against failed baro/OAT sensors."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-004"
+level = "LLR"
+parent = "REQ-ISA-HLR-002"
+title = "Exact float32 (1 + u)^(2/7) - 1 evaluator (mcu_geo_pow_two_sevenths_m1)"
+text = "mcu_geo_pow_two_sevenths_m1(u) shall return 0.0f for non-finite or non-positive u, halve u iteratively while u > 0.25 (capped at 8 halvings), evaluate the degree-8 binomial series, and reconstruct via exact doubling steps y = y * (2 + y)."
+rationale = "Computes the Saint-Venant compressible pressure-ratio term without libm powf or small-u cancellation."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-005"
+level = "LLR"
+parent = "REQ-ISA-HLR-002"
+title = "Compressible subsonic TAS and IAS evaluators (mcu_geo_airspeed_tas_mps, mcu_geo_airspeed_ias_mps)"
+text = "mcu_geo_airspeed_tas_mps shall return 0.0f for non-finite or non-positive diff_pressure_pa, fall back to ISA sea-level pressure/temperature when static_pressure_pa is outside [10000, 120000] Pa or static_temp_k is outside [180, 350] K, and compute compressible TAS via Saint-Venant; mcu_geo_airspeed_ias_mps shall evaluate TAS at ISA sea-level pressure and temperature."
+rationale = "Matches pitot-static compressible physics while surviving uninitialized or out-of-range static/OAT sensors."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-006"
+level = "LLR"
+parent = "REQ-ISA-HLR-002"
+title = "Propagated airspeed measurement variance (mcu_geo_airspeed_variance_mps2)"
+text = "mcu_geo_airspeed_variance_mps2 shall sanitize negative/non-finite airspeed, floor diff_pressure_var_pa2 at 0.25 Pa^2, fall back invalid static P/T to ISA sea-level defaults, propagate differential-pressure variance with a zero-airspeed singularity-safe denominator, add optional positive static pressure and temperature variance terms, and clamp output to [1e-4, 1000] (m/s)^2."
+rationale = "Provides well-conditioned airspeed observation noise variance for navigation state estimators down to zero airspeed."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-007"
+level = "LLR"
+parent = "REQ-ISA-HLR-002"
+title = "EAS <-> TAS scaling and dry-air speed of sound (mcu_geo_eas_to_tas_mps, mcu_geo_tas_to_eas_mps, mcu_geo_speed_of_sound_mps)"
+text = "mcu_geo_eas_to_tas_mps and mcu_geo_tas_to_eas_mps shall return 0.0f for non-finite speed, substitute ISA sea-level density for non-finite or non-positive density, and scale by sqrt(rho0/rho) or sqrt(rho/rho0); mcu_geo_speed_of_sound_mps shall substitute 288.15 K for invalid temperature and return sqrt(gamma * R * T)."
+rationale = "Standardizes airspeed density conversions and Mach/sound-speed calculation with zero NaN risk."
+verification = ["test"]
+test_types = ["normal", "robustness"]

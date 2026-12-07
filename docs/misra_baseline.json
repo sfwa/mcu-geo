@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "project": "sfwa/mcu-geo",
+  "c_standard": "c2012",
+  "cpp_standard": "none",
+  "total_undeviated": 0,
+  "deviations_applied": {},
+  "findings": {},
+  "fingerprints": {}
+}

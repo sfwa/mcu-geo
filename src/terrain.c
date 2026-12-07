@@ -47,6 +47,7 @@ static const uint32_t terrain_crc32_tab[16] = {
     0x9b64c2b0U, 0x86d3d2d4U, 0xa00ae278U, 0xbdbdf21cU,
 };
 
+/* @implements REQ-TER-LLR-001 */
 static uint32_t terrain_crc32_update(uint32_t crc, const uint8_t *data, size_t len)
 {
     for (size_t i = 0U; i < len; ++i) {
@@ -74,6 +75,7 @@ static const float terrain_cos1_30[15] = {
     0.453990489f, 0.35836795f,  0.258819044f, 0.156434461f, 0.0523359552f,
 };
 
+/* @implements REQ-TER-LLR-002 */
 static uint32_t terrain_gcd(uint32_t a, uint32_t b)
 {
     while (b != 0U) {
@@ -85,6 +87,7 @@ static uint32_t terrain_gcd(uint32_t a, uint32_t b)
 }
 
 /* Map any int32_t longitude in 1e-7 deg ([-214.748, +214.748] deg) into [0, 3600000000). */
+/* @implements REQ-TER-LLR-006 */
 static inline uint32_t terrain_norm_lon_e7(int32_t lon_e7)
 {
     if (lon_e7 >= 0) {
@@ -94,6 +97,7 @@ static inline uint32_t terrain_norm_lon_e7(int32_t lon_e7)
 }
 
 /* Exact floor(delta * num / den) clamped to [0, limit - 1] with zero 64-bit division calls. */
+/* @implements REQ-TER-LLR-006 */
 static uint32_t terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den, uint32_t limit)
 {
     if (delta == 0U) {
@@ -119,6 +123,7 @@ static uint32_t terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den, 
 
 /* Reject NaN / Inf and convert float32 degrees to 1e-7 deg without losing precision on
  * longitudes already in [-180, 180). */
+/* @implements REQ-TER-LLR-006 */
 static bool terrain_float_to_e7(float lat_deg, float lon_deg, int32_t *lat_e7, int32_t *lon_e7)
 {
     union {
@@ -153,6 +158,7 @@ static bool terrain_float_to_e7(float lat_deg, float lon_deg, int32_t *lat_e7, i
 }
 
 /* Map (lat_e7, lon_e7) to grid cell (r, c), returning false if outside the tile footprint. */
+/* @implements REQ-TER-LLR-006 */
 static bool terrain_locate_cell(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                                 unsigned *r_out, unsigned *c_out)
 {
@@ -179,6 +185,7 @@ static bool terrain_locate_cell(const mcu_geo_terrain_t *tile, int32_t lat_e7, i
 }
 
 /* JPEG-LS / LOCO-I Median Edge Detector (MED) causal predictor. */
+/* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_med(int32_t w, int32_t n, int32_t nw)
 {
     int32_t mn = (w < n) ? w : n;
@@ -193,12 +200,14 @@ static inline int32_t terrain_med(int32_t w, int32_t n, int32_t nw)
 }
 
 /* Symmetric round-to-nearest division by 4 (matches encoder slope predictor). */
+/* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_round_div4(int32_t num)
 {
     return (num >= 0) ? ((num + 2) >> 2) : -((-num + 2) >> 2);
 }
 
 /* 6-neighbor causal slope predictor W + round((2*N - NW - NN - WW + NE) / 4). */
+/* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_slope_pred(const int16_t *r_p2, const int16_t *r_p1,
                                          const int16_t *r_cur, unsigned y, unsigned x, unsigned b)
 {
@@ -230,6 +239,7 @@ static inline int32_t terrain_slope_pred(const int16_t *r_p2, const int16_t *r_p
 }
 
 /* Compute causal DPCM prediction at (y, x) for either MED or Slope mode. */
+/* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_dpcm_pred(const int16_t *r_p2, const int16_t *r_p1,
                                         const int16_t *r_cur, unsigned y, unsigned x, unsigned b,
                                         bool is_slope)
@@ -250,6 +260,7 @@ static inline int32_t terrain_dpcm_pred(const int16_t *r_p2, const int16_t *r_p1
 }
 
 /* Fill cvec[0..n-1] with orthonormal-scaled DCT-II cosines T_k(idx) via Chebyshev recurrence. */
+/* @implements REQ-TER-LLR-007 */
 static void terrain_fill_cos_n(unsigned b, unsigned idx, unsigned n, float *cvec)
 {
     float c1;
@@ -281,6 +292,7 @@ static void terrain_fill_cos_n(unsigned b, unsigned idx, unsigned n, float *cvec
 }
 
 /* Read one checkpoint word (direct pointer or 1-entry cached windowed storage read). */
+/* @implements REQ-TER-LLR-008 */
 static inline bool terrain_read_chk(const mcu_geo_terrain_t *tile, size_t idx, uint32_t *off_out)
 {
     if (tile->read_fn == NULL) {
@@ -305,6 +317,7 @@ static inline bool terrain_read_chk(const mcu_geo_terrain_t *tile, size_t idx, u
 }
 
 /* Sliding-window bitstream peek for windowed storage handles (tile->read_fn != NULL). */
+/* @implements REQ-TER-LLR-008 */
 static bool terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, uint32_t *w_out)
 {
     if (bit_pos >= tile->max_bits) {
@@ -333,6 +346,7 @@ static bool terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, 
 }
 
 /* Peek >= 25 LSB-first bits at `bit_pos` from either memory-mapped or windowed storage. */
+/* @implements REQ-TER-LLR-008 */
 static inline bool terrain_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, uint32_t *w_out)
 {
     if (tile->read_fn == NULL) {
@@ -343,6 +357,7 @@ static inline bool terrain_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_po
 }
 
 /* Bounds-checked single-peek unsigned Golomb-Rice reader (0 <= k <= 13). */
+/* @implements REQ-TER-LLR-009 */
 static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uint32_t limit,
                                unsigned k, uint32_t *val_out)
 {
@@ -401,6 +416,7 @@ static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uin
 }
 
 /* Bounds-checked signed zigzag Golomb-Rice reader (0 <= k <= 13). */
+/* @implements REQ-TER-LLR-009 */
 static inline bool terrain_read_rice(const mcu_geo_terrain_t *tile, uint32_t *pos, uint32_t limit,
                                      unsigned k, int32_t *val_out)
 {
@@ -413,6 +429,7 @@ static inline bool terrain_read_rice(const mcu_geo_terrain_t *tile, uint32_t *po
 }
 
 /* Fast inline signed Rice(k) reader for inner pixel loops. */
+/* @implements REQ-TER-LLR-009 */
 static inline bool terrain_read_rice_fast(const mcu_geo_terrain_t *tile, uint32_t *pos,
                                           uint32_t limit, unsigned k, uint32_t rmask,
                                           int32_t *val_out)
@@ -447,6 +464,7 @@ static inline bool terrain_read_rice_fast(const mcu_geo_terrain_t *tile, uint32_
 }
 
 /* Read one (gap, signed residual) entry in SPARSE mode and advance *nz_slot (< slot_limit). */
+/* @implements REQ-TER-LLR-009 */
 static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, uint32_t *pos, uint32_t end_pos,
                                    unsigned slot_limit, unsigned *nz_slot, int32_t *err_out)
 {
@@ -524,6 +542,7 @@ typedef struct {
 } terrain_block_hdr_t;
 
 /* Read one block header at *pos, updating running state (dc or bmax) and advancing *pos. */
+/* @implements REQ-TER-LLR-010 */
 static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos, int32_t *run_io,
                                    terrain_block_hdr_t *hdr)
 {
@@ -579,6 +598,7 @@ static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos,
 }
 
 /* Seek from the nearest checkpoint in block row tr to block (tr, tc) and parse its header. */
+/* @implements REQ-TER-LLR-010 */
 static bool terrain_seek_block(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                terrain_block_hdr_t *hdr)
 {
@@ -615,6 +635,7 @@ typedef struct {
     bool has_base;
 } terrain_dpcm_st_t;
 
+/* @implements REQ-TER-LLR-011 */
 static bool terrain_dpcm_init(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                               unsigned mode, terrain_dpcm_st_t *st)
 {
@@ -668,6 +689,7 @@ static bool terrain_dpcm_init(const mcu_geo_terrain_t *tile, const terrain_block
     return true;
 }
 
+/* @implements REQ-TER-LLR-011 */
 static inline bool terrain_dpcm_next_err(terrain_dpcm_st_t *st, int32_t *err_out)
 {
     int32_t err = 0;
@@ -696,6 +718,7 @@ static inline bool terrain_dpcm_next_err(terrain_dpcm_st_t *st, int32_t *err_out
  *   - !full_block : decodes through (ly1, lx1) (with ly1 in [ly0, ly0+1]) and stores the 2x2
  *     window {(ly0,lx0), (ly0,lx1), (ly1,lx0), (ly1,lx1)} into q_win[0..3].
  */
+/* @implements REQ-TER-LLR-011 */
 static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                   unsigned mode, unsigned ly0, unsigned lx0, unsigned ly1,
                                   unsigned lx1, bool full_block, int16_t *out_q,
@@ -802,6 +825,7 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
 }
 
 /* Decode one cell or 2x2 same-block window from a standalone DPCM base tile. */
+/* @implements REQ-TER-LLR-012 */
 static bool terrain_base_fetch_win(const mcu_geo_terrain_t *base, unsigned tr, unsigned tc,
                                    unsigned ly0, unsigned lx0, unsigned ly1, unsigned lx1,
                                    int16_t q_win[4])
@@ -827,6 +851,7 @@ static bool terrain_base_fetch_win(const mcu_geo_terrain_t *base, unsigned tr, u
     return terrain_decode_dpcm_q(base, &hdr, mode, ly0, lx0, ly1, lx1, false, NULL, 0U, q_win);
 }
 
+/* @implements REQ-TER-LLR-012 */
 static bool terrain_base_fetch_cell(const mcu_geo_terrain_t *base, unsigned r, unsigned c,
                                     int16_t *q_out)
 {
@@ -843,6 +868,7 @@ static bool terrain_base_fetch_cell(const mcu_geo_terrain_t *base, unsigned r, u
 }
 
 /* Exact, FMA-invariant fixed-weight bilinear interpolation over four int16_t base corners. */
+/* @implements REQ-TER-LLR-012 */
 static inline float terrain_bilerp_q(int16_t q00, int16_t q01, int16_t q10, int16_t q11, int32_t ui,
                                      int32_t vi, float q_step_m)
 {
@@ -856,6 +882,7 @@ static inline float terrain_bilerp_q(int16_t q00, int16_t q01, int16_t q10, int1
 }
 
 /* Map residual cell (r, c) to base grid corners (r0..r1, c0..c1) and weights (vi, ui in [0, 128]). */
+/* @implements REQ-TER-LLR-012 */
 static inline void terrain_base_coords(const mcu_geo_terrain_t *tile, unsigned r, unsigned c,
                                        unsigned *r0_out, unsigned *r1_out, int32_t *vi_out,
                                        unsigned *c0_out, unsigned *c1_out, int32_t *ui_out)
@@ -891,6 +918,7 @@ static inline void terrain_base_coords(const mcu_geo_terrain_t *tile, unsigned r
 }
 
 /* Compute bilinear base surface prediction (metres HAE) for residual cell (r, c). */
+/* @implements REQ-TER-LLR-012 */
 static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsigned c,
                                 float *pred_out)
 {
@@ -975,6 +1003,7 @@ typedef struct {
 } terrain_base_patch_t;
 
 /* Populate a small sub-window of a standalone base block directly into a patch buffer. */
+/* @implements REQ-TER-LLR-012 */
 static bool terrain_base_fill_subblock(const mcu_geo_terrain_t *base, unsigned btr, unsigned btc,
                                        unsigned y_lo, unsigned y_hi, unsigned x_lo, unsigned x_hi,
                                        unsigned r_origin, unsigned c_origin,
@@ -1047,6 +1076,7 @@ static bool terrain_base_fill_subblock(const mcu_geo_terrain_t *base, unsigned b
     return true;
 }
 
+/* @implements REQ-TER-LLR-012 */
 static bool terrain_base_patch_init(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                     terrain_base_patch_t *bp)
 {
@@ -1090,6 +1120,7 @@ static bool terrain_base_patch_init(const mcu_geo_terrain_t *tile, unsigned tr, 
     return true;
 }
 
+/* @implements REQ-TER-LLR-012 */
 static inline bool terrain_base_patch_pred_m(const terrain_base_patch_t *bp, unsigned r, unsigned c,
                                              float *pred_out)
 {
@@ -1109,6 +1140,7 @@ static inline bool terrain_base_patch_pred_m(const terrain_base_patch_t *bp, uns
 }
 
 /* Full-block DPCM decoder outputting metres HAE (to out_hae_m[] or tracking max into *max_out). */
+/* @implements REQ-TER-LLR-011 */
 static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                   const terrain_base_patch_t *bp, unsigned mode, unsigned tr,
                                   unsigned tc, float *out_hae_m, float *max_out)
@@ -1176,6 +1208,7 @@ static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_b
 }
 
 /* Parse DCT_GUARD header (has_outliers flag and dct_end bit offset). */
+/* @implements REQ-TER-LLR-013 */
 static bool terrain_dct_parse_hdr(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                   uint32_t *pos_out, uint32_t *dct_end_out, uint32_t *end_pos_out,
                                   bool *has_outliers_out)
@@ -1214,6 +1247,7 @@ static bool terrain_dct_parse_hdr(const mcu_geo_terrain_t *tile, const terrain_b
 }
 
 /* Decode a single cell (ly, lx) of a DCT_GUARD block in metres HAE (separate frame keeps DPCM stack small). */
+/* @implements REQ-TER-LLR-013 */
 static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                       unsigned tr, unsigned tc, unsigned ly, unsigned lx,
                                       float *hae_m_out)
@@ -1292,6 +1326,7 @@ static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terra
 }
 
 /* Decode a single cell (ly, lx) of a block (tr, tc) in metres HAE across all 4 modes. */
+/* @implements REQ-TER-LLR-013 */
 static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                   unsigned tr, unsigned tc, unsigned ly, unsigned lx,
                                   float *hae_m_out)
@@ -1367,6 +1402,7 @@ static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_b
 }
 
 /* Full-block in-place separable 2D IDCT + base + guard outliers into caller's out_hae_m[B*B]. */
+/* @implements REQ-TER-LLR-013 */
 static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
                                        const terrain_block_hdr_t *hdr,
                                        const terrain_base_patch_t *bp, unsigned tr, unsigned tc,
@@ -1521,6 +1557,7 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
 }
 
 /* Compute exact block maximum (metres HAE) without HAS_BMAX using bounded (~400 B) stack. */
+/* @implements REQ-TER-LLR-013 */
 static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
                                        const terrain_block_hdr_t *hdr, unsigned tr, unsigned tc,
                                        float *max_hae_m_out)
@@ -1712,6 +1749,7 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
 }
 
 /* Validate 12-word MGT1 header and populate scalar geometry/metadata fields on `out`. */
+/* @implements REQ-TER-LLR-002 */
 static bool terrain_parse_header_words(const uint32_t w[MCU_GEO_TERRAIN_HEADER_WORDS],
                                        size_t size_bytes, mcu_geo_terrain_t *out,
                                        size_t *chk_words_out, size_t *tile_bytes_out)
@@ -1834,6 +1872,7 @@ static bool terrain_parse_header_words(const uint32_t w[MCU_GEO_TERRAIN_HEADER_W
 }
 
 /* Shared memory-mapped validator for open() and open_with_base(). */
+/* @implements REQ-TER-LLR-003 */
 static bool terrain_open_common(const void *buf, size_t size_bytes, mcu_geo_terrain_t *out)
 {
     if (buf == NULL || out == NULL) {
@@ -1862,6 +1901,7 @@ static bool terrain_open_common(const void *buf, size_t size_bytes, mcu_geo_terr
 }
 
 /* Shared windowed-storage validator for open_reader() and open_with_base_reader(). */
+/* @implements REQ-TER-LLR-004 */
 static bool terrain_open_reader_common(mcu_geo_terrain_read_fn read_fn, void *read_ctx,
                                        size_t size_bytes, uint32_t *win_buf, size_t win_bytes,
                                        mcu_geo_terrain_t *out)
@@ -1915,6 +1955,7 @@ static bool terrain_open_reader_common(mcu_geo_terrain_read_fn read_fn, void *re
 }
 
 /* Shared base-tile binding helper for open_with_base() and open_with_base_reader(). */
+/* @implements REQ-TER-LLR-005 */
 static bool terrain_bind_base(const mcu_geo_terrain_t *base, const int16_t *base_cache_q,
                               mcu_geo_terrain_t *out)
 {
@@ -1951,6 +1992,7 @@ static bool terrain_bind_base(const mcu_geo_terrain_t *base, const int16_t *base
     return true;
 }
 
+/* @implements REQ-TER-LLR-001 */
 bool mcu_geo_terrain_verify_crc(const void *buf, size_t size_bytes)
 {
     if (buf == NULL || ((uintptr_t)buf & 3U) != 0U ||
@@ -1977,6 +2019,7 @@ bool mcu_geo_terrain_verify_crc(const void *buf, size_t size_bytes)
     return (crc ^ 0xffffffffU) == tmp.crc32;
 }
 
+/* @implements REQ-TER-LLR-001 */
 bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx,
                                        size_t size_bytes)
 {
@@ -2020,6 +2063,7 @@ bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *re
     return (crc ^ 0xffffffffU) == tmp.crc32;
 }
 
+/* @implements REQ-TER-LLR-003 */
 bool mcu_geo_terrain_open(const void *buf, size_t size_bytes, mcu_geo_terrain_t *out)
 {
     if (!terrain_open_common(buf, size_bytes, out)) {
@@ -2031,6 +2075,7 @@ bool mcu_geo_terrain_open(const void *buf, size_t size_bytes, mcu_geo_terrain_t 
     return true;
 }
 
+/* @implements REQ-TER-LLR-004 */
 bool mcu_geo_terrain_open_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx, size_t size_bytes,
                                  uint32_t *win_buf, size_t win_bytes, mcu_geo_terrain_t *out)
 {
@@ -2043,6 +2088,7 @@ bool mcu_geo_terrain_open_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx
     return true;
 }
 
+/* @implements REQ-TER-LLR-005 */
 bool mcu_geo_terrain_open_with_base(const void *buf, size_t size_bytes,
                                     const mcu_geo_terrain_t *base, const int16_t *base_cache_q,
                                     mcu_geo_terrain_t *out)
@@ -2053,6 +2099,7 @@ bool mcu_geo_terrain_open_with_base(const void *buf, size_t size_bytes,
     return terrain_bind_base(base, base_cache_q, out);
 }
 
+/* @implements REQ-TER-LLR-005 */
 bool mcu_geo_terrain_open_with_base_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx,
                                            size_t size_bytes, uint32_t *win_buf, size_t win_bytes,
                                            const mcu_geo_terrain_t *base,
@@ -2064,6 +2111,7 @@ bool mcu_geo_terrain_open_with_base_reader(mcu_geo_terrain_read_fn read_fn, void
     return terrain_bind_base(base, base_cache_q, out);
 }
 
+/* @implements REQ-TER-LLR-015 */
 bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                               float *hae_m_out)
 {
@@ -2085,6 +2133,7 @@ bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int
     return terrain_decode_cell_m(tile, &hdr, tr, tc, r - tr * b, c - tc * b, hae_m_out);
 }
 
+/* @implements REQ-TER-LLR-015 */
 bool mcu_geo_terrain_hae_m(const mcu_geo_terrain_t *tile, float lat_deg, float lon_deg,
                            float *hae_m_out)
 {
@@ -2095,6 +2144,7 @@ bool mcu_geo_terrain_hae_m(const mcu_geo_terrain_t *tile, float lat_deg, float l
     return mcu_geo_terrain_hae_e7_m(tile, lat_e7, lon_e7, hae_m_out);
 }
 
+/* @implements REQ-TER-LLR-016 */
 bool mcu_geo_terrain_block_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                                     float *max_hae_m_out)
 {
@@ -2119,6 +2169,7 @@ bool mcu_geo_terrain_block_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e
     return terrain_decode_block_max_m(tile, &hdr, tr, tc, max_hae_m_out);
 }
 
+/* @implements REQ-TER-LLR-016 */
 bool mcu_geo_terrain_block_max_m(const mcu_geo_terrain_t *tile, float lat_deg, float lon_deg,
                                  float *max_hae_m_out)
 {
@@ -2129,6 +2180,7 @@ bool mcu_geo_terrain_block_max_m(const mcu_geo_terrain_t *tile, float lat_deg, f
     return mcu_geo_terrain_block_max_e7_m(tile, lat_e7, lon_e7, max_hae_m_out);
 }
 
+/* @implements REQ-TER-LLR-017 */
 bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e7,
                                   int32_t lat_n_e7, int32_t lon_w_e7, int32_t lon_e_e7,
                                   float *max_hae_m_out)
@@ -2248,6 +2300,7 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
     return true;
 }
 
+/* @implements REQ-TER-LLR-018 */
 bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                   int16_t *out_q)
 {
@@ -2278,6 +2331,7 @@ bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, un
                                  NULL);
 }
 
+/* @implements REQ-TER-LLR-018 */
 bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                     float *out_hae_m)
 {
@@ -2369,6 +2423,7 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
     return terrain_decode_dpcm_m(tile, &hdr, &bp, mode, tr, tc, out_hae_m, NULL);
 }
 
+/* @implements REQ-TER-LLR-018 */
 bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
 {
     if (tile == NULL || out_q == NULL || (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
@@ -2436,28 +2491,33 @@ bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t 
                                         unsigned lx0, unsigned ly1, unsigned lx1, bool full_block,
                                         int16_t *out_q, size_t out_stride, int16_t q_win[4]);
 
+/* @implements REQ-TER-LLR-014 */
 float mcu_geo_test_wrap_lon_360_large(float lon_deg)
 {
     return mcu_geo_wrap_lon_360_large(lon_deg);
 }
 
+/* @implements REQ-TER-LLR-014 */
 uint32_t mcu_geo_test_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     return mcu_geo_read_urice(buf, pos, k);
 }
 
+/* @implements REQ-TER-LLR-014 */
 uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den,
                                           uint32_t limit)
 {
     return terrain_scale_index(delta, num, den, limit);
 }
 
+/* @implements REQ-TER-LLR-014 */
 bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
                                      uint32_t *w_out)
 {
     return terrain_win_peek25(tile, bit_pos, w_out);
 }
 
+/* @implements REQ-TER-LLR-014 */
 bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t pos,
                                         uint32_t ac_bits, int32_t dc, unsigned mode, unsigned ly0,
                                         unsigned lx0, unsigned ly1, unsigned lx1, bool full_block,

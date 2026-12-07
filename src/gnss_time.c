@@ -8,6 +8,7 @@
 #define GNSS_GPS_UNIX_EPOCH_OFFSET_S 315964800ULL /* 1980-01-06T00:00:00Z - 1970-01-01T00:00:00Z */
 #define GNSS_SECONDS_PER_WEEK        604800ULL
 
+/* @implements REQ-TIME-LLR-001 */
 static int32_t gnss_round_ns_to_us(int32_t ns)
 {
     int32_t q = ns / 1000;
@@ -20,6 +21,7 @@ static int32_t gnss_round_ns_to_us(int32_t ns)
     return q;
 }
 
+/* @implements REQ-TIME-LLR-002 */
 int64_t mcu_geo_days_from_civil(int32_t year, uint32_t month, uint32_t day)
 {
     int32_t y = year - (month <= 2U ? 1 : 0);
@@ -31,6 +33,7 @@ int64_t mcu_geo_days_from_civil(int32_t year, uint32_t month, uint32_t day)
     return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
 }
 
+/* @implements REQ-TIME-LLR-002 */
 void mcu_geo_civil_from_days(int32_t days, int32_t *year_out, uint32_t *month_out,
                              uint32_t *day_out)
 {
@@ -49,6 +52,7 @@ void mcu_geo_civil_from_days(int32_t days, int32_t *year_out, uint32_t *month_ou
     *day_out = d;
 }
 
+/* @implements REQ-TIME-LLR-003 */
 uint64_t mcu_geo_civil_to_utc_us(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
                                  uint8_t min, uint8_t sec, int32_t nano)
 {
@@ -65,6 +69,7 @@ uint64_t mcu_geo_civil_to_utc_us(uint16_t year, uint8_t month, uint8_t day, uint
     return total_us > 0 ? (uint64_t)total_us : 0ULL;
 }
 
+/* @implements REQ-TIME-LLR-004 */
 uint64_t mcu_geo_gps_to_gps_epoch_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns)
 {
     if (week == 0U && itow_ms == 0U) {
@@ -77,6 +82,7 @@ uint64_t mcu_geo_gps_to_gps_epoch_us(uint16_t week, uint32_t itow_ms, int32_t ft
     return (uint64_t)total_us;
 }
 
+/* @implements REQ-TIME-LLR-004 */
 uint64_t mcu_geo_gps_to_utc_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns,
                                int8_t gps_utc_leap_s)
 {
@@ -88,6 +94,7 @@ uint64_t mcu_geo_gps_to_utc_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns,
     return (uint64_t)utc_us;
 }
 
+/* @implements REQ-TIME-LLR-005 */
 uint8_t mcu_geo_ubx_leap_to_dronecan(int8_t gps_utc_leap_s, bool valid)
 {
     if (!valid || gps_utc_leap_s < 0) {
@@ -96,6 +103,7 @@ uint8_t mcu_geo_ubx_leap_to_dronecan(int8_t gps_utc_leap_s, bool valid)
     return (uint8_t)((int32_t)gps_utc_leap_s + 9);
 }
 
+/* @implements REQ-TIME-LLR-005 */
 bool mcu_geo_gnss_to_utc_us(uint64_t gnss_time_us, uint8_t time_standard, uint8_t num_leap_seconds,
                             uint64_t *utc_us_out)
 {
@@ -131,6 +139,7 @@ bool mcu_geo_gnss_to_utc_us(uint64_t gnss_time_us, uint8_t time_standard, uint8_
     return false;
 }
 
+/* @implements REQ-TIME-LLR-006 */
 float mcu_geo_wmm2025_utc_us_to_decimal_year(uint64_t utc_us)
 {
     static const uint64_t k_year_start_us[6] = {

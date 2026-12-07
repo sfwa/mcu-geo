@@ -21,6 +21,7 @@
 
 /* sin(pi * x) with x in half-turns (deg / 180).  Degree-9 odd minimax polynomial on [-0.5, 0.5],
  * peak float32 absolute error <= 1.9e-7 on reduced inputs (1.87e-7 exhaustive non-FMA). */
+/* @implements REQ-CORE-LLR-001 */
 static float mcu_geo_sin_ht(float x)
 {
     int32_t k = (int32_t)(x + (x >= 0.0f ? 0.5f : -0.5f));
@@ -32,17 +33,20 @@ static float mcu_geo_sin_ht(float x)
     return (k & 1) ? -s : s;
 }
 
+/* @implements REQ-CORE-LLR-001 */
 static inline float mcu_geo_sin_deg(float deg)
 {
     return mcu_geo_sin_ht(deg * MCU_GEO_DEG_TO_HT);
 }
 
+/* @implements REQ-CORE-LLR-001 */
 static inline float mcu_geo_cos_deg(float deg)
 {
     return mcu_geo_sin_ht(deg * MCU_GEO_DEG_TO_HT + 0.5f);
 }
 
 #if !MCU_GEO_NO_HW_SQRT && defined(__aarch64__)
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
     float r;
@@ -50,6 +54,7 @@ static inline float mcu_geo_sqrtf_pos(float x)
     return r;
 }
 #elif !MCU_GEO_NO_HW_SQRT && defined(__arm__) && defined(__ARM_FP) && ((__ARM_FP & 4) != 0)
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
     float r;
@@ -57,6 +62,7 @@ static inline float mcu_geo_sqrtf_pos(float x)
     return r;
 }
 #elif !MCU_GEO_NO_HW_SQRT && defined(__SSE__)
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
     float r;
@@ -64,11 +70,13 @@ static inline float mcu_geo_sqrtf_pos(float x)
     return r;
 }
 #elif !MCU_GEO_NO_HW_SQRT && defined(__wasm__)
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
     return __builtin_sqrtf(x);
 }
 #else
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
     union {
@@ -86,6 +94,7 @@ static inline float mcu_geo_sqrtf_pos(float x)
 }
 #endif
 
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf(float x)
 {
     if (x <= 0.0f) {
@@ -95,6 +104,7 @@ static inline float mcu_geo_sqrtf(float x)
 }
 
 /* Minimax odd degree-7 atan2 in degrees on [0, 1]; peak error 0.0047 deg, zero libm. */
+/* @implements REQ-CORE-LLR-003 */
 static inline float mcu_geo_atan2_deg(float y, float x)
 {
     float ax = x < 0.0f ? -x : x;
@@ -119,21 +129,25 @@ static inline float mcu_geo_atan2_deg(float y, float x)
 
 #else /* !MCU_GEO_NO_LIBM */
 
+/* @implements REQ-CORE-LLR-001 */
 static inline float mcu_geo_sin_deg(float deg)
 {
     return sinf(deg * MCU_GEO_DEG_TO_RAD);
 }
 
+/* @implements REQ-CORE-LLR-001 */
 static inline float mcu_geo_cos_deg(float deg)
 {
     return cosf(deg * MCU_GEO_DEG_TO_RAD);
 }
 
+/* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf(float x)
 {
     return sqrtf(x);
 }
 
+/* @implements REQ-CORE-LLR-003 */
 static inline float mcu_geo_atan2_deg(float y, float x)
 {
     return atan2f(y, x) * MCU_GEO_RAD_TO_DEG;
@@ -143,6 +157,7 @@ static inline float mcu_geo_atan2_deg(float y, float x)
 
 /* Non-negative cos(lat_deg) for lat_deg in [-90, 90]; exact +0.0f at both poles
  * regardless of libm rounding or FMA contraction. */
+/* @implements REQ-CORE-LLR-004 */
 static inline float mcu_geo_cos_lat_deg(float lat_deg)
 {
     float alat = lat_deg < 0.0f ? -lat_deg : lat_deg;
@@ -151,6 +166,7 @@ static inline float mcu_geo_cos_lat_deg(float lat_deg)
 
 /* ---- Angle clamping and exact longitude reduction ---------------------------------------- */
 
+/* @implements REQ-CORE-LLR-005 */
 static inline float mcu_geo_clamp_lat(float lat_deg, float lim)
 {
     if (lat_deg > lim) {
@@ -166,6 +182,7 @@ static inline float mcu_geo_clamp_lat(float lat_deg, float lim)
  * (all the way up to +/-FLT_MAX, without out-of-range float-to-int UB).
  * For exp < 150 (|lon_deg| < 2^23), uint32 integer part and fractional remainder are exact;
  * for exp >= 150 (|lon_deg| >= 2^23), every IEEE-754 float32 is an exact integer +/- mant * 2^e. */
+/* @implements REQ-CORE-LLR-006 */
 static float mcu_geo_wrap_lon_360_large(float lon_deg)
 {
     union {
@@ -208,6 +225,7 @@ static float mcu_geo_wrap_lon_360_large(float lon_deg)
 }
 
 /* Exact reduction into [0, 360) for any finite float32 longitude. */
+/* @implements REQ-CORE-LLR-006 */
 static inline float mcu_geo_wrap_lon_360(float lon_deg)
 {
     if (lon_deg >= 0.0f && lon_deg < 360.0f) {
@@ -239,6 +257,7 @@ static inline float mcu_geo_wrap_lon_360(float lon_deg)
 #endif
 
 /* Sign-extend the low w bits of u (1 <= w <= 24) to int32_t, UB-free. */
+/* @implements REQ-CORE-LLR-007 */
 static inline int32_t mcu_geo_sext(uint32_t u, unsigned w)
 {
     uint32_t mask = (1U << w) - 1U;
@@ -251,6 +270,7 @@ static inline int32_t mcu_geo_sext(uint32_t u, unsigned w)
 #define MCU_GEO_PEEK_MASK  0x01ffffffU
 
 /* Peek at least 25 valid LSB-first bits starting at bit offset `pos` via a 4-byte unaligned copy. */
+/* @implements REQ-CORE-LLR-008 */
 static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
 {
     const uint8_t *bytes = (const uint8_t *)buf;
@@ -260,6 +280,7 @@ static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
 }
 
 /* Read a signed two's-complement w-bit integer (1 <= w <= 24) in O(1), UB-free. */
+/* @implements REQ-CORE-LLR-008 */
 static inline int32_t mcu_geo_read_sbits(const uint32_t *buf, uint32_t *pos, unsigned w)
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
@@ -272,6 +293,7 @@ static inline int32_t mcu_geo_read_sbits(const uint32_t *buf, uint32_t *pos, uns
 
 /* Peek 32 valid LSB-first bits from two naturally aligned uint32_t words (safe under
  * CCR.UNALIGN_TRP=1 and big-endian targets).  Requires 1 trailing zero guard word. */
+/* @implements REQ-CORE-LLR-008 */
 static inline uint32_t mcu_geo_peek32_aligned(const uint32_t *buf, uint32_t pos)
 {
     uint32_t wi = pos >> 5U;
@@ -282,6 +304,7 @@ static inline uint32_t mcu_geo_peek32_aligned(const uint32_t *buf, uint32_t pos)
 }
 
 /* Peek at least 25 (32) valid LSB-first bits starting at bit offset `pos`. */
+/* @implements REQ-CORE-LLR-008 */
 static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
 {
     return mcu_geo_peek32_aligned(buf, pos);
@@ -290,11 +313,13 @@ static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
 
 #if !MCU_GEO_NO_BUILTIN_CTZ && (defined(__GNUC__) || defined(__clang__)) &&                        \
     !defined(__ARM_ARCH_6M__)
+/* @implements REQ-CORE-LLR-009 */
 static inline unsigned mcu_geo_ctz32(uint32_t v)
 {
     return (unsigned)__builtin_ctz(v);
 }
 #else
+/* @implements REQ-CORE-LLR-009 */
 static inline unsigned mcu_geo_ctz32(uint32_t v)
 {
     unsigned n = 0U;
@@ -307,6 +332,7 @@ static inline unsigned mcu_geo_ctz32(uint32_t v)
 #endif
 
 /* Read an unsigned w-bit integer (1 <= w <= 24). */
+/* @implements REQ-CORE-LLR-008 */
 static inline uint32_t mcu_geo_read_ubits(const uint32_t *buf, uint32_t *pos, unsigned w)
 {
     uint32_t v = mcu_geo_peek25(buf, *pos);
@@ -315,6 +341,7 @@ static inline uint32_t mcu_geo_read_ubits(const uint32_t *buf, uint32_t *pos, un
 }
 
 /* Zigzag decode: 0->0, 1->-1, 2->+1, 3->-2, ... */
+/* @implements REQ-CORE-LLR-007 */
 static inline int32_t mcu_geo_unzigzag(uint32_t u)
 {
     return (int32_t)((u >> 1U) ^ (0U - (u & 1U)));
@@ -323,6 +350,7 @@ static inline int32_t mcu_geo_unzigzag(uint32_t u)
 /* Read unsigned Golomb-Rice value (unary 1s terminated by 0, followed by k LSB-first bits,
  * 0 <= k <= 24).  Decodes unary and remainder from a single peek whenever both fit
  * (k >= 1 and z + 1 + k <= avail guarantees z + 1 <= 31, well-defined shift). */
+/* @implements REQ-CORE-LLR-010 */
 static inline uint32_t mcu_geo_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     const unsigned avail = MCU_GEO_PEEK_AVAIL;
@@ -352,12 +380,14 @@ static inline uint32_t mcu_geo_read_urice(const uint32_t *buf, uint32_t *pos, un
 }
 
 /* Read signed Golomb-Rice value (zigzag-encoded). */
+/* @implements REQ-CORE-LLR-010 */
 static inline int32_t mcu_geo_read_rice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     return mcu_geo_unzigzag(mcu_geo_read_urice(buf, pos, k));
 }
 
 /* Reconstruct float 2^(exp_bias - 127) via IEEE-754 bit pattern. */
+/* @implements REQ-CORE-LLR-011 */
 static inline float mcu_geo_pow2_bias(uint8_t exp_bias)
 {
     union {
@@ -369,6 +399,7 @@ static inline float mcu_geo_pow2_bias(uint8_t exp_bias)
 }
 
 /* Bit-level IEEE-754 float32 finiteness test (zero libm). */
+/* @implements REQ-CORE-LLR-011 */
 static inline bool mcu_geo_isfinite(float x)
 {
     union {

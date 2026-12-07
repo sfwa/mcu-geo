@@ -1,0 +1,219 @@
+# DO-178C §6.4.4.3.d Deactivated Code & Compile-Time Configuration Registry for sfwa/mcu-geo.
+# Every non-guard #if/#ifdef/#elif directive in include/ and src/ is documented and audited here.
+schema_version = 1
+
+[[entry]]
+id = "DEACT-001"
+kind = "compile_option"
+symbol = "MCU_GEO_NO_LIBM"
+files = ["include/mcu_geo.h", "src/mcu_geo_internal.h", "src/wgs84.c"]
+rationale = "Selects zero-dependency built-in IEEE-754 float32 sin/cos/sqrt/atan2 vs. standard <math.h> libm."
+verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'libm', and 'no-libm' verified zero-libm on Cortex-M7."
+
+[[entry]]
+id = "DEACT-002"
+kind = "compile_option"
+symbol = "MCU_GEO_NO_HW_SQRT"
+files = ["include/mcu_geo.h", "src/mcu_geo_internal.h"]
+rationale = "Selects portable software Newton-Raphson sqrtf on FPU-less cores (e.g. Cortex-M0+/M3) instead of single-instruction hardware sqrt."
+verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'no-libm-soft-sqrt', plus Cortex-M0+ QEMU build."
+
+[[entry]]
+id = "DEACT-003"
+kind = "compile_option"
+symbol = "MCU_GEO_FAST_UNALIGNED_LE"
+files = ["include/mcu_geo.h", "src/mcu_geo_internal.h"]
+rationale = "Opts into unaligned 4-byte little-endian bitstream peek on targets with CCR.UNALIGN_TRP=0; additionally gated on __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ and unaligned-capable ISAs (__ARM_FEATURE_UNALIGNED, __x86_64__, __i386__, __aarch64__, __wasm__). Defaults to 0 for strict alignment safety."
+verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'no-libm-fast-le'."
+
+[[entry]]
+id = "DEACT-004"
+kind = "compile_option"
+symbol = "MCU_GEO_USE_UNALIGNED_LE"
+files = ["src/mcu_geo_internal.h", "src/egm2008_dct_impl.h", "src/wmm2025_bitpack_impl.h", "src/terrain.c"]
+rationale = "Derived internal flag enabling unaligned 25-bit peek only when MCU_GEO_FAST_UNALIGNED_LE=1 and host/target supports little-endian unaligned access."
+verification = "Both 0 (aligned 32-bit peek) and 1 (unaligned 25-bit peek) branches verified at 100% MC/DC in 'no-libm' and 'no-libm-fast-le'."
+
+[[entry]]
+id = "DEACT-005"
+kind = "compile_option"
+symbol = "MCU_GEO_WMM_NORM_LUT"
+files = ["include/mcu_geo.h", "src/wmm2025_sweet.c", "src/wmm2025_lossless.c", "src/wmm2025_bitpack_impl.h"]
+rationale = "Selects flash-precomputed Schmidt normalization sqrt LUTs for FPU-less MCUs vs. on-the-fly hardware sqrt on FPU cores."
+verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'no-libm-wmm-lut'."
+
+[[entry]]
+id = "DEACT-006"
+kind = "compile_option"
+symbol = "MCU_GEO_NO_BUILTIN_CTZ"
+files = ["include/mcu_geo.h", "src/mcu_geo_internal.h"]
+rationale = "Selects portable software trailing-zero bit-loop instead of __builtin_ctz on ARMv6-M (!defined(__ARM_ARCH_6M__)) / non-GCC/Clang toolchains."
+verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'no-libm-soft-ctz'."
+
+[[entry]]
+id = "DEACT-007"
+kind = "defensive_code"
+symbol = "MCU_GEO_ENABLE_TEST_HOOKS"
+files = ["src/terrain.c"]
+rationale = "Exposes coverage-only wrappers for private defensive guards in host verification builds; strictly omitted from embedded flight builds."
+verification = "Active in host coverage configs (100% MC/DC); verified absent in embedded Cortex-M7 build and target-test archives."
+
+[[entry]]
+id = "DEACT-008"
+kind = "platform_guard"
+symbol = "__aarch64__"
+files = ["src/mcu_geo_internal.h"]
+rationale = "Selects ARM64 hardware fsqrt instruction and little-endian unaligned-access capability when targeting AArch64."
+verification = "Verified on arm64 CI runners and host test matrix."
+
+[[entry]]
+id = "DEACT-009"
+kind = "platform_guard"
+symbol = "__arm__"
+files = ["src/mcu_geo_internal.h"]
+rationale = "Selects ARMv7E-M hardware vsqrt.f32 instruction when single-precision FPU (__ARM_FP & 4) is present."
+verification = "Verified via Cortex-M7 and Cortex-M4F embedded builds and QEMU target execution."
+
+[[entry]]
+id = "DEACT-010"
+kind = "platform_guard"
+symbol = "__SSE__"
+files = ["src/mcu_geo_internal.h"]
+rationale = "Selects x86/x86_64 SSE sqrtss hardware instruction for zero-libm builds on x86 hosts."
+verification = "Verified on x86_64 CI coverage and host-test runners."
+
+[[entry]]
+id = "DEACT-011"
+kind = "platform_guard"
+symbol = "__wasm__"
+files = ["src/mcu_geo_internal.h"]
+rationale = "Selects WebAssembly __builtin_sqrtf single-instruction sqrt and unaligned little-endian capability for WASM builds."
+verification = "Inspection of portable intrinsic mapping; deactivated on native ARM/x86 flight targets."
+
+[[entry]]
+id = "DEACT-012"
+kind = "compile_option"
+symbol = "DCT_FORMAT"
+files = ["src/egm2008_dct_impl.h"]
+rationale = "Selects EGM2008 DCT table bitstream encoding (v1 dense EG0 vs. v2 sparse) driven by generated table headers."
+verification = "v2 sparse format active in shipped egm2008_dct15 and egm2008_dct32 tables (100% MC/DC); v1 retained for legacy table compatibility and audited as deactivated code."
+
+[[entry]]
+id = "DEACT-013"
+kind = "compile_option"
+symbol = "DCT_MAX_ENTRY_BITS"
+files = ["src/egm2008_dct_impl.h"]
+rationale = "Enables single-peek sparse value decode when generator proves max(gap_bits + val_bits) <= 25 (15 for dct15, 19 for dct32)."
+verification = "Active single-peek path verified at 100% MC/DC; multi-peek fallback for custom wider tables documented as deactivated code."
+
+[[entry]]
+id = "DEACT-014"
+kind = "compile_option"
+symbol = "DCT_GRID_COLS"
+files = ["src/egm2008_dct_impl.h"]
+rationale = "Conditionally includes longitude-column rounding clamp only when custom grid columns are not an exact multiple of 360."
+verification = "Shipped dct15 (720) and dct32 (4320) tables are exact multiples of 360; guard deactivated by compile-time constant check."
+
+[[entry]]
+id = "DEACT-015"
+kind = "compile_option"
+symbol = "EGM2008_DCT15_FORMAT"
+files = ["src/egm2008_dct15.c"]
+rationale = "Forwards generated EGM2008 DCT-15 table format constant into egm2008_dct_impl.h."
+verification = "Defined as 2U in src/data/egm2008_dct15_data.h and verified by dct15 unit tests."
+
+[[entry]]
+id = "DEACT-016"
+kind = "compile_option"
+symbol = "EGM2008_DCT15_MAX_ENTRY_BITS"
+files = ["src/egm2008_dct15.c"]
+rationale = "Forwards generated EGM2008 DCT-15 maximum sparse entry bit-width bound (15U) into egm2008_dct_impl.h."
+verification = "Defined as 15U in src/data/egm2008_dct15_data.h and verified by dct15 unit tests."
+
+[[entry]]
+id = "DEACT-017"
+kind = "compile_option"
+symbol = "EGM2008_DCT32_FORMAT"
+files = ["src/egm2008_dct32.c"]
+rationale = "Forwards generated EGM2008 DCT-32 table format constant into egm2008_dct_impl.h."
+verification = "Defined as 2U in src/data/egm2008_dct32_data.h and verified by dct32 unit tests."
+
+[[entry]]
+id = "DEACT-018"
+kind = "compile_option"
+symbol = "EGM2008_DCT32_MAX_ENTRY_BITS"
+files = ["src/egm2008_dct32.c"]
+rationale = "Forwards generated EGM2008 DCT-32 maximum sparse entry bit-width bound (19U) into egm2008_dct_impl.h."
+verification = "Defined as 19U in src/data/egm2008_dct32_data.h and verified by dct32 unit tests."
+
+[[entry]]
+id = "DEACT-019"
+kind = "compile_option"
+symbol = "WMM2025_SWEET_MAX_PAIR_BITS"
+files = ["src/wmm2025_sweet.c"]
+rationale = "Forwards generated WMM2025 sweet-spot maximum (main, SV) bit-width bound (17U) into wmm2025_bitpack_impl.h."
+verification = "Defined as 17U in src/data/wmm2025_sweet_data.h and verified by WMM2025 tests."
+
+[[entry]]
+id = "DEACT-020"
+kind = "compile_option"
+symbol = "WMM2025_SWEET_NMAX"
+files = ["src/wmm2025_sweet.c"]
+rationale = "Guards flash-precomputed N=10 Schmidt normalization LUT against table degree mismatch."
+verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
+
+[[entry]]
+id = "DEACT-021"
+kind = "compile_option"
+symbol = "WMM2025_LOSSLESS_MAX_PAIR_BITS"
+files = ["src/wmm2025_lossless.c"]
+rationale = "Forwards generated WMM2025 lossless maximum (main, SV) bit-width bound (29U) into wmm2025_bitpack_impl.h."
+verification = "Defined as 29U in src/data/wmm2025_lossless_data.h and verified by WMM2025 tests."
+
+[[entry]]
+id = "DEACT-022"
+kind = "compile_option"
+symbol = "WMM2025_LOSSLESS_NMAX"
+files = ["src/wmm2025_lossless.c"]
+rationale = "Guards flash-precomputed N=12 Schmidt normalization LUT against table degree mismatch."
+verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
+
+[[entry]]
+id = "DEACT-023"
+kind = "compile_option"
+symbol = "WMM_MAX_PAIR_BITS"
+files = ["src/wmm2025_bitpack_impl.h"]
+rationale = "Enables single-peek aligned 32-bit (main, SV) coefficient decode when max pair width <= 32 bits."
+verification = "Active path verified at 100% MC/DC in 'no-libm'; wider custom-table fallback audited as deactivated code."
+
+[[entry]]
+id = "DEACT-024"
+kind = "compile_option"
+symbol = "WMM_DIAG_LUT"
+files = ["src/wmm2025_bitpack_impl.h"]
+rationale = "Enables flash-precomputed diagonal Schmidt normalization LUT when MCU_GEO_WMM_NORM_LUT=1."
+verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
+
+[[entry]]
+id = "DEACT-025"
+kind = "compile_option"
+symbol = "WMM_SNM_LUT"
+files = ["src/wmm2025_bitpack_impl.h"]
+rationale = "Enables flash-precomputed recurrence s_{n,m} normalization LUT when MCU_GEO_WMM_NORM_LUT=1."
+verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
+
+[[entry]]
+id = "DEACT-026"
+kind = "compile_option"
+symbol = "WMM_ALWAYS_HAS_SV"
+files = ["src/wmm2025_bitpack_impl.h"]
+rationale = "Eliminates dead ws == 0 branch in wmm2025_lossless (where every degree 1..12 has nonzero secular variation) while keeping ws == 0 handling in wmm2025_sweet."
+verification = "Both 0 (wmm2025_sweet) and 1 (wmm2025_lossless) paths verified at 100% per-instantiation branch coverage across all 6 coverage configs."
+
+[[entry]]
+id = "DEACT-027"
+kind = "compile_option"
+symbol = "DCT_UPPER_TRI_ONLY"
+files = ["src/egm2008_dct_impl.h"]
+rationale = "Eliminates dead lower-triangle (d >= 32) branch in egm2008_dct32 (exhaustive table proof: max_d == 24 < 32 across all 9,045 tiles) while preserving full triangle support in egm2008_dct15 (where tile (3,28) has d >= 15)."
+verification = "Both 0 (egm2008_dct15) and 1 (egm2008_dct32) paths verified at 100% per-instantiation region/line/branch/MC/DC coverage across all 6 coverage configs."

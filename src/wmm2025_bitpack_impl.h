@@ -3,6 +3,11 @@
  * wmm2025_lossless.c so each compiles as an independent translation unit).  MIT licence.
  */
 
+#ifndef WMM_ALWAYS_HAS_SV
+#define WMM_ALWAYS_HAS_SV 0
+#endif
+
+/* @implements REQ-WMM-LLR-002 */
 static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
 {
     unsigned wm = (unsigned)(meta >> 4U) + WMM_BASE_M;
@@ -12,34 +17,52 @@ static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
     uint32_t raw = mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
     *pos += wm;
     float v = (float)mcu_geo_sext(raw, wm);
+#if WMM_ALWAYS_HAS_SV
+    *pos += ws;
+    v += dts * (float)mcu_geo_sext(raw >> wm, ws);
+#else
     if (ws != 0U) {
         *pos += ws;
         v += dts * (float)mcu_geo_sext(raw >> wm, ws);
     }
+#endif
     return v;
 #elif !MCU_GEO_USE_UNALIGNED_LE
     /* Wider custom tables: combine when wm + ws <= 32, fall back to second read otherwise. */
     uint32_t raw = mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
     *pos += wm;
     float v = (float)mcu_geo_sext(raw, wm);
+#if WMM_ALWAYS_HAS_SV
+    uint32_t sraw =
+        (wm + ws <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+    *pos += ws;
+    v += dts * (float)mcu_geo_sext(sraw, ws);
+#else
     if (ws != 0U) {
         uint32_t sraw =
             (wm + ws <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
         *pos += ws;
         v += dts * (float)mcu_geo_sext(sraw, ws);
     }
+#endif
     return v;
 #else
     float v = (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, wm);
+#if WMM_ALWAYS_HAS_SV
+    v += dts * (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, ws);
+#else
     if (ws != 0U) {
         v += dts * (float)mcu_geo_read_sbits(WMM_DATA_ARR, pos, ws);
     }
+#endif
     return v;
 #endif
 }
 
-void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_geo_mag_t *out)
+/* @implements REQ-WMM-LLR-003, REQ-WMM-LLR-004 */
+static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year, mcu_geo_mag_t *out)
 {
+    /* @implements REQ-WMM-LLR-003 */
     float dts = (year - WMM_REF_YEAR) * WMM_SV_RATIO;
     lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
     lon_deg = mcu_geo_wrap_lon_360(lon_deg);
@@ -72,6 +95,7 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
     unsigned snm_idx = 0U;
 #endif
 
+    /* @implements REQ-WMM-LLR-004 */
     for (unsigned m = 0U; m <= WMM_NMAX; ++m) {
         if (m != 0U) {
             float nc = c1 * cm - s1 * sm;
@@ -135,6 +159,7 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
         }
     }
 
+    /* @implements REQ-WMM-LLR-003 */
     br += st * br_m1;
     float nc = -bt;
     float cr = st * clat + ct * slat;

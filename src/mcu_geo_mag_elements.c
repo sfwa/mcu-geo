@@ -4,6 +4,7 @@
  */
 #include "mcu_geo_internal.h"
 
+/* @implements REQ-WMM-LLR-007 */
 void mcu_geo_mag_elements(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *out)
 {
     float x = field->north_nt;
@@ -16,6 +17,7 @@ void mcu_geo_mag_elements(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *ou
     out->inclination_deg = mcu_geo_atan2_deg(z, h);
 }
 
+/* @implements REQ-WMM-LLR-008 */
 bool mcu_geo_mag_elements_valid(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *out)
 {
     if (!mcu_geo_isfinite(field->north_nt) || !mcu_geo_isfinite(field->east_nt) ||
@@ -37,6 +39,7 @@ bool mcu_geo_mag_elements_valid(const mcu_geo_mag_t *field, mcu_geo_mag_elements
     return out->horizontal_nt >= MCU_GEO_WMM2025_BLACKOUT_H_NT;
 }
 
+/* @implements REQ-WMM-LLR-009 */
 bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, float year)
 {
     if (!mcu_geo_isfinite(lat_deg) || !mcu_geo_isfinite(lon_deg) ||

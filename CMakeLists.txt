@@ -12,6 +12,7 @@ option(MCU_GEO_FAST_UNALIGNED_LE "Allow unaligned 32-bit bitstream loads on litt
 option(MCU_GEO_WMM_NORM_LUT "Precompute WMM2025 Schmidt normalization sqrt LUT in flash" OFF)
 option(MCU_GEO_NO_BUILTIN_CTZ "Use portable software bit-loop ctz32 instead of __builtin_ctz" OFF)
 option(MCU_GEO_BUILD_TESTS "Build mcu-geo C unit tests (and CMake coverage target)" "${_mcu_geo_default_build_tests}")
+option(MCU_GEO_ENABLE_TEST_HOOKS "Expose internal defensive-guard test hooks for coverage verification" OFF)
 option(MCU_GEO_COVERAGE "Enable Clang source-based code coverage (including MC/DC)" OFF)
 option(MCU_GEO_COVERAGE_MCDC "Enable MC/DC instrumentation (-fcoverage-mcdc) when MCU_GEO_COVERAGE=ON" ON)
 option(MCU_GEO_COVERAGE_HTML "Generate interactive HTML coverage report in the CMake coverage target" ON)
@@ -222,12 +223,14 @@ if(MCU_GEO_BUILD_TESTS)
             -fno-math-errno -fno-trapping-math
         )
     endif()
-    # Whole-archive link mcu_geo when coverage is enabled so every library TU under src/
-    # is present in coverage mapping even if unreferenced by tests.
-    if(MCU_GEO_COVERAGE)
+    # Whole-archive link mcu_geo when coverage or test hooks are enabled so every library TU
+    # under src/ is present in coverage mapping even if unreferenced by tests.
+    if(MCU_GEO_COVERAGE OR MCU_GEO_ENABLE_TEST_HOOKS)
         target_compile_definitions(mcu_geo PRIVATE MCU_GEO_ENABLE_TEST_HOOKS=1)
         target_compile_definitions(test_mcu_geo PRIVATE MCU_GEO_ENABLE_TEST_HOOKS=1)
-        target_compile_options(test_mcu_geo PRIVATE -O0 -g)
+        if(MCU_GEO_COVERAGE)
+            target_compile_options(test_mcu_geo PRIVATE -O0 -g)
+        endif()
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
             target_link_libraries(test_mcu_geo PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcu_geo>")
             set_property(TARGET test_mcu_geo PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,mcu_geo")
@@ -248,11 +251,30 @@ if(MCU_GEO_BUILD_TESTS)
         target_link_libraries(test_mcu_geo PRIVATE mcu_geo::mcu_geo)
     endif()
 
-    add_test(NAME test_mcu_geo COMMAND test_mcu_geo)
+    set(_mcu_geo_ctest_cases
+        test_mag_elements_octants
+        test_mag_validity
+        test_wmm2025_vectors
+        test_egm2008_edge_cases
+        test_wgs84
+        test_isa
+        test_gnss_time
+        test_terrain
+        test_terrain_validation_mcdc
+        test_terrain_coords_and_predictors
+        test_terrain_bitstream_and_hdrs
+        test_terrain_modes_and_base
+        test_terrain_api_and_faults
+    )
+    foreach(_case IN LISTS _mcu_geo_ctest_cases)
+        add_test(NAME "${_case}" COMMAND test_mcu_geo "${_case}")
+        if(MCU_GEO_COVERAGE)
+            set_tests_properties("${_case}" PROPERTIES
+                ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/profraw/${_case}-%p.profraw"
+            )
+        endif()
+    endforeach()
     if(MCU_GEO_COVERAGE)
-        set_tests_properties(test_mcu_geo PROPERTIES
-            ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage/profraw/test_mcu_geo-%p.profraw"
-        )
         if(MCU_GEO_LLVM_PROFDATA AND MCU_GEO_LLVM_COV)
             add_custom_target(coverage
                 COMMAND "${CMAKE_COMMAND}"

@@ -1,0 +1,82 @@
+# EGM2008 geoid undulation evaluator requirements.
+schema_version = 1
+
+[[requirement]]
+id = "REQ-EGM-HLR-001"
+level = "HLR"
+title = "EGM2008 geoid undulation (HAE <-> MSL) evaluation"
+text = "The library shall evaluate EGM2008 geoid undulation N in metres above the WGS84 ellipsoid (HAE = MSL + N) across four flash/accuracy tiers (tiny, spherical harmonics, 15x15 DCT, 32x32 DCT) with exact longitude periodicity, polar continuity, and robustness to out-of-range or non-finite longitudes."
+rationale = "Enables accurate GNSS HAE-to-MSL altitude conversion across MCUs ranging from <1 KiB to ~170 KiB available flash."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "NGA EGM2008 1-arcminute Geoid Grid"
+
+[[requirement]]
+id = "REQ-EGM-LLR-001"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "Ultra-tiny uint8 bilinear EGM2008 grid evaluator (mcu_geo_egm2008_tiny)"
+text = "mcu_geo_egm2008_tiny(lat_deg, lon_deg) shall clamp latitude to [-90, 90], wrap longitude to [0, 360), clamp southern/eastern boundary indices safely, and compute bilinearly interpolated geoid height over the 15 deg x 15 deg uint8 grid with zero trig and zero sqrt."
+rationale = "Provides a sub-1 KiB geoid undulation model suitable for tiny sensor nodes."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-002"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "Bit-packed spherical harmonic EGM2008 evaluator (mcu_geo_egm2008_sh)"
+text = "mcu_geo_egm2008_sh(lat_deg, lon_deg) shall evaluate the 4pi-orthonormalized bit-packed EGM2008 spherical harmonic expansion (L=106, M=83, q=0.0625 m) with per-order early termination, algebraic b_{n,m} recurrence, and zero stack arrays."
+rationale = "Provides ~1.2 m global RMS accuracy in ~2.4 KiB flash."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-003"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "Chebyshev 1D DCT-II cosine basis and blended basis (DCT_FILL_COS, DCT_FILL_COS_BLEND)"
+text = "DCT_FILL_COS and DCT_FILL_COS_BLEND shall generate orthonormal-scaled 1D DCT-II cosine basis vectors and linear two-sample blends on the fly via Chebyshev recurrence without storing 2D IDCT matrix tables in flash or RAM."
+rationale = "Eliminates DCT matrix LUT flash overhead and enables single-tile bilinear interior evaluation by linearity of the separable IDCT."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-004"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "Random-access 2D-DCT tile bitstream seek and IDCT evaluation (DCT_EVAL_TILE)"
+text = "DCT_EVAL_TILE shall locate tile (tr, tc) via row and sub-row checkpoint bit offsets, skip intervening tiles via Rice-coded DC/AC lengths, decode DC and sparse/dense anti-diagonal AC coefficients against the provided separable (cy, cx) basis vectors, and return the scaled geoid height."
+rationale = "Provides O(1) random-access geoid decoding with minimal stack RAM."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-005"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "DCT grid bilinear seam, corner, and exact pole interpolation (DCT_EVAL_IMPL)"
+text = "DCT_EVAL_IMPL shall return exact single-valued north/south pole constants for |lat_deg| >= 90, clamp rounding near the south pole, and select the 1-tile interior, 2-tile horizontal/vertical seam, or 2/4-tile corner/polar-band bilinear interpolation path seamlessly across tile and meridian boundaries."
+rationale = "Guarantees continuous, pole-exact, and Greenwich-periodic geoid undulation across all tile boundaries."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-006"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "EGM2008 15x15 DCT 30-arcminute entrypoint (mcu_geo_egm2008_dct15)"
+text = "mcu_geo_egm2008_dct15(lat_deg, lon_deg) shall evaluate the 15x15 2D-DCT 30-arcminute EGM2008 model (~15 KiB flash, ~0.53 m RMS) via egm2008_dct15_eval_impl."
+rationale = "Compact avionics navigation geoid tier balancing ~15 KiB flash with ~0.5 m RMS accuracy."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-EGM-LLR-007"
+level = "LLR"
+parent = "REQ-EGM-HLR-001"
+title = "EGM2008 32x32 DCT 5-arcminute entrypoint (mcu_geo_egm2008_dct32)"
+text = "mcu_geo_egm2008_dct32(lat_deg, lon_deg) shall evaluate the 32x32 2D-DCT 5-arcminute EGM2008 model (~162 KiB flash, ~0.11 m RMS) via egm2008_dct32_eval_impl."
+rationale = "High-precision geoid tier for flight computers with >= 170 KiB available flash."
+verification = ["test"]
+test_types = ["normal", "robustness"]
