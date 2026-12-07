@@ -396,6 +396,7 @@ def main() -> int:
                 "-Oz", "-std=c11", "-DMCU_GEO_NO_LIBM=1",
                 *(["-DMCU_GEO_NO_HW_SQRT=1"] if not fpu else []),
                 "-ffunction-sections", "-fdata-sections",
+                "-fno-math-errno", "-fno-trapping-math",
                 f"-I{ROOT / 'include'}", "-c", str(ROOT / "src" / "terrain.c"), "-o", str(o),
             ]
             subprocess.check_call(cmd)
