@@ -11,6 +11,7 @@ NO_LIBM ?= 0
 NO_HW_SQRT ?= 0
 FAST_UNALIGNED_LE ?= 0
 WMM_NORM_LUT ?= 0
+NO_BUILTIN_CTZ ?= 0
 COVERAGE ?= 0
 COVERAGE_MCDC ?= 1
 OPT ?= $(if $(filter 1,$(COVERAGE)),-O0 -g,-Oz)
@@ -25,7 +26,8 @@ MODEL_CFLAGS := -Iinclude \
 	-DMCU_GEO_NO_LIBM=$(NO_LIBM) \
 	-DMCU_GEO_NO_HW_SQRT=$(NO_HW_SQRT) \
 	-DMCU_GEO_FAST_UNALIGNED_LE=$(FAST_UNALIGNED_LE) \
-	-DMCU_GEO_WMM_NORM_LUT=$(WMM_NORM_LUT)
+	-DMCU_GEO_WMM_NORM_LUT=$(WMM_NORM_LUT) \
+	-DMCU_GEO_NO_BUILTIN_CTZ=$(NO_BUILTIN_CTZ)
 
 COVERAGE_CFLAGS := $(if $(filter 1,$(COVERAGE)),-fprofile-instr-generate -fcoverage-mapping$(if $(filter 1,$(COVERAGE_MCDC)), -fcoverage-mcdc,),)
 

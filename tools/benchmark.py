@@ -783,7 +783,11 @@ void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
                 unsigned p0 = d < B ? 0U : d - (B - 1U);
                 unsigned p1 = d < B ? d : (B - 1U);
                 for (unsigned p = p0; p <= p1 && pos < end_pos; ++p) {{
-                    int32_t cv = mcu_geo_read_eg0(egm2008_dct32_bits, &pos);
+                    uint32_t ev = mcu_geo_peek25(egm2008_dct32_bits, pos);
+                    unsigned ez = mcu_geo_ctz32(ev);
+                    uint32_t erem = (ev >> (ez + 1U)) & ((1U << ez) - 1U);
+                    pos += 2U * ez + 1U;
+                    int32_t cv = mcu_geo_unzigzag(((1U << ez) | erem) - 1U);
                     if (cv != 0) {{
                         tile[p * B + (d - p)] = (double)cv * q;
                     }}
@@ -845,9 +849,13 @@ void bench_decode_sh_coeffs(double *C_out, double *S_out, int *end_out) {{
         for (unsigned n = m; n <= n_end; ++n) {{
             unsigned w = (unsigned)((egm2008_sh_widths[n >> 1U] >> ((n & 1U) << 2U)) & 0x0fU);
             if (w != 0U) {{
-                C_out[n * stride + m] = (double)mcu_geo_read_sbits(egm2008_sh_data, &pos, w) * q;
+                uint32_t v = mcu_geo_peek25(egm2008_sh_data, pos);
+                pos += w;
+                C_out[n * stride + m] = (double)mcu_geo_sext(v, w) * q;
                 if (m != 0U) {{
-                    S_out[n * stride + m] = (double)mcu_geo_read_sbits(egm2008_sh_data, &pos, w) * q;
+                    uint32_t sv = mcu_geo_peek25(egm2008_sh_data, pos);
+                    pos += w;
+                    S_out[n * stride + m] = (double)mcu_geo_sext(sv, w) * q;
                 }}
             }}
         }}

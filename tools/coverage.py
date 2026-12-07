@@ -7,7 +7,7 @@ while keeping the test driver (tests/test_mcu_geo.c) uninstrumented so reported
 metrics reflect the mcu-geo library itself.
 
 Each compile-time build configuration (NO_LIBM, FAST_UNALIGNED_LE, NO_HW_SQRT,
-WMM_NORM_LUT) is built, executed, merged, and reported in isolation to avoid
+WMM_NORM_LUT, NO_BUILTIN_CTZ) is built, executed, merged, and reported in isolation to avoid
 LLVM CFG-hash mismatches across conditional compilation (#if) variants.
 
 Per-config outputs written under <out-dir>/<config>/ match the unified SFWA CMake
@@ -103,6 +103,11 @@ ALL_CONFIGS: tuple[BuildConfig, ...] = (
         name="no-libm-wmm-lut",
         description="Zero-libm + WMM2025 Schmidt normalization flash LUT (WMM_NORM_LUT=1)",
         defines=("-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_WMM_NORM_LUT=1"),
+    ),
+    BuildConfig(
+        name="no-libm-soft-ctz",
+        description="Zero-libm + portable bit-loop ctz32 (NO_BUILTIN_CTZ=1 / Cortex-M0+ path)",
+        defines=("-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_BUILTIN_CTZ=1"),
     ),
 )
 
@@ -384,7 +389,7 @@ prof_pat = (
     else {str(nolibm_dir / 'ter_%p_%m.profraw')!r}
 )
 filtered = [a for a in args if not a.startswith("-O")]
-cmd = [cc, *filtered, "-O0", "-g", f"-fprofile-instr-generate={{prof_pat}}", *{extra_no_prof!r}]
+cmd = [cc, *filtered, "-O0", "-g", "-DMCU_GEO_ENABLE_TEST_HOOKS=1", f"-fprofile-instr-generate={{prof_pat}}", *{extra_no_prof!r}]
 os.execv(cc, cmd)
 """,
         encoding="utf-8",
@@ -434,7 +439,21 @@ def run_config(
     objs: list[str] = []
     for src in SRCS:
         obj = obj_dir / f"{src.stem}.o"
-        _run([cc_path, *STRICT_FLAGS, "-O0", "-g", *cov_flags, *cfg.defines, "-c", str(src), "-o", str(obj)])
+        _run(
+            [
+                cc_path,
+                *STRICT_FLAGS,
+                "-O0",
+                "-g",
+                "-DMCU_GEO_ENABLE_TEST_HOOKS=1",
+                *cov_flags,
+                *cfg.defines,
+                "-c",
+                str(src),
+                "-o",
+                str(obj),
+            ]
+        )
         objs.append(str(obj))
 
     # Keep test harness uninstrumented so reports cover only the mcu-geo library.
@@ -445,6 +464,7 @@ def run_config(
             *STRICT_FLAGS,
             "-O0",
             "-g",
+            "-DMCU_GEO_ENABLE_TEST_HOOKS=1",
             *cfg.defines,
             "-c",
             str(ROOT / "tests" / "test_mcu_geo.c"),
@@ -706,7 +726,7 @@ def render_markdown(
     lines.append("### Reproduction")
     lines.append("")
     lines.append("```sh")
-    lines.append("# Multi-configuration matrix (all 5 host build switches) + baseline comparison:")
+    lines.append("# Multi-configuration matrix (all 6 host build switches) + baseline comparison:")
     lines.append("make coverage")
     lines.append("python3 tools/coverage.py --check-baseline docs/coverage_baseline.json")
     lines.append("")
@@ -829,6 +849,9 @@ def render_markdown(
                 f"{_fmt_metric(fn['lines'])} | {_fmt_metric(fn['branches'])} | {_fmt_metric(fn['mcdc'])} |"
             )
         lines.append("")
+    else:
+        lines.append("None — every function is at 100.00% coverage across regions, lines, branches, and MC/DC.")
+        lines.append("")
 
     # Summarize unexecuted/incomplete static helpers in src/mcu_geo_internal.h
     internal_fns = primary["functions"].get("src/mcu_geo_internal.h", [])
@@ -847,32 +870,28 @@ def render_markdown(
                 best = max(used, key=lambda i: (i["lines"]["covered"], i["branches"]["covered"], i["mcdc"]["covered"]))
                 if any(best[k]["count"] > 0 and best[k]["missed"] > 0 for k in ("lines", "branches", "mcdc")):
                     partial_helpers.append((helper, best))
-        lines.append(f"### `src/mcu_geo_internal.h` Helper Notes (`{primary_name}`)")
-        lines.append("")
-        if never_called:
-            helper_notes = {
-                "mcu_geo_read_sbits": "used only when `FAST_UNALIGNED_LE=1`",
-                "mcu_geo_read_ubits": "only reached on the `mcu_geo_read_urice` slow path",
-                "mcu_geo_cos_ht": "currently has no callers in `src/*.c`",
-                "mcu_geo_read_eg0": "currently has no callers in `src/*.c`",
-            }
-            details = [f"`{h}` ({helper_notes[h]})" if h in helper_notes else f"`{h}`" for h in never_called]
-            lines.append(f"- **Uncalled helpers in `{primary_name}`:** " + "; ".join(details) + ".")
-        for helper, best in partial_helpers:
-            lines.append(
-                f"- **Partially covered helper `{helper}` (best TU instantiation `{best['name']}`):** "
-                f"Lines {_fmt_metric(best['lines'])}, Branches {_fmt_metric(best['branches'])}, "
-                f"MC/DC {_fmt_metric(best['mcdc'])}."
-            )
-        lines.append("")
+        if never_called or partial_helpers:
+            lines.append(f"### `src/mcu_geo_internal.h` Helper Notes (`{primary_name}`)")
+            lines.append("")
+            if never_called:
+                details = [f"`{h}`" for h in never_called]
+                lines.append(f"- **Uncalled helpers in `{primary_name}`:** " + "; ".join(details) + ".")
+            for helper, best in partial_helpers:
+                lines.append(
+                    f"- **Partially covered helper `{helper}` (best TU instantiation `{best['name']}`):** "
+                    f"Lines {_fmt_metric(best['lines'])}, Branches {_fmt_metric(best['branches'])}, "
+                    f"MC/DC {_fmt_metric(best['mcdc'])}."
+                )
+            lines.append("")
 
     # Uncovered MC/DC decisions inventory
     uncov_mcdc = [d for d in primary["mcdc_decisions"] if d["missed"] > 0]
     lines.append(f"## Uncovered MC/DC Decisions (`{primary_name}`)")
     lines.append("")
+    punct = ":" if uncov_mcdc else "."
     lines.append(
         f"**{len(uncov_mcdc)}** decisions have uncovered MC/DC independence pairs "
-        f"(**{pt['mcdc']['missed']}** missed conditions):"
+        f"(**{pt['mcdc']['missed']}** missed conditions){punct}"
     )
     lines.append("")
     if uncov_mcdc:
@@ -904,8 +923,8 @@ def render_markdown(
     )
     lines.append(
         "2. **Per-configuration isolation:** Conditional `#if` switches (`NO_LIBM`, "
-        "`FAST_UNALIGNED_LE`, `NO_HW_SQRT`, `WMM_NORM_LUT`) alter function CFGs, so each "
-        "configuration is profiled and reported separately with zero `llvm-cov` hash-mismatch warnings."
+        "`FAST_UNALIGNED_LE`, `NO_HW_SQRT`, `WMM_NORM_LUT`, `NO_BUILTIN_CTZ`) alter function CFGs, "
+        "so each configuration is profiled and reported separately with zero `llvm-cov` hash-mismatch warnings."
     )
     lines.append(
         "3. **MC/DC condition count ceiling:** Every multi-condition decision across `src/` has "
@@ -1096,7 +1115,13 @@ def main() -> int:
     ap.add_argument("--write-baseline", type=Path, default=None, help="Write JSON baseline to path")
     ap.add_argument("--write-baseline-md", type=Path, default=None, help="Write Markdown baseline report to path")
     ap.add_argument("--check-baseline", type=Path, default=None, help="Fail if any metric regresses below baseline JSON")
-    ap.add_argument("--gate-config", default="no-libm", help="Config used for --min-* threshold checks")
+    ap.add_argument(
+        "--gate-config",
+        default="no-libm",
+        help="Config name or 'all' used for --min-* threshold checks (default: no-libm)",
+    )
+    ap.add_argument("--min-region", type=float, default=None, help="Minimum region coverage %% for --gate-config")
+    ap.add_argument("--min-function", type=float, default=None, help="Minimum function coverage %% for --gate-config")
     ap.add_argument("--min-line", type=float, default=None, help="Minimum line coverage %% for --gate-config")
     ap.add_argument("--min-branch", type=float, default=None, help="Minimum branch coverage %% for --gate-config")
     ap.add_argument("--min-mcdc", type=float, default=None, help="Minimum MC/DC coverage %% for --gate-config")
@@ -1191,24 +1216,32 @@ def main() -> int:
             print("\nERROR: Coverage regressed below baseline.", file=sys.stderr)
             exit_code = 1
 
-    if any(v is not None for v in (args.min_line, args.min_branch, args.min_mcdc)):
-        if args.gate_config not in summary["configs"]:
-            raise RuntimeError(f"--gate-config {args.gate_config!r} was not run")
-        gt = summary["configs"][args.gate_config]["totals"]
-        for metric, threshold in (
-            ("lines", args.min_line),
-            ("branches", args.min_branch),
-            ("mcdc", args.min_mcdc),
-        ):
-            if threshold is None:
-                continue
-            pct = gt[metric]["percent"]
-            if pct is None or pct + 1e-9 < threshold:
-                print(
-                    f"ERROR: {args.gate_config} {metric} coverage {pct}% < required {threshold:.2f}%",
-                    file=sys.stderr,
-                )
-                exit_code = 1
+    thresholds = (
+        ("regions", args.min_region),
+        ("functions", args.min_function),
+        ("lines", args.min_line),
+        ("branches", args.min_branch),
+        ("mcdc", args.min_mcdc),
+    )
+    if any(v is not None for _, v in thresholds):
+        if args.gate_config == "all":
+            gate_names = list(summary["configs"].keys())
+        else:
+            if args.gate_config not in summary["configs"]:
+                raise RuntimeError(f"--gate-config {args.gate_config!r} was not run")
+            gate_names = [args.gate_config]
+        for gname in gate_names:
+            gt = summary["configs"][gname]["totals"]
+            for metric, threshold in thresholds:
+                if threshold is None:
+                    continue
+                pct = gt[metric]["percent"]
+                if pct is None or pct + 1e-9 < threshold:
+                    print(
+                        f"ERROR: {gname} {metric} coverage {pct}% < required {threshold:.2f}%",
+                        file=sys.stderr,
+                    )
+                    exit_code = 1
 
     return exit_code
 

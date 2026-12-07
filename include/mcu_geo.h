@@ -51,6 +51,12 @@ extern "C" {
 #define MCU_GEO_WMM_NORM_LUT 0
 #endif
 
+/* Set to 1 to force the portable bit-loop trailing-zero counter instead of __builtin_ctz
+ * (automatically selected on ARMv6-M / Cortex-M0+ or non-GCC/Clang compilers). */
+#ifndef MCU_GEO_NO_BUILTIN_CTZ
+#define MCU_GEO_NO_BUILTIN_CTZ 0
+#endif
+
 /* ---- WMM2025 geomagnetic field (epoch 2025.0–2030.0) ------------------------------------- */
 
 /* Geodetic North-East-Down magnetic field vector in nanotesla (nT). */

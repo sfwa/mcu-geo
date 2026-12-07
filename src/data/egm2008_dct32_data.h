@@ -7,8 +7,9 @@
 
 #include <stdint.h>
 
-#define EGM2008_DCT32_FORMAT      2U
-#define EGM2008_DCT32_B           32U
+#define EGM2008_DCT32_FORMAT         2U
+#define EGM2008_DCT32_MAX_ENTRY_BITS 19U
+#define EGM2008_DCT32_B              32U
 #define EGM2008_DCT32_LAT_STEPS   2160U
 #define EGM2008_DCT32_GRID_COLS   4320U
 #define EGM2008_DCT32_SUB_STRIDE  9U

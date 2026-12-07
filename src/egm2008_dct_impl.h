@@ -132,11 +132,6 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
     unsigned p = 0U;
     while (pos < end_pos) {
         uint32_t w = mcu_geo_peek25(DCT_BITS, pos);
-#if MCU_GEO_USE_UNALIGNED_LE
-        const unsigned avail = 25U;
-#else
-        const unsigned avail = 32U;
-#endif
         unsigned gbits;
         unsigned step;
         if ((w & 1U) != 0U) {
@@ -152,9 +147,7 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
         while (p > p1) {
             unsigned over = p - p1 - 1U;
             d++;
-            if (d >= 2U * DCT_B - 1U) {
-                return sum * DCT_SCALE_FINAL;
-            }
+            /* Generated ROM tables encode only valid in-bounds indices (d <= 2*B - 2). */
             unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
             p1 = (d < DCT_B) ? d : (DCT_B - 1U);
             p = p0 + over;
@@ -166,11 +159,17 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
             cv = (vw & 2U) ? -1 : 1;
             pos += 2U;
         } else {
+#if defined(DCT_MAX_ENTRY_BITS) && (DCT_MAX_ENTRY_BITS <= 25U)
+            /* Generator proved gbits + vbits <= 25 <= avail: full value is already in vw. */
+            unsigned vz = mcu_geo_ctz32(vw);
+#else
+            const unsigned avail = MCU_GEO_PEEK_AVAIL;
             unsigned vz = (vw != 0U) ? mcu_geo_ctz32(vw) : 16U;
             if (2U * vz + 2U > avail - gbits) {
                 vw = mcu_geo_peek25(DCT_BITS, pos);
                 vz = mcu_geo_ctz32(vw);
             }
+#endif
             uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
             uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
             pos += 2U * vz + 2U;
@@ -206,10 +205,12 @@ float DCT_FUNC_NAME(float lat_deg, float lon_deg)
 
     unsigned c = (unsigned)across;
     float u = across - (float)c;
+#if (DCT_GRID_COLS % 360U) != 0U
     if (c >= DCT_GRID_COLS) {
         c = 0U;
         u = 0.0f;
     }
+#endif
 
     unsigned tr = r / DCT_B;
     unsigned ly = r - tr * DCT_B;

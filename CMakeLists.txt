@@ -10,6 +10,7 @@ option(MCU_GEO_NO_LIBM "Build without libm/libc math dependencies" ON)
 option(MCU_GEO_NO_HW_SQRT "Use software Newton-Raphson sqrtf instead of hardware sqrt" OFF)
 option(MCU_GEO_FAST_UNALIGNED_LE "Allow unaligned 32-bit bitstream loads on little-endian targets" OFF)
 option(MCU_GEO_WMM_NORM_LUT "Precompute WMM2025 Schmidt normalization sqrt LUT in flash" OFF)
+option(MCU_GEO_NO_BUILTIN_CTZ "Use portable software bit-loop ctz32 instead of __builtin_ctz" OFF)
 option(MCU_GEO_BUILD_TESTS "Build mcu-geo C unit tests (and CMake coverage target)" "${_mcu_geo_default_build_tests}")
 option(MCU_GEO_COVERAGE "Enable Clang source-based code coverage (including MC/DC)" OFF)
 option(MCU_GEO_COVERAGE_MCDC "Enable MC/DC instrumentation (-fcoverage-mcdc) when MCU_GEO_COVERAGE=ON" ON)
@@ -122,6 +123,7 @@ function(mcu_geo_configure_target target)
         MCU_GEO_NO_HW_SQRT=$<IF:$<BOOL:${MCU_GEO_NO_HW_SQRT}>,1,0>
         MCU_GEO_FAST_UNALIGNED_LE=$<IF:$<BOOL:${MCU_GEO_FAST_UNALIGNED_LE}>,1,0>
         MCU_GEO_WMM_NORM_LUT=$<IF:$<BOOL:${MCU_GEO_WMM_NORM_LUT}>,1,0>
+        MCU_GEO_NO_BUILTIN_CTZ=$<IF:$<BOOL:${MCU_GEO_NO_BUILTIN_CTZ}>,1,0>
     )
     if(_mcu_geo_math_lib)
         target_link_libraries(${target} PUBLIC ${_mcu_geo_math_lib})
@@ -187,6 +189,7 @@ if(MCU_GEO_BUILD_TESTS)
         MCU_GEO_NO_HW_SQRT=$<IF:$<BOOL:${MCU_GEO_NO_HW_SQRT}>,1,0>
         MCU_GEO_FAST_UNALIGNED_LE=$<IF:$<BOOL:${MCU_GEO_FAST_UNALIGNED_LE}>,1,0>
         MCU_GEO_WMM_NORM_LUT=$<IF:$<BOOL:${MCU_GEO_WMM_NORM_LUT}>,1,0>
+        MCU_GEO_NO_BUILTIN_CTZ=$<IF:$<BOOL:${MCU_GEO_NO_BUILTIN_CTZ}>,1,0>
     )
     if(NOT MSVC)
         target_compile_options(test_mcu_geo PRIVATE
@@ -198,6 +201,8 @@ if(MCU_GEO_BUILD_TESTS)
     # Whole-archive link mcu_geo when coverage is enabled so every library TU under src/
     # is present in coverage mapping even if unreferenced by tests.
     if(MCU_GEO_COVERAGE)
+        target_compile_definitions(mcu_geo PRIVATE MCU_GEO_ENABLE_TEST_HOOKS=1)
+        target_compile_definitions(test_mcu_geo PRIVATE MCU_GEO_ENABLE_TEST_HOOKS=1)
         target_compile_options(test_mcu_geo PRIVATE -O0 -g)
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
             target_link_libraries(test_mcu_geo PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mcu_geo>")
