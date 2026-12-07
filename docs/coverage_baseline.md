@@ -2,7 +2,7 @@
 
 ## Capture Metadata
 
-- **Git commit:** `443d63b`
+- **Git commit:** `36e08e2`
 - **Test suite:** `unit`
 - **Compiler & tools:** `Apple clang version 21.0.0 (clang-2100.4.1.1)` / `Apple LLVM version 21.0.0`
 - **Instrumentation flags:** `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc`
@@ -27,12 +27,12 @@ Each `#if` build-switch configuration is built, executed, and reported in isolat
 
 | Configuration | Build Switches | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `no-libm` | `-DMCU_GEO_NO_LIBM=1` | 2257 / 2257 (100.00%) | 89 / 89 (100.00%) | 2605 / 2605 (100.00%) | 1222 / 1222 (100.00%) | 206 / 206 (100.00%) |
-| `libm` | `-DMCU_GEO_NO_LIBM=0` | 2225 / 2225 (100.00%) | 87 / 87 (100.00%) | 2571 / 2571 (100.00%) | 1200 / 1200 (100.00%) | 206 / 206 (100.00%) |
-| `no-libm-fast-le` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_FAST_UNALIGNED_LE=1` | 2258 / 2258 (100.00%) | 89 / 89 (100.00%) | 2603 / 2603 (100.00%) | 1222 / 1222 (100.00%) | 206 / 206 (100.00%) |
-| `no-libm-soft-sqrt` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_NO_HW_SQRT=1` | 2257 / 2257 (100.00%) | 89 / 89 (100.00%) | 2614 / 2614 (100.00%) | 1222 / 1222 (100.00%) | 206 / 206 (100.00%) |
-| `no-libm-wmm-lut` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_WMM_NORM_LUT=1` | 2259 / 2259 (100.00%) | 89 / 89 (100.00%) | 2608 / 2608 (100.00%) | 1222 / 1222 (100.00%) | 206 / 206 (100.00%) |
-| `no-libm-soft-ctz` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_NO_BUILTIN_CTZ=1` | 2259 / 2259 (100.00%) | 89 / 89 (100.00%) | 2610 / 2610 (100.00%) | 1224 / 1224 (100.00%) | 206 / 206 (100.00%) |
+| `no-libm` | `-DMCU_GEO_NO_LIBM=1` | 3066 / 3066 (100.00%) | 164 / 164 (100.00%) | 3732 / 3732 (100.00%) | 1656 / 1656 (100.00%) | 306 / 306 (100.00%) |
+| `libm` | `-DMCU_GEO_NO_LIBM=0` | 2996 / 2996 (100.00%) | 161 / 161 (100.00%) | 3667 / 3667 (100.00%) | 1610 / 1610 (100.00%) | 304 / 304 (100.00%) |
+| `no-libm-fast-le` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_FAST_UNALIGNED_LE=1` | 3067 / 3067 (100.00%) | 164 / 164 (100.00%) | 3730 / 3730 (100.00%) | 1656 / 1656 (100.00%) | 306 / 306 (100.00%) |
+| `no-libm-soft-sqrt` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_NO_HW_SQRT=1` | 3066 / 3066 (100.00%) | 164 / 164 (100.00%) | 3741 / 3741 (100.00%) | 1656 / 1656 (100.00%) | 306 / 306 (100.00%) |
+| `no-libm-wmm-lut` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_WMM_NORM_LUT=1` | 3068 / 3068 (100.00%) | 164 / 164 (100.00%) | 3735 / 3735 (100.00%) | 1656 / 1656 (100.00%) | 306 / 306 (100.00%) |
+| `no-libm-soft-ctz` | `-DMCU_GEO_NO_LIBM=1` `-DMCU_GEO_NO_BUILTIN_CTZ=1` | 3068 / 3068 (100.00%) | 164 / 164 (100.00%) | 3737 / 3737 (100.00%) | 1658 / 1658 (100.00%) | 306 / 306 (100.00%) |
 
 ## Summary Table (`no-libm`)
 
@@ -41,23 +41,30 @@ Each `#if` build-switch configuration is built, executed, and reported in isolat
 | `src/egm2008_dct_impl.h` | 165 / 165 (100.00%) | 4 / 4 (100.00%) | 174 / 174 (100.00%) | 72 / 72 (100.00%) | 9 / 9 (100.00%) |
 | `src/egm2008_sh.c` | 28 / 28 (100.00%) | 1 / 1 (100.00%) | 62 / 62 (100.00%) | 20 / 20 (100.00%) | — |
 | `src/egm2008_tiny.c` | 18 / 18 (100.00%) | 1 / 1 (100.00%) | 24 / 24 (100.00%) | 6 / 6 (100.00%) | — |
-| `src/mcu_geo_internal.h` | 104 / 104 (100.00%) | 19 / 19 (100.00%) | 178 / 178 (100.00%) | 60 / 60 (100.00%) | 6 / 6 (100.00%) |
-| `src/mcu_geo_mag_elements.c` | 1 / 1 (100.00%) | 1 / 1 (100.00%) | 10 / 10 (100.00%) | — | — |
+| `src/gnss_time.c` | 121 / 121 (100.00%) | 9 / 9 (100.00%) | 136 / 136 (100.00%) | 70 / 70 (100.00%) | 12 / 12 (100.00%) |
+| `src/isa.c` | 201 / 201 (100.00%) | 18 / 18 (100.00%) | 230 / 230 (100.00%) | 116 / 116 (100.00%) | 42 / 42 (100.00%) |
+| `src/mcu_geo_internal.h` | 105 / 105 (100.00%) | 20 / 20 (100.00%) | 186 / 186 (100.00%) | 60 / 60 (100.00%) | 6 / 6 (100.00%) |
+| `src/mcu_geo_mag_elements.c` | 46 / 46 (100.00%) | 3 / 3 (100.00%) | 36 / 36 (100.00%) | 30 / 30 (100.00%) | 15 / 15 (100.00%) |
 | `src/terrain.c` | 1875 / 1875 (100.00%) | 60 / 60 (100.00%) | 1981 / 1981 (100.00%) | 1022 / 1022 (100.00%) | 191 / 191 (100.00%) |
+| `src/wgs84.c` | 441 / 441 (100.00%) | 45 / 45 (100.00%) | 727 / 727 (100.00%) | 218 / 218 (100.00%) | 31 / 31 (100.00%) |
 | `src/wmm2025_bitpack_impl.h` | 38 / 38 (100.00%) | 2 / 2 (100.00%) | 100 / 100 (100.00%) | 22 / 22 (100.00%) | — |
 | `src/wmm2025_coarse.c` | 28 / 28 (100.00%) | 1 / 1 (100.00%) | 76 / 76 (100.00%) | 20 / 20 (100.00%) | — |
-| **TOTAL** | **2257 / 2257 (100.00%)** | **89 / 89 (100.00%)** | **2605 / 2605 (100.00%)** | **1222 / 1222 (100.00%)** | **206 / 206 (100.00%)** |
+| **TOTAL** | **3066 / 3066 (100.00%)** | **164 / 164 (100.00%)** | **3732 / 3732 (100.00%)** | **1656 / 1656 (100.00%)** | **306 / 306 (100.00%)** |
 
 ## MC/DC Decision Breakdown (`no-libm`)
 
-Clang tracks MC/DC independence pairs on every boolean decision containing 2 or more conditions (`&&` / `||`). Across the library there are **88** instrumented multi-condition decisions comprising **206** conditions (**88** fully covered, **0** partially covered, **0** at 0%):
+Clang tracks MC/DC independence pairs on every boolean decision containing 2 or more conditions (`&&` / `||`). Across the library there are **128** instrumented multi-condition decisions comprising **306** conditions (**128** fully covered, **0** partially covered, **0** at 0%):
 
 | File | Decisions | Fully Covered | Partially Covered | 0% Covered | Conditions Covered |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `src/egm2008_dct_impl.h` | 4 | 4 | 0 | 0 | 9 / 9 (100.00%) |
+| `src/gnss_time.c` | 4 | 4 | 0 | 0 | 12 / 12 (100.00%) |
+| `src/isa.c` | 18 | 18 | 0 | 0 | 42 / 42 (100.00%) |
 | `src/mcu_geo_internal.h` | 3 | 3 | 0 | 0 | 6 / 6 (100.00%) |
+| `src/mcu_geo_mag_elements.c` | 6 | 6 | 0 | 0 | 15 / 15 (100.00%) |
 | `src/terrain.c` | 81 | 81 | 0 | 0 | 191 / 191 (100.00%) |
-| **TOTAL** | **88** | **88** | **0** | **0** | **206 / 206 (100.00%)** |
+| `src/wgs84.c` | 12 | 12 | 0 | 0 | 31 / 31 (100.00%) |
+| **TOTAL** | **128** | **128** | **0** | **0** | **306 / 306 (100.00%)** |
 
 ## Functions Below 100% Coverage (`no-libm`)
 

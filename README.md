@@ -1,6 +1,6 @@
 # sfwa/mcu-geo
 
-Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, and **compressed WGS84 HAE terrain elevation tiles (MGT1)**, written for Cortex-M microcontrollers. MIT licence.
+Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, **compressed WGS84 HAE terrain elevation tiles (MGT1)**, **WGS84 ellipsoid / ECEF / NED / gravity / geodesic math**, **ISA atmosphere & compressible airspeed**, and **pure-integer GNSS/UTC time conversions**, written for Cortex-M microcontrollers. MIT licence.
 
 Every implementation lives in its own translation unit (`src/*.c`) with zero static RAM, zero heap allocation, and bounded stack usage. It needs only `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, plus `<math.h>` by default — or **zero `libm` and zero libc calls** when built with `-DMCU_GEO_NO_LIBM=1` (tested with `arm-none-eabi-nm -u` returning no undefined symbols on Cortex-M4F and Cortex-M7).
 
@@ -24,19 +24,22 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 | `mcu_geo_wmm2025_coarse` | `src/wmm2025_coarse.c` | WMM2025 spherical ($N=5$), no SV (centred at 2027.5), `int8_t` + $g_1^0$ pre-init |
 | `mcu_geo_wmm2025_sweet` | `src/wmm2025_sweet.c` | WMM2025 bit-packed sweet spot ($N=10$, $N_{\text{sv}}=4$ centred at 2027.5), WGS84 |
 | `mcu_geo_wmm2025_lossless` | `src/wmm2025_lossless.c` | WMM2025 bit-exact `0.1 nT` / `0.1 nT/yr` ($N=12$, $N_{\text{sv}}=12$), WGS84 |
-| `mcu_geo_mag_elements` | `src/mcu_geo_mag_elements.c` | Optional helper: derives `(H, F, D, I)` from a NED vector |
+| `mcu_geo_mag_elements*` | `src/mcu_geo_mag_elements.c` | Optional helper: derives `(H, F, D, I)` + WMM2025 validity & polar-blackout checks |
 | `mcu_geo_egm2008_tiny` | `src/egm2008_tiny.c` | EGM2008 15° × 15° `uint8_t` bilinear grid (zero trig, zero `sqrt`) |
 | `mcu_geo_egm2008_sh` | `src/egm2008_sh.c` | EGM2008 bit-packed geodetic spherical harmonics ($L=106, M=83$, $q=0.0625\text{ m}$) |
 | `mcu_geo_egm2008_dct15` | `src/egm2008_dct15.c` | EGM2008 random-access 15×15 2D-DCT tiles on a 30′ grid ($q=4.0\text{ m}$, sparse v2) |
 | `mcu_geo_egm2008_dct32` | `src/egm2008_dct32.c` | EGM2008 random-access 32×32 2D-DCT tiles on a 5′ grid ($q=1.45\text{ m}$, sparse v2) |
 | `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `300 m` area-max TAWS base + `30 m` `B=30` residual/standalone, `q=2/8 m`, O(1) TAWS block/box max) |
+| `mcu_geo_wgs84_*` | `src/wgs84.c` | Zero-double WGS84 `e7`/`e8` coords, Q30/Bowring LLA↔ECEF↔NED, curvature radii, Somigliana gravity, great-circle interpolation & Lambert geodesics |
+| `mcu_geo_isa_*` / `mcu_geo_airspeed_*` | `src/isa.c` | Zero-`powf` ISA atmosphere, barometric altitude / QNH offset, dry-air density, compressible Saint-Venant IAS/TAS, variance & EAS/Mach helpers |
+| `mcu_geo_civil_*` / `mcu_geo_gps_*` / `mcu_geo_gnss_*` | `src/gnss_time.c` | Pure-integer proleptic Gregorian, GPS week/iTOW/fTOW, DroneCAN TAI/GPS/UTC leap-second normalization & WMM2025 decimal-year conversion |
 
 ## Usage
 
 Either build `libmcu_geo.a` (or an isolated per-configuration archive via `make config-lib`) and link with `-ffunction-sections -fdata-sections -Wl,--gc-sections`, or copy the source files for only the model(s) you need:
 
 - Always include `include/mcu_geo.h` and `src/mcu_geo_internal.h`.
-- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c` and `src/terrain.c`, which have no compiled-in data header).
+- Copy your chosen `src/<model>.c` and its matching `src/data/<model>_data.h` (except `src/mcu_geo_mag_elements.c`, `src/terrain.c`, `src/wgs84.c`, `src/isa.c`, and `src/gnss_time.c`, which have no compiled-in data header).
 - `src/wmm2025_sweet.c` and `src/wmm2025_lossless.c` also require `src/wmm2025_bitpack_impl.h`.
 - `src/egm2008_dct15.c` and `src/egm2008_dct32.c` also require `src/egm2008_dct_impl.h`.
 
@@ -243,11 +246,11 @@ make coverage               # Clang source-based code coverage + MC/DC across al
 make COVERAGE=1 NO_LIBM=1 CC=clang config-lib   # isolated coverage-instrumented archive (-O0 -g + MC/DC)
 ```
 
-CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all models + terrain), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), and `mcu_geo::terrain` (standalone MGT1 terrain decoder, composable with `mcu_geo::nav`), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
+CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all 12 modules), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), `mcu_geo::terrain` (standalone MGT1 terrain decoder), `mcu_geo::wgs84` (WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics), `mcu_geo::isa` (ISA atmosphere, barometric altitude & compressible airspeed), and `mcu_geo::gnss_time` (pure-integer GNSS/UTC/civil/WMM-year time conversions), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
 
 ### Code coverage & MC/DC baseline (Clang)
 
-Both CMake (`cmake --build build-coverage --target coverage`) and `tools/coverage.py` (`make coverage`) instrument only the 9 library translation units (`src/*.c`) with `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` (keeping `tests/test_mcu_geo.c` uninstrumented), fail on any `llvm-cov` hash-mismatch warning, and emit unified artifacts (`coverage.profdata`, `report.txt`, `functions.txt`, `summary.json`, `coverage.json`, `mcdc.txt`, `html/index.html`):
+Both CMake (`cmake --build build-coverage --target coverage`) and `tools/coverage.py` (`make coverage`) instrument only the 12 library translation units (`src/*.c`) with `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` (keeping `tests/test_mcu_geo.c` uninstrumented), fail on any `llvm-cov` hash-mismatch warning, and emit unified artifacts (`coverage.profdata`, `report.txt`, `functions.txt`, `summary.json`, `coverage.json`, `mcdc.txt`, `html/index.html`):
 
 ```bash
 # Single-configuration CMake target (matching sfwa/protocol):
@@ -266,12 +269,12 @@ Baseline snapshot (Apple Clang 21.0.0; full per-file and MC/DC decision breakdow
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 2,257 / 2,257 (**100.00%**) | 89 / 89 (**100.00%**) | 2,605 / 2,605 (**100.00%**) | 1,222 / 1,222 (**100.00%**) | 206 / 206 (**100.00%**) |
-| `unit` / `libm` | 2,225 / 2,225 (**100.00%**) | 87 / 87 (**100.00%**) | 2,571 / 2,571 (**100.00%**) | 1,200 / 1,200 (**100.00%**) | 206 / 206 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 2,258 / 2,258 (**100.00%**) | 89 / 89 (**100.00%**) | 2,603 / 2,603 (**100.00%**) | 1,222 / 1,222 (**100.00%**) | 206 / 206 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 2,257 / 2,257 (**100.00%**) | 89 / 89 (**100.00%**) | 2,614 / 2,614 (**100.00%**) | 1,222 / 1,222 (**100.00%**) | 206 / 206 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 2,259 / 2,259 (**100.00%**) | 89 / 89 (**100.00%**) | 2,608 / 2,608 (**100.00%**) | 1,222 / 1,222 (**100.00%**) | 206 / 206 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 2,259 / 2,259 (**100.00%**) | 89 / 89 (**100.00%**) | 2,610 / 2,610 (**100.00%**) | 1,224 / 1,224 (**100.00%**) | 206 / 206 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 3,066 / 3,066 (**100.00%**) | 164 / 164 (**100.00%**) | 3,732 / 3,732 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
+| `unit` / `libm` | 2,996 / 2,996 (**100.00%**) | 161 / 161 (**100.00%**) | 3,667 / 3,667 (**100.00%**) | 1,610 / 1610 (**100.00%**) | 304 / 304 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 3,067 / 3,067 (**100.00%**) | 164 / 164 (**100.00%**) | 3,730 / 3,730 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 3,066 / 3,066 (**100.00%**) | 164 / 164 (**100.00%**) | 3,741 / 3,741 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 3,068 / 3,068 (**100.00%**) | 164 / 164 (**100.00%**) | 3,735 / 3,735 (**100.00%**) | 1,656 / 1,656 (**100.00%**) | 306 / 306 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 3,068 / 3,068 (**100.00%**) | 164 / 164 (**100.00%**) | 3,737 / 3,737 (**100.00%**) | 1,658 / 1,658 (**100.00%**) | 306 / 306 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

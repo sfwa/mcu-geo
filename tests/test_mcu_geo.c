@@ -2703,11 +2703,567 @@ static void test_terrain_api_and_faults(void)
     }
 }
 
+static void test_mag_validity(void)
+{
+    const float qnan = test_u32_to_f32(0x7fc00000U);
+    const float pinf = test_u32_to_f32(0x7f800000U);
+    mcu_geo_mag_elements_t el;
+
+    /* Valid mid-latitude field */
+    mcu_geo_mag_t m_ok = {21258.0f, 4431.0f, -55968.0f};
+    check_true("mag_valid ok", mcu_geo_mag_elements_valid(&m_ok, &el));
+    check_near("mag_valid H", el.horizontal_nt, 21714.9f, 1.0f);
+
+    /* Blackout zone (H < 2000 nT) */
+    mcu_geo_mag_t m_bo = {1000.0f, 1000.0f, 55000.0f};
+    check_true("mag_valid blackout", !mcu_geo_mag_elements_valid(&m_bo, &el));
+
+    /* Non-finite inputs (MC/DC for north, east, down) */
+    mcu_geo_mag_t m_n = {qnan, 0.0f, 0.0f};
+    mcu_geo_mag_t m_e = {20000.0f, pinf, 0.0f};
+    mcu_geo_mag_t m_d = {20000.0f, 0.0f, qnan};
+    check_true("mag_valid nan N", !mcu_geo_mag_elements_valid(&m_n, &el));
+    check_true("mag_valid inf E", !mcu_geo_mag_elements_valid(&m_e, &el));
+    check_true("mag_valid nan D", !mcu_geo_mag_elements_valid(&m_d, &el));
+    /* Overflow in x*x + y*y -> non-finite horizontal_nt */
+    mcu_geo_mag_t m_ovf = {1e25f, 1e25f, 0.0f};
+    check_true("mag_valid ovf H", !mcu_geo_mag_elements_valid(&m_ovf, &el));
+
+    /* WMM2025 parameter validity (full MC/DC) */
+    check_true("wmm_params ok", mcu_geo_wmm2025_params_valid(-37.8f, 144.9f, 100.0f, 2026.5f));
+    check_true("wmm_params min bounds",
+               mcu_geo_wmm2025_params_valid(-90.0f, -180.0f, -1000.0f, 2025.0f));
+    check_true("wmm_params max bounds",
+               mcu_geo_wmm2025_params_valid(90.0f, 180.0f, 850000.0f, 2030.0f));
+    check_true("wmm_params nan lat", !mcu_geo_wmm2025_params_valid(qnan, 0.0f, 0.0f, 2026.0f));
+    check_true("wmm_params nan lon", !mcu_geo_wmm2025_params_valid(0.0f, qnan, 0.0f, 2026.0f));
+    check_true("wmm_params nan alt", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, qnan, 2026.0f));
+    check_true("wmm_params nan yr", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, 0.0f, qnan));
+    check_true("wmm_params lat<-90", !mcu_geo_wmm2025_params_valid(-90.1f, 0.0f, 0.0f, 2026.0f));
+    check_true("wmm_params lat>90", !mcu_geo_wmm2025_params_valid(90.1f, 0.0f, 0.0f, 2026.0f));
+    check_true("wmm_params alt<-1000", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, -1001.0f, 2026.0f));
+    check_true("wmm_params alt>850k", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, 850001.0f, 2026.0f));
+    check_true("wmm_params yr<2025", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, 0.0f, 2024.9f));
+    check_true("wmm_params yr>2030", !mcu_geo_wmm2025_params_valid(0.0f, 0.0f, 0.0f, 2030.1f));
+}
+
+static void test_wgs84(void)
+{
+    const float qnan = test_u32_to_f32(0x7fc00000U);
+
+    /* 1. Coordinate validation & wrapping (MC/DC) */
+    check_true("lla_e7 valid", mcu_geo_lla_e7_valid(-378136000, 1449631000));
+    check_true("lla_e7 lat low", !mcu_geo_lla_e7_valid(-900000001, 0));
+    check_true("lla_e7 lat high", !mcu_geo_lla_e7_valid(900000001, 0));
+    check_true("lla_e7 lon low", !mcu_geo_lla_e7_valid(0, -1800000001));
+    check_true("lla_e7 lon high", !mcu_geo_lla_e7_valid(0, 1800000001));
+
+    check_true("lla_e8 valid", mcu_geo_lla_e8_valid(-3781360000LL, 14496310000LL));
+    check_true("lla_e8 lat low", !mcu_geo_lla_e8_valid(-9000000001LL, 0));
+    check_true("lla_e8 lat high", !mcu_geo_lla_e8_valid(9000000001LL, 0));
+    check_true("lla_e8 lon low", !mcu_geo_lla_e8_valid(0, -18000000001LL));
+    check_true("lla_e8 lon high", !mcu_geo_lla_e8_valid(0, 18000000001LL));
+
+    /* Antimeridian-safe dlon_e7 & dlon_e8 */
+    check_true("dlon_e7 normal", mcu_geo_dlon_e7(100000000, 50000000) == 50000000);
+    check_true("dlon_e7 wrap+", mcu_geo_dlon_e7(-1790000000, 1790000000) == 20000000);
+    check_true("dlon_e7 wrap-", mcu_geo_dlon_e7(1790000000, -1790000000) == -20000000);
+    check_true("dlon_e7 exact180", mcu_geo_dlon_e7(1800000000, 0) == 1800000000);
+    check_true("dlon_e7 exact-180", mcu_geo_dlon_e7(-1800000000, 0) == 1800000000);
+
+    check_true("dlon_e8 normal", mcu_geo_dlon_e8(1000000000LL, 500000000LL) == 500000000LL);
+    check_true("dlon_e8 wrap+", mcu_geo_dlon_e8(1000000000LL, 20000000000LL) == 17000000000LL);
+    check_true("dlon_e8 wrap-", mcu_geo_dlon_e8(20000000000LL, 1000000000LL) == -17000000000LL);
+    check_true("dlon_e8 antimer+", mcu_geo_dlon_e8(-17900000000LL, 17900000000LL) == 200000000LL);
+    check_true("dlon_e8 antimer-", mcu_geo_dlon_e8(17900000000LL, -17900000000LL) == -200000000LL);
+    check_true("dlon_e8 multi-turn",
+               mcu_geo_dlon_e8(72000000000LL + 100000000LL, -72000000000LL) == 100000000LL);
+    check_true("dlon_e8 neg exact mult", mcu_geo_dlon_e8(-36000000000LL, 0) == 0);
+    check_true("dlon_e8 orig neg exact mult", mcu_geo_dlon_e8(0, -36000000000LL) == 0);
+
+    /* Zero-double degree conversions & wrapping */
+    check_near("e7_to_deg +", mcu_geo_e7_to_deg(1449631000), 144.9631f, 1e-4f);
+    check_near("e7_to_deg -", mcu_geo_e7_to_deg(-378136000), -37.8136f, 1e-4f);
+    check_near("e8_to_deg +", mcu_geo_e8_to_deg(14496310000LL), 144.9631f, 1e-4f);
+    check_near("e8_to_deg -", mcu_geo_e8_to_deg(-3781360000LL), -37.8136f, 1e-4f);
+    check_true("deg_to_e7 +", mcu_geo_deg_to_e7(144.9631f) == 1449631042);
+    check_true("deg_to_e7 -", mcu_geo_deg_to_e7(-37.5f) == -375000000);
+    check_true("deg_to_e7 nan", mcu_geo_deg_to_e7(qnan) == 0);
+    check_true("deg_to_e7 sat+", mcu_geo_deg_to_e7(300.0f) == 2140000000);
+    check_true("deg_to_e7 sat-", mcu_geo_deg_to_e7(-300.0f) == -2140000000);
+    check_near("wrap_lon_180 nan", mcu_geo_wrap_lon_180(qnan), 0.0f, 1e-6f);
+    check_near("wrap_lon_180 270", mcu_geo_wrap_lon_180(270.0f), -90.0f, 1e-4f);
+    check_near("wrap_lon_180 90", mcu_geo_wrap_lon_180(90.0f), 90.0f, 1e-4f);
+    check_near("wrap_brg_360 nan", mcu_geo_wrap_bearing_360(qnan), 0.0f, 1e-6f);
+    check_near("wrap_brg_360 -45", mcu_geo_wrap_bearing_360(-45.0f), 315.0f, 1e-4f);
+
+    /* 2. is_ecef_q10 boundary & MC/DC coverage */
+    static const mcu_geo_ecef_q10_t p_zero = {0, 0, 0};
+    static const mcu_geo_ecef_q10_t p_kx_hi = {20000LL << 20, 0, 0};
+    static const mcu_geo_ecef_q10_t p_kx_lo = {-(20000LL << 20), 0, 0};
+    static const mcu_geo_ecef_q10_t p_ky_hi = {0, 20000LL << 20, 0};
+    static const mcu_geo_ecef_q10_t p_ky_lo = {0, -(20000LL << 20), 0};
+    static const mcu_geo_ecef_q10_t p_kz_hi = {0, 0, 20000LL << 20};
+    static const mcu_geo_ecef_q10_t p_kz_lo = {0, 0, -(20000LL << 20)};
+    static const mcu_geo_ecef_q10_t p_far = {7000LL << 20, 0, 0};
+    check_true("is_ecef zero", !mcu_geo_wgs84_is_ecef_q10(&p_zero));
+    check_true("is_ecef kx_hi", !mcu_geo_wgs84_is_ecef_q10(&p_kx_hi));
+    check_true("is_ecef kx_lo", !mcu_geo_wgs84_is_ecef_q10(&p_kx_lo));
+    check_true("is_ecef ky_hi", !mcu_geo_wgs84_is_ecef_q10(&p_ky_hi));
+    check_true("is_ecef ky_lo", !mcu_geo_wgs84_is_ecef_q10(&p_ky_lo));
+    check_true("is_ecef kz_hi", !mcu_geo_wgs84_is_ecef_q10(&p_kz_hi));
+    check_true("is_ecef kz_lo", !mcu_geo_wgs84_is_ecef_q10(&p_kz_lo));
+    check_true("is_ecef far", !mcu_geo_wgs84_is_ecef_q10(&p_far));
+
+    /* Non-ECEF fallbacks */
+    mcu_geo_lla_e7_t lla7_bad;
+    mcu_geo_lla_e8_t lla8_bad;
+    check_true("ecef_to_lla7 non-ecef", !mcu_geo_wgs84_ecef_q10_to_lla_e7(&p_zero, &lla7_bad));
+    check_true("ecef_to_lla8 non-ecef", !mcu_geo_wgs84_ecef_q10_to_lla_e8(&p_zero, &lla8_bad));
+    mcu_geo_mat3_t r_id;
+    mcu_geo_wgs84_rot_ned_from_ecef_q10(&p_zero, &r_id);
+    check_near("rot_id m0", r_id.m[0], 1.0f, 1e-6f);
+    check_near("rot_id m4", r_id.m[4], 1.0f, 1e-6f);
+    check_near("rot_id m8", r_id.m[8], 1.0f, 1e-6f);
+    float down_id[3];
+    mcu_geo_wgs84_down_ecef_q10(&p_zero, down_id);
+    check_near("down_id z", down_id[2], 1.0f, 1e-6f);
+
+    /* 3. LLA <-> ECEF Q10 & mm round-trip across all quadrants, poles, antimeridian, altitudes */
+    static const mcu_geo_lla_e7_t pts[] = {
+        {0, 0, 0},                        /* Equator / Prime Meridian */
+        {0, 900000000, 100000},           /* Q1 +90E, +100 m */
+        {0, 1800000000, -50000},          /* Q2 +180E, -50 m */
+        {0, -900000000, 12345},           /* Q3 -90W, +12.345 m */
+        {-378136280, 1449630580, 50432},  /* Melbourne */
+        {-338688200, 1512092960, 150000}, /* Sydney */
+        {515073510, -1277583, 25000},     /* London */
+        {407127760, -740059740, 10000000},/* New York, 10 km HAE */
+        {641465820, -219426350, 50000000},/* Reykjavik, 50 km HAE */
+        {899999999, 1234567890, 500},     /* Near North Pole */
+        {-899999999, -1234567890, -500},  /* Near South Pole */
+        {900000000, 0, 1000},             /* Exact North Pole */
+        {-900000000, 0, -1000},           /* Exact South Pole */
+        {-175000000, -1799999990, 20000}, /* Near antimeridian West */
+        {-175000000, 1799999990, 20000},  /* Near antimeridian East */
+    };
+    for (size_t i = 0; i < sizeof(pts) / sizeof(pts[0]); ++i) {
+        mcu_geo_ecef_q10_t q;
+        mcu_geo_lla_e7_t rt7;
+        mcu_geo_wgs84_lla_e7_to_ecef_q10(&pts[i], &q);
+        check_true("is_ecef valid", mcu_geo_wgs84_is_ecef_q10(&q));
+        check_true("q10->lla7 ok", mcu_geo_wgs84_ecef_q10_to_lla_e7(&q, &rt7));
+        int32_t dlat = rt7.lat_e7 - pts[i].lat_e7;
+        if (dlat < 0) dlat = -dlat;
+        check_true("rt7 lat <= 2e-7 deg", dlat <= 2);
+        if (pts[i].lat_e7 < 899900000 && pts[i].lat_e7 > -899900000) {
+            int32_t dlon = mcu_geo_dlon_e7(rt7.lon_e7, pts[i].lon_e7);
+            if (dlon < 0) dlon = -dlon;
+            check_true("rt7 lon", dlon <= 2);
+        }
+        int32_t dhae = rt7.hae_mm - pts[i].hae_mm;
+        if (dhae < 0) dhae = -dhae;
+        check_true("rt7 hae <= 12 mm", dhae <= 12);
+
+        /* mm round-trip */
+        mcu_geo_ecef_mm_t mm;
+        mcu_geo_lla_e7_t rt7_mm;
+        mcu_geo_wgs84_lla_e7_to_ecef_mm(&pts[i], &mm);
+        check_true("mm->lla7 ok", mcu_geo_wgs84_ecef_mm_to_lla_e7(&mm, &rt7_mm));
+        int32_t dhae_mm = rt7_mm.hae_mm - pts[i].hae_mm;
+        if (dhae_mm < 0) dhae_mm = -dhae_mm;
+        check_true("rt7_mm hae <= 15 mm", dhae_mm <= 15);
+
+        /* Orthonormality of R_ned_from_ecef */
+        mcu_geo_mat3_t r;
+        mcu_geo_wgs84_rot_ned_from_ecef_q10(&q, &r);
+        for (unsigned row = 0U; row < 3U; ++row) {
+            for (unsigned col = 0U; col < 3U; ++col) {
+                float dot = r.m[row * 3U + 0U] * r.m[col * 3U + 0U] +
+                            r.m[row * 3U + 1U] * r.m[col * 3U + 1U] +
+                            r.m[row * 3U + 2U] * r.m[col * 3U + 2U];
+                check_near("R*R^T == I", dot, (row == col) ? 1.0f : 0.0f, 1e-5f);
+            }
+        }
+        float dvec[3];
+        mcu_geo_wgs84_down_ecef_q10(&q, dvec);
+        check_near("down matches row2", dvec[0] - r.m[6] + dvec[1] - r.m[7] + dvec[2] - r.m[8],
+                   0.0f, 1e-6f);
+    }
+
+    /* Reference ECEF check at Equator (0, -360, 0) -> (6378137 m, 0, 0) and North Pole -> (0, 0, 6356752.314 m) */
+    static const mcu_geo_lla_e8_t eq8 = {0, -36000000000LL, 0};
+    mcu_geo_ecef_mm_t eq_mm;
+    mcu_geo_wgs84_lla_e8_to_ecef_mm(&eq8, &eq_mm);
+    check_true("eq x_mm", eq_mm.x_mm >= 6378136990LL && eq_mm.x_mm <= 6378137010LL);
+    check_true("eq y_mm", eq_mm.y_mm == 0);
+    check_true("eq z_mm", eq_mm.z_mm == 0);
+    static const mcu_geo_lla_e8_t np8 = {9000000000LL, 0, 0};
+    mcu_geo_ecef_mm_t np_mm;
+    mcu_geo_wgs84_lla_e8_to_ecef_mm(&np8, &np_mm);
+    check_true("np z_mm", np_mm.z_mm >= 6356752300LL && np_mm.z_mm <= 6356752330LL);
+
+    /* Exact poles with small pu hitting lat64 clamp (> +90e8 and < -90e8) */
+    static const mcu_geo_ecef_q10_t np_q = {0, 0, 6356752LL * 1024LL};
+    static const mcu_geo_ecef_q10_t sp_q = {0, 0, -6356752LL * 1024LL};
+    mcu_geo_lla_e8_t pole_out;
+    check_true("np_q lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&np_q, &pole_out));
+    check_true("np_q lat", pole_out.lat_e8 == MCU_GEO_LAT_MAX_E8);
+    check_true("sp_q lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&sp_q, &pole_out));
+    check_true("sp_q lat", pole_out.lat_e8 == -MCU_GEO_LAT_MAX_E8);
+
+    /* 4. LLA e8 delta NED & offset NED round-trip + antimeridian */
+    static const mcu_geo_lla_e8_t orig8 = {-3780000000LL, 14490000000LL, 50000};
+    static const mcu_geo_ned_t step_ned = {1200.0f, -850.0f, -120.0f};
+    mcu_geo_lla_e8_t dst8;
+    mcu_geo_ned_t back_ned;
+    mcu_geo_wgs84_lla_e8_offset_ned_m(&orig8, &step_ned, &dst8);
+    mcu_geo_wgs84_lla_e8_delta_ned_m(&orig8, &dst8, &back_ned);
+    check_near("lla_e8 ned N", back_ned.north_m, step_ned.north_m, 0.05f);
+    check_near("lla_e8 ned E", back_ned.east_m, step_ned.east_m, 0.05f);
+    check_near("lla_e8 ned D", back_ned.down_m, step_ned.down_m, 0.05f);
+
+    /* 5. Rigid NED transform between Melbourne and Sydney */
+    static const mcu_geo_lla_e7_t melb = {-378136280, 1449630580, 50000};
+    static const mcu_geo_lla_e7_t syd = {-338688200, 1512092960, 150000};
+    mcu_geo_ned_transform_t xf;
+    mcu_geo_wgs84_ned_transform(&melb, &syd, &xf);
+    /* Verify transformed Melbourne point (0, 0, 0) equals delta from Sydney to Melbourne */
+    mcu_geo_ecef_q10_t melb_q, syd_q;
+    mcu_geo_ned_t direct_d;
+    mcu_geo_wgs84_lla_e7_to_ecef_q10(&melb, &melb_q);
+    mcu_geo_wgs84_lla_e7_to_ecef_q10(&syd, &syd_q);
+    mcu_geo_wgs84_ecef_q10_delta_ned_m(&syd_q, &melb_q, &direct_d);
+    check_near("ned_xf N", xf.trans_m.north_m, direct_d.north_m, 0.01f);
+    check_near("ned_xf E", xf.trans_m.east_m, direct_d.east_m, 0.01f);
+    check_near("ned_xf D", xf.trans_m.down_m, direct_d.down_m, 0.01f);
+
+    /* 6. Curvature radii & Somigliana normal gravity */
+    float rm = 0.0f, rn = 0.0f;
+    mcu_geo_wgs84_radii_m(0.0f, &rm, &rn);
+    check_near("radii eq M", rm, 6335439.3f, 2.0f);
+    check_near("radii eq N", rn, 6378137.0f, 2.0f);
+    mcu_geo_wgs84_radii_m(90.0f, &rm, &rn);
+    check_near("radii pole M", rm, 6399593.6f, 2.0f);
+    check_near("radii pole N", rn, 6399593.6f, 2.0f);
+
+    check_near("grav eq", mcu_geo_wgs84_gravity_mps2(0.0f, 0.0f), 9.780325f, 1e-4f);
+    check_near("grav 45", mcu_geo_wgs84_gravity_mps2(45.0f, 0.0f), 9.806199f, 1e-4f);
+    check_near("grav pole", mcu_geo_wgs84_gravity_mps2(90.0f, 0.0f), 9.832185f, 1e-4f);
+    check_near("grav 10km", mcu_geo_wgs84_gravity_mps2(45.0f, 10000.0f), 9.775339f, 1e-4f);
+    check_near("grav nan lat", mcu_geo_wgs84_gravity_mps2(qnan, 0.0f), MCU_GEO_STD_GRAVITY_MPS2, 1e-5f);
+    check_near("grav nan alt", mcu_geo_wgs84_gravity_mps2(0.0f, qnan), MCU_GEO_STD_GRAVITY_MPS2, 1e-5f);
+    check_near("grav clamp0", mcu_geo_wgs84_gravity_mps2(0.0f, 1e7f), 0.0f, 1e-6f);
+
+    /* 7. Great-circle interpolation (short, long chord-inside-Earth, antipodal, non-ECEF, large den) */
+    mcu_geo_ecef_q10_t mid_q;
+    mcu_geo_wgs84_great_circle_interp_q10(&melb_q, &syd_q, 50000, 150000, 0, 2, &mid_q);
+    check_true("gc num<=0", mid_q.x_q10 == melb_q.x_q10);
+    mcu_geo_wgs84_great_circle_interp_q10(&melb_q, &syd_q, 50000, 150000, 1, 0, &mid_q);
+    check_true("gc den<=0", mid_q.x_q10 == melb_q.x_q10);
+    mcu_geo_wgs84_great_circle_interp_q10(&melb_q, &syd_q, 50000, 150000, 2, 2, &mid_q);
+    check_true("gc num>=den", mid_q.x_q10 == syd_q.x_q10);
+    /* Midpoint Melbourne -> Sydney (approx -35.9 deg, 148.2 deg, 100 m HAE) */
+    mcu_geo_wgs84_great_circle_interp_q10(&melb_q, &syd_q, 50000, 150000, 1, 2, &mid_q);
+    mcu_geo_lla_e7_t mid_lla;
+    check_true("gc mid lla", mcu_geo_wgs84_ecef_q10_to_lla_e7(&mid_q, &mid_lla));
+    check_true("gc mid hae", mid_lla.hae_mm >= 99985 && mid_lla.hae_mm <= 100015);
+    /* Non-ECEF fallback (both p0 non-ECEF and p1 non-ECEF) */
+    static const mcu_geo_ecef_q10_t flat0 = {0, 0, 0};
+    static const mcu_geo_ecef_q10_t flat1 = {10000, -10000, 5000};
+    mcu_geo_wgs84_great_circle_interp_q10(&flat0, &flat1, 0, 0, 1, 2, &mid_q);
+    check_true("gc flat x", mid_q.x_q10 == 5000 && mid_q.y_q10 == -5000);
+    mcu_geo_wgs84_great_circle_interp_q10(&melb_q, &flat1, 0, 0, 1, 2, &mid_q);
+    check_true("gc p1 non-ecef", mid_q.x_q10 != 0);
+    /* Long chord (London -> Sydney ~17,000 km: chord midpoint dives inside Earth shell!) */
+    static const mcu_geo_lla_e7_t lon_lla = {515073510, -1277583, 25000};
+    mcu_geo_ecef_q10_t lon_q;
+    mcu_geo_wgs84_lla_e7_to_ecef_q10(&lon_lla, &lon_q);
+    mcu_geo_wgs84_great_circle_interp_q10(&lon_q, &syd_q, 25000, 150000, 1, 2, &mid_q);
+    check_true("gc long chord valid", mcu_geo_wgs84_is_ecef_q10(&mid_q));
+    /* Exact antipodal points -> cn < 1e-6 fallback returns p0 */
+    static const mcu_geo_lla_e7_t anti0 = {0, 0, 0};
+    static const mcu_geo_lla_e7_t anti1 = {0, 1800000000, 0};
+    mcu_geo_ecef_q10_t anti0_q, anti1_q;
+    mcu_geo_wgs84_lla_e7_to_ecef_q10(&anti0, &anti0_q);
+    mcu_geo_wgs84_lla_e7_to_ecef_q10(&anti1, &anti1_q);
+    mcu_geo_wgs84_great_circle_interp_q10(&anti0_q, &anti1_q, 0, 0, 1, 2, &mid_q);
+    check_true("gc antipodal fallback", mid_q.x_q10 == anti0_q.x_q10);
+    /* Exercise wgs84_lerp_i64 64-bit branches: adj overflow (+/-) in 32-bit branch and den > INT32_MAX */
+    static const mcu_geo_ecef_q10_t big_a = {0, 1000000000LL, 0};
+    static const mcu_geo_ecef_q10_t big_b = {1000000000LL, 0, 5000000000LL};
+    mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 1000000000LL, 2000000001LL, &mid_q);
+    check_true("gc lerp adj64", mid_q.x_q10 > 499999990LL && mid_q.x_q10 < 500000010LL &&
+                                    mid_q.y_q10 > 499999990LL && mid_q.y_q10 < 500000010LL);
+    mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 1500000000LL, 3000000000LL, &mid_q);
+    check_true("gc lerp den64", mid_q.z_q10 == 2500000000LL && mid_q.y_q10 == 500000000LL);
+
+    /* 8. Geodesic distance, bearing & destination */
+    float brg = -1.0f;
+    check_near("dist identical", mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 0, &brg), 0.0f, 1e-6f);
+    check_near("brg identical", brg, 0.0f, 1e-4f);
+    check_near("dist identical null brg", mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 0, NULL), 0.0f, 1e-6f);
+
+    /* Short 10 km due North from Melbourne */
+    int32_t dlat2 = 0, dlon2 = 0;
+    mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 0.0f, 10000.0f, &dlat2, &dlon2);
+    float d_short = mcu_geo_wgs84_distance_bearing_e7(melb.lat_e7, melb.lon_e7, dlat2, dlon2, &brg);
+    check_near("dist 10km N", d_short, 10000.0f, 1.0f);
+    check_near("brg 10km N", brg, 0.0f, 0.05f);
+    check_near("dist 10km N null brg",
+               mcu_geo_wgs84_distance_bearing_e7(melb.lat_e7, melb.lon_e7, dlat2, dlon2, NULL),
+               10000.0f, 1.0f);
+
+    /* Short negative distance (South-West) */
+    mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 45.0f, -5000.0f, &dlat2, &dlon2);
+    d_short = mcu_geo_wgs84_distance_bearing_e7(melb.lat_e7, melb.lon_e7, dlat2, dlon2, &brg);
+    check_near("dist -5km", d_short, 5000.0f, 1.0f);
+    check_near("brg -5km", brg, 225.0f, 0.1f);
+
+    /* Melbourne -> Sydney (exact Vincenty: 713860.8 m, bearing 54.065 deg) */
+    float d_ms = mcu_geo_wgs84_distance_bearing_e7(melb.lat_e7, melb.lon_e7, syd.lat_e7, syd.lon_e7, &brg);
+    check_near("dist melb-syd", d_ms, 713860.8f, 15.0f);
+    check_near("brg melb-syd", brg, 54.065f, 0.3f);
+
+    /* London -> Sydney (exact Vincenty: 16989297.4 m, bearing 60.362 deg) */
+    float d_ls = mcu_geo_wgs84_distance_bearing_e7(lon_lla.lat_e7, lon_lla.lon_e7, syd.lat_e7, syd.lon_e7, &brg);
+    check_near("dist lon-syd", d_ls, 16989297.4f, 100.0f);
+    check_near("brg lon-syd", brg, 60.362f, 0.5f);
+
+    /* Near-antipodal guard (c_term <= 1e-6f) */
+    float d_anti = mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 1800000000, &brg);
+    check_near("dist antipodal", d_anti, 20003931.0f, 50000.0f);
+
+    /* Destination edge cases: zero, NaN, long hop across antimeridian & pole */
+    mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, qnan, 1000.0f, &dlat2, &dlon2);
+    check_true("dest nan brg", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
+    mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 90.0f, qnan, &dlat2, &dlon2);
+    check_true("dest nan dist", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
+    mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 90.0f, 0.0f, &dlat2, &dlon2);
+    check_true("dest zero dist", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
+    mcu_geo_wgs84_destination_e7(0, 1790000000, 90.0f, 500000.0f, &dlat2, &dlon2);
+    check_true("dest long antimeridian", dlon2 < 0);
+    float d_long = mcu_geo_wgs84_distance_bearing_e7(0, 1790000000, dlat2, dlon2, NULL);
+    check_near("dest long 500km", d_long, 500000.0f, 2000.0f);
+
+    /* Exercise atan2_rad edge quadrants (vertical axis +Y/-Y, negative X +/-Y, ax > 2.414) */
+    mcu_geo_wgs84_destination_e7(0, 0, 270.0f, 200000.0f, &dlat2, &dlon2);
+    check_true("dest west", dlon2 < 0);
+    mcu_geo_wgs84_destination_e7(0, 0, 180.0f, 10000000.0f, &dlat2, &dlon2);
+    check_true("dest south pole", dlat2 < -850000000);
+}
+
+static void test_isa(void)
+{
+    const float qnan = test_u32_to_f32(0x7fc00000U);
+    const float pinf = test_u32_to_f32(0x7f800000U);
+
+    /* 1. Temperature, pressure, density ratio across troposphere & stratosphere */
+    check_near("isa T 0m", mcu_geo_isa_temperature_k(0.0f), 288.15f, 1e-4f);
+    check_near("isa T 5km", mcu_geo_isa_temperature_k(5000.0f), 255.65f, 1e-3f);
+    check_near("isa T 11km", mcu_geo_isa_temperature_k(11000.0f), 216.65f, 1e-3f);
+    check_near("isa T 15km", mcu_geo_isa_temperature_k(15000.0f), 216.65f, 1e-3f);
+    check_near("isa T nan", mcu_geo_isa_temperature_k(qnan), MCU_GEO_ISA_TEMP_K, 1e-4f);
+
+    check_near("isa P 0m", mcu_geo_isa_pressure_pa(0.0f), 101325.0f, 0.5f);
+    check_near("isa P 1km", mcu_geo_isa_pressure_pa(1000.0f), 89874.6f, 2.0f);
+    check_near("isa P 11km", mcu_geo_isa_pressure_pa(11000.0f), 22632.06f, 5.0f);
+    check_near("isa P 15km", mcu_geo_isa_pressure_pa(15000.0f), 12044.6f, 5.0f);
+    check_near("isa P 600km underflow", mcu_geo_isa_pressure_pa(600000.0f), 0.0f, 1e-6f);
+    check_true("isa P huge neg overflow", mcu_geo_isa_pressure_pa(-1e15f) > 1e30f);
+    check_near("isa P nan", mcu_geo_isa_pressure_pa(qnan), MCU_GEO_ISA_PRESSURE_PA, 1e-3f);
+
+    check_near("isa sigma 0m", mcu_geo_isa_density_ratio(0.0f), 1.0f, 1e-5f);
+    check_near("isa sigma 5km", mcu_geo_isa_density_ratio(5000.0f), 0.6009f, 5e-4f);
+    check_near("isa sigma 11km", mcu_geo_isa_density_ratio(11000.0f), 0.29708f, 5e-4f);
+    check_near("isa sigma 15km", mcu_geo_isa_density_ratio(15000.0f), 0.1581f, 5e-4f);
+    check_near("isa sigma nan", mcu_geo_isa_density_ratio(qnan), 1.0f, 1e-5f);
+
+    /* 2. Barometric pressure -> altitude & QNH offset (including round-trip and MC/DC guards) */
+    check_near("baro 0m", mcu_geo_isa_pressure_to_alt_m(101325.0f, 101325.0f), 0.0f, 1e-3f);
+    check_near("baro 1km", mcu_geo_isa_pressure_to_alt_m(89874.6f, 101325.0f), 1000.0f, 0.1f);
+    check_near("baro 11km", mcu_geo_isa_pressure_to_alt_m(22632.06f, 101325.0f), 11000.0f, 1.0f);
+    /* High-altitude x >= 0.35f (static_pa / ref_pa ~ 0.10 -> x ~ 0.438) */
+    check_true("baro high x>=0.35", mcu_geo_isa_pressure_to_alt_m(10000.0f, 101325.0f) > 15000.0f);
+    /* Negative altitude (static_pa > ref_pa) */
+    check_near("baro neg", mcu_geo_isa_pressure_to_alt_m(105000.0f, 101325.0f), -301.5187f, 0.02f);
+    /* QNH offsets */
+    check_true("qnh high > 0", mcu_geo_isa_qnh_offset_m(103000.0f) > 130.0f);
+    check_true("qnh low < 0", mcu_geo_isa_qnh_offset_m(99000.0f) < -190.0f);
+    /* Invalid guards (full MC/DC) */
+    check_near("baro nan sp", mcu_geo_isa_pressure_to_alt_m(qnan, 101325.0f), 0.0f, 1e-6f);
+    check_near("baro low sp", mcu_geo_isa_pressure_to_alt_m(5000.0f, 101325.0f), 0.0f, 1e-6f);
+    check_near("baro high sp", mcu_geo_isa_pressure_to_alt_m(150000.0f, 101325.0f), 0.0f, 1e-6f);
+    check_near("baro nan rp", mcu_geo_isa_pressure_to_alt_m(101325.0f, qnan), 0.0f, 1e-6f);
+    check_near("baro low rp", mcu_geo_isa_pressure_to_alt_m(101325.0f, 50000.0f), 0.0f, 1e-6f);
+    check_near("baro high rp", mcu_geo_isa_pressure_to_alt_m(101325.0f, 120000.0f), 0.0f, 1e-6f);
+
+    /* 3. Air density, pow_two_sevenths_m1, compressible IAS/TAS, variance, EAS/TAS, Mach */
+    check_near("rho SL", mcu_geo_air_density_kg_m3(101325.0f, 288.15f), 1.225f, 1e-4f);
+    check_near("rho nan P", mcu_geo_air_density_kg_m3(qnan, 288.15f), MCU_GEO_ISA_DENSITY_KG_M3, 1e-5f);
+    check_near("rho nan T", mcu_geo_air_density_kg_m3(101325.0f, qnan), MCU_GEO_ISA_DENSITY_KG_M3, 1e-5f);
+    check_near("rho P<=0", mcu_geo_air_density_kg_m3(0.0f, 288.15f), MCU_GEO_ISA_DENSITY_KG_M3, 1e-5f);
+    check_near("rho T<=0", mcu_geo_air_density_kg_m3(101325.0f, 0.0f), MCU_GEO_ISA_DENSITY_KG_M3, 1e-5f);
+
+    check_near("pow27 nan", mcu_geo_pow_two_sevenths_m1(qnan), 0.0f, 1e-6f);
+    check_near("pow27 neg", mcu_geo_pow_two_sevenths_m1(-0.1f), 0.0f, 1e-6f);
+    check_near("pow27 0.1", mcu_geo_pow_two_sevenths_m1(0.1f), 0.027606f, 1e-5f);
+    check_near("pow27 1.0", mcu_geo_pow_two_sevenths_m1(1.0f), 0.2190136f, 1e-5f);
+    check_true("pow27 huge doublings==8", mcu_geo_pow_two_sevenths_m1(1e30f) > 1e6f);
+
+    check_near("ias 0", mcu_geo_airspeed_ias_mps(0.0f), 0.0f, 1e-6f);
+    check_near("ias nan", mcu_geo_airspeed_ias_mps(qnan), 0.0f, 1e-6f);
+    /* ~30 m/s IAS -> qc ~ 552.7 Pa */
+    check_near("ias 552.7Pa", mcu_geo_airspeed_ias_mps(552.7f), 30.0f, 0.05f);
+    /* TAS fallback checks (invalid Ps / Ts) */
+    check_near("tas nan P", mcu_geo_airspeed_tas_mps(552.7f, qnan, 288.15f), 30.0f, 0.05f);
+    check_near("tas low P", mcu_geo_airspeed_tas_mps(552.7f, 5000.0f, 288.15f), 30.0f, 0.05f);
+    check_near("tas high P", mcu_geo_airspeed_tas_mps(552.7f, 150000.0f, 288.15f), 30.0f, 0.05f);
+    check_near("tas nan T", mcu_geo_airspeed_tas_mps(552.7f, 101325.0f, qnan), 30.0f, 0.05f);
+    check_near("tas low T", mcu_geo_airspeed_tas_mps(552.7f, 101325.0f, 100.0f), 30.0f, 0.05f);
+    check_near("tas high T", mcu_geo_airspeed_tas_mps(552.7f, 101325.0f, 400.0f), 30.0f, 0.05f);
+    /* High-altitude TAS > IAS */
+    check_true("tas 5km > ias", mcu_geo_airspeed_tas_mps(552.7f, 54000.0f, 255.65f) > 38.0f);
+
+    /* Variance propagation + all guard/clamp branches */
+    float v_cruise = mcu_geo_airspeed_variance_mps2(25.0f, 4.0f, 101325.0f, 2500.0f, 288.15f, 100.0f);
+    check_true("var cruise", v_cruise > 1e-4f && v_cruise < 10.0f);
+    check_near("var clamp lo",
+               mcu_geo_airspeed_variance_mps2(1000.0f, 0.25f, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1e-4f, 1e-6f);
+    check_near("var clamp hi",
+               mcu_geo_airspeed_variance_mps2(0.0f, 1e8f, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1000.0f, 1e-4f);
+    check_near("var clamp inf",
+               mcu_geo_airspeed_variance_mps2(1e20f, 1.0f, 101325.0f, 1e20f, 288.15f, 0.0f),
+               1e-4f, 1e-6f);
+    /* Exercise invalid input fallbacks in variance (MC/DC) */
+    check_finite("var bad1", mcu_geo_airspeed_variance_mps2(qnan, qnan, qnan, qnan, qnan, qnan));
+    check_finite("var bad2", mcu_geo_airspeed_variance_mps2(-5.0f, 0.1f, 5000.0f, -1.0f, 100.0f, -1.0f));
+    check_finite("var inf pvar", mcu_geo_airspeed_variance_mps2(20.0f, 1.0f, 101325.0f, pinf, 288.15f, pinf));
+
+    /* EAS <-> TAS and speed of sound */
+    check_near("eas_to_tas", mcu_geo_eas_to_tas_mps(20.0f, 0.25f * MCU_GEO_ISA_DENSITY_KG_M3), 40.0f, 1e-3f);
+    check_near("eas_to_tas nan v", mcu_geo_eas_to_tas_mps(qnan, 1.225f), 0.0f, 1e-6f);
+    check_near("eas_to_tas nan r", mcu_geo_eas_to_tas_mps(20.0f, qnan), 20.0f, 1e-3f);
+    check_near("eas_to_tas r<=0", mcu_geo_eas_to_tas_mps(20.0f, 0.0f), 20.0f, 1e-3f);
+
+    check_near("tas_to_eas", mcu_geo_tas_to_eas_mps(40.0f, 0.25f * MCU_GEO_ISA_DENSITY_KG_M3), 20.0f, 1e-3f);
+    check_near("tas_to_eas nan v", mcu_geo_tas_to_eas_mps(qnan, 1.225f), 0.0f, 1e-6f);
+    check_near("tas_to_eas nan r", mcu_geo_tas_to_eas_mps(20.0f, qnan), 20.0f, 1e-3f);
+    check_near("tas_to_eas r<=0", mcu_geo_tas_to_eas_mps(20.0f, -1.0f), 20.0f, 1e-3f);
+
+    check_near("sos SL", mcu_geo_speed_of_sound_mps(288.15f), 340.294f, 0.05f);
+    check_near("sos nan", mcu_geo_speed_of_sound_mps(qnan), 340.294f, 0.05f);
+    check_near("sos <=0", mcu_geo_speed_of_sound_mps(0.0f), 340.294f, 0.05f);
+}
+
+static void test_gnss_time(void)
+{
+    /* 1. days_from_civil <-> civil_from_days round-trip (including Jan/Feb, Mar..Dec, negative eras) */
+    static const struct {
+        int32_t y;
+        uint32_t m, d;
+        int64_t expected_days;
+    } dates[] = {
+        {1970, 1, 1, 0},
+        {1980, 1, 6, 3657},
+        {2000, 2, 29, 11016},
+        {2025, 1, 1, 20089},
+        {2026, 7, 4, 20638},
+        {-400, 1, 15, -865611}, /* negative era + m<=2 */
+        {-1, 12, 31, -719529},  /* negative era + m>2 */
+    };
+    for (size_t i = 0; i < sizeof(dates) / sizeof(dates[0]); ++i) {
+        int64_t days = mcu_geo_days_from_civil(dates[i].y, dates[i].m, dates[i].d);
+        check_true("days_from_civil", days == dates[i].expected_days);
+        int32_t ry = 0;
+        uint32_t rm = 0, rd = 0;
+        mcu_geo_civil_from_days((int32_t)days, &ry, &rm, &rd);
+        check_true("civil_from_days", ry == dates[i].y && rm == dates[i].m && rd == dates[i].d);
+    }
+
+    /* 2. civil_to_utc_us (valid, leap sec, +/- nano rounding, MC/DC invalid bounds) */
+    check_true("civil 2025-01-01",
+               mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 0, 0) == 1735689600000000ULL);
+    check_true("civil nano +500",
+               mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 0, 1500) == 1735689600000002ULL);
+    check_true("civil nano +499",
+               mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 0, 1499) == 1735689600000001ULL);
+    check_true("civil nano -500",
+               mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 0, -1500) == 1735689599999998ULL);
+    check_true("civil nano -499",
+               mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 0, -1499) == 1735689599999999ULL);
+    check_true("civil epoch neg nano -> 0",
+               mcu_geo_civil_to_utc_us(1970, 1, 1, 0, 0, 0, -500) == 0ULL);
+    check_true("civil leap sec 60",
+               mcu_geo_civil_to_utc_us(2016, 12, 31, 23, 59, 60, 0) == 1483228800000000ULL);
+    check_true("civil bad year", mcu_geo_civil_to_utc_us(1969, 12, 31, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad m0", mcu_geo_civil_to_utc_us(2025, 0, 1, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad m13", mcu_geo_civil_to_utc_us(2025, 13, 1, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad d0", mcu_geo_civil_to_utc_us(2025, 1, 0, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad d32", mcu_geo_civil_to_utc_us(2025, 1, 32, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad hr", mcu_geo_civil_to_utc_us(2025, 1, 1, 24, 0, 0, 0) == 0ULL);
+    check_true("civil bad min", mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 60, 0, 0) == 0ULL);
+    check_true("civil bad sec", mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 61, 0) == 0ULL);
+
+    /* 3. GPS week/iTOW/fTOW & UBX leap seconds */
+    check_true("gps 0,0 -> 0", mcu_geo_gps_to_gps_epoch_us(0, 0, 0) == 0ULL);
+    check_true("gps 0,1000", mcu_geo_gps_to_gps_epoch_us(0, 1000, 0) == 315964801000000ULL);
+    check_true("gps 1,0", mcu_geo_gps_to_gps_epoch_us(1, 0, 500) == 316569600000001ULL);
+    check_true("gps_to_utc 0 -> 0", mcu_geo_gps_to_utc_us(0, 0, 0, 18) == 0ULL);
+    check_true("gps_to_utc valid",
+               mcu_geo_gps_to_utc_us(2347, 259218000U, 0, 18) == 1735689600000000ULL);
+
+    check_true("ubx_leap 18", mcu_geo_ubx_leap_to_dronecan(18, true) == 27U);
+    check_true("ubx_leap invalid", mcu_geo_ubx_leap_to_dronecan(18, false) == 0U);
+    check_true("ubx_leap neg", mcu_geo_ubx_leap_to_dronecan(-1, true) == 0U);
+
+    /* 4. DroneCAN gnss_to_utc_us */
+    uint64_t u = 0ULL;
+    check_true("gnss_utc 0", !mcu_geo_gnss_to_utc_us(0ULL, MCU_GEO_GNSS_TIME_UTC, 27U, &u));
+    check_true("gnss_utc UTC", mcu_geo_gnss_to_utc_us(1735689600000000ULL, MCU_GEO_GNSS_TIME_UTC, 0U, &u) &&
+                                   u == 1735689600000000ULL);
+    check_true("gnss_utc TAI ok",
+               mcu_geo_gnss_to_utc_us(1735689637000000ULL, MCU_GEO_GNSS_TIME_TAI, 27U, &u) &&
+                   u == 1735689600000000ULL);
+    check_true("gnss_utc TAI leap0",
+               !mcu_geo_gnss_to_utc_us(1735689637000000ULL, MCU_GEO_GNSS_TIME_TAI, 0U, &u));
+    check_true("gnss_utc TAI underflow",
+               !mcu_geo_gnss_to_utc_us(1000000ULL, MCU_GEO_GNSS_TIME_TAI, 27U, &u));
+    check_true("gnss_utc GPS ok",
+               mcu_geo_gnss_to_utc_us(1735689618000000ULL, MCU_GEO_GNSS_TIME_GPS, 27U, &u) &&
+                   u == 1735689600000000ULL);
+    check_true("gnss_utc GPS leap<9",
+               !mcu_geo_gnss_to_utc_us(1735689618000000ULL, MCU_GEO_GNSS_TIME_GPS, 8U, &u));
+    check_true("gnss_utc GPS underflow",
+               !mcu_geo_gnss_to_utc_us(1000000ULL, MCU_GEO_GNSS_TIME_GPS, 27U, &u));
+    check_true("gnss_utc NONE", !mcu_geo_gnss_to_utc_us(1735689600000000ULL, MCU_GEO_GNSS_TIME_NONE, 27U, &u));
+
+    /* 5. WMM2025 decimal year */
+    check_near("wmm_yr 0", mcu_geo_wmm2025_utc_us_to_decimal_year(0ULL), 2026.0f, 1e-6f);
+    check_near("wmm_yr pre-2025", mcu_geo_wmm2025_utc_us_to_decimal_year(1700000000000000ULL), 2025.0f, 1e-6f);
+    check_near("wmm_yr post-2030", mcu_geo_wmm2025_utc_us_to_decimal_year(1950000000000000ULL), 2030.0f, 1e-6f);
+    check_near("wmm_yr mid-2025",
+               mcu_geo_wmm2025_utc_us_to_decimal_year(1735689600000000ULL + 15768000000000ULL),
+               2025.5f, 1e-4f);
+    check_near("wmm_yr leap mid-2028",
+               mcu_geo_wmm2025_utc_us_to_decimal_year(1830297600000000ULL + 15811200000000ULL),
+               2028.5f, 1e-4f);
+    check_near("wmm_yr mid-2029",
+               mcu_geo_wmm2025_utc_us_to_decimal_year(1861920000000000ULL + 15768000000000ULL),
+               2029.5f, 1e-4f);
+}
+
 int main(void)
 {
     test_mag_elements_octants();
+    test_mag_validity();
     test_wmm2025_vectors();
     test_egm2008_edge_cases();
+    test_wgs84();
+    test_isa();
+    test_gnss_time();
     test_terrain();
     test_terrain_validation_mcdc();
     test_terrain_coords_and_predictors();

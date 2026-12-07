@@ -97,8 +97,24 @@ void mcu_geo_wmm2025_sweet(float lat_deg, float lon_deg, float alt_m, float year
 void mcu_geo_wmm2025_lossless(float lat_deg, float lon_deg, float alt_m, float year,
                               mcu_geo_mag_t *out);
 
+/* Official WMM2025 validity bounds and polar blackout/caution horizontal intensity thresholds. */
+#define MCU_GEO_WMM2025_MIN_YEAR      2025.0f
+#define MCU_GEO_WMM2025_MAX_YEAR      2030.0f
+#define MCU_GEO_WMM2025_FALLBACK_YEAR 2026.0f
+#define MCU_GEO_WMM2025_MIN_ALT_M     (-1000.0f)
+#define MCU_GEO_WMM2025_MAX_ALT_M     850000.0f
+#define MCU_GEO_WMM2025_BLACKOUT_H_NT 2000.0f
+#define MCU_GEO_WMM2025_CAUTION_H_NT  6000.0f
+
 /* Compute derived elements (H, F, D, I) from a NED magnetic field vector. */
 void mcu_geo_mag_elements(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *out);
+
+/* Compute derived elements and return true iff all inputs/outputs are finite and
+ * horizontal intensity H >= MCU_GEO_WMM2025_BLACKOUT_H_NT (2000 nT, outside polar blackout). */
+bool mcu_geo_mag_elements_valid(const mcu_geo_mag_t *field, mcu_geo_mag_elements_t *out);
+
+/* Return true iff (lat_deg, lon_deg, alt_m, year) are finite and inside WMM2025 validity bounds. */
+bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, float year);
 
 /* ---- EGM2008 geoid undulation ------------------------------------------------------------ */
 
@@ -326,6 +342,208 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
  * mcu_geo_terrain_open_with_base() for O(1) bilinear base lookups.
  */
 bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q);
+
+/* ---- WGS84 ellipsoid, fixed-point coordinates, ECEF/NED, gravity & geodesics ------------- */
+
+#define MCU_GEO_WGS84_A_M        6378137.0f
+#define MCU_GEO_WGS84_B_M        6356752.314245f
+#define MCU_GEO_WGS84_INV_F      298.257223563f
+#define MCU_GEO_WGS84_E2         0.00669437999f
+#define MCU_GEO_WGS84_EP2        0.00673949674f
+#define MCU_GEO_WGS84_B_OVER_A   0.99664718934f
+#define MCU_GEO_EARTH_MEAN_R_M   6371008.8f
+#define MCU_GEO_STD_GRAVITY_MPS2 9.80665f
+
+#define MCU_GEO_LAT_MAX_E7 900000000L
+#define MCU_GEO_LON_MAX_E7 1800000000L
+#define MCU_GEO_LAT_MAX_E8 9000000000LL
+#define MCU_GEO_LON_MAX_E8 18000000000LL
+
+/* Fixed-point WGS84 geodetic coordinates at 1e-7 deg (~11 mm) and mm HAE (MAVLink / Refiner). */
+typedef struct {
+    int32_t lat_e7;
+    int32_t lon_e7;
+    int32_t hae_mm;
+} mcu_geo_lla_e7_t;
+
+/* Fixed-point WGS84 geodetic coordinates at 1e-8 deg (~1.1 mm) and mm HAE (DroneCAN / SFWP). */
+typedef struct {
+    int64_t lat_e8;
+    int64_t lon_e8;
+    int32_t hae_mm;
+} mcu_geo_lla_e8_t;
+
+/* Fixed-point ECEF coordinates in millimetres (DroneCAN ECEFPositionVelocity native). */
+typedef struct {
+    int64_t x_mm;
+    int64_t y_mm;
+    int64_t z_mm;
+} mcu_geo_ecef_mm_t;
+
+/* Fixed-point ECEF coordinates in 2^-10 m ticks (~0.977 mm; SFWP / Refiner PosQ native). */
+typedef struct {
+    int64_t x_q10;
+    int64_t y_q10;
+    int64_t z_q10;
+} mcu_geo_ecef_q10_t;
+
+/* Local North-East-Down displacement vector in metres (float32). */
+typedef struct {
+    float north_m;
+    float east_m;
+    float down_m;
+} mcu_geo_ned_t;
+
+/* Row-major 3x3 rotation matrix: rows 0, 1, 2 are North, East, Down unit vectors in ECEF. */
+typedef struct {
+    float m[9];
+} mcu_geo_mat3_t;
+
+/* Rigid frame transform from one local NED origin to another: p_to = rot * p_from + trans_m. */
+typedef struct {
+    mcu_geo_mat3_t rot;
+    mcu_geo_ned_t trans_m;
+} mcu_geo_ned_transform_t;
+
+/* Fixed-point geodetic validation, antimeridian-safe deltas, and zero-double degree conversions. */
+bool mcu_geo_lla_e7_valid(int32_t lat_e7, int32_t lon_e7);
+bool mcu_geo_lla_e8_valid(int64_t lat_e8, int64_t lon_e8);
+int32_t mcu_geo_dlon_e7(int32_t lon_e7, int32_t origin_lon_e7);
+int64_t mcu_geo_dlon_e8(int64_t lon_e8, int64_t origin_lon_e8);
+float mcu_geo_e7_to_deg(int32_t deg_e7);
+float mcu_geo_e8_to_deg(int64_t deg_e8);
+int32_t mcu_geo_deg_to_e7(float deg);
+float mcu_geo_wrap_lon_180(float lon_deg);
+float mcu_geo_wrap_bearing_360(float deg);
+
+/* Return true iff `p` lies inside Earth's WGS84 ECEF shell (~6,250 km to ~6,600 km radius). */
+bool mcu_geo_wgs84_is_ecef_q10(const mcu_geo_ecef_q10_t *p);
+
+/* Pure int64 Q30 + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit division,
+ * <= 10 mm global accuracy for e7 and <= 3 mm for e8). */
+void mcu_geo_wgs84_lla_e7_to_ecef_q10(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_q10_t *out);
+void mcu_geo_wgs84_lla_e8_to_ecef_q10(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_q10_t *out);
+bool mcu_geo_wgs84_ecef_q10_to_lla_e7(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e7_t *out);
+bool mcu_geo_wgs84_ecef_q10_to_lla_e8(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e8_t *out);
+void mcu_geo_wgs84_lla_e7_to_ecef_mm(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_mm_t *out);
+void mcu_geo_wgs84_lla_e8_to_ecef_mm(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_mm_t *out);
+bool mcu_geo_wgs84_ecef_mm_to_lla_e7(const mcu_geo_ecef_mm_t *p, mcu_geo_lla_e7_t *out);
+
+/* Deterministic 2-iteration unit-sphere Bowring R_ned_from_ecef (<= 0.06 arcsec) and local Down
+ * unit vector in ECEF axes.  Return identity / (0, 0, 1) when outside the ECEF shell. */
+void mcu_geo_wgs84_rot_ned_from_ecef_q10(const mcu_geo_ecef_q10_t *anchor, mcu_geo_mat3_t *out);
+void mcu_geo_wgs84_down_ecef_q10(const mcu_geo_ecef_q10_t *p, float out_xyz[3]);
+
+/* Local NED displacement and offset in ECEF Q10 or direct fixed-point LLA e8 coordinates. */
+void mcu_geo_wgs84_ecef_q10_delta_ned_m(const mcu_geo_ecef_q10_t *origin,
+                                        const mcu_geo_ecef_q10_t *p, mcu_geo_ned_t *out);
+void mcu_geo_wgs84_ecef_q10_offset_ned_m(const mcu_geo_ecef_q10_t *origin,
+                                         const mcu_geo_ned_t *ned, mcu_geo_ecef_q10_t *out);
+void mcu_geo_wgs84_lla_e8_delta_ned_m(const mcu_geo_lla_e8_t *origin, const mcu_geo_lla_e8_t *p,
+                                      mcu_geo_ned_t *out);
+void mcu_geo_wgs84_lla_e8_offset_ned_m(const mcu_geo_lla_e8_t *origin, const mcu_geo_ned_t *ned,
+                                       mcu_geo_lla_e8_t *out);
+
+/* Rigid local NED frame transform from `from_origin` to `to_origin` via ECEF. */
+void mcu_geo_wgs84_ned_transform(const mcu_geo_lla_e7_t *from_origin,
+                                 const mcu_geo_lla_e7_t *to_origin,
+                                 mcu_geo_ned_transform_t *out);
+
+/* WGS84 meridional (rm_out) and prime-vertical (rn_out) radii of curvature in metres. */
+void mcu_geo_wgs84_radii_m(float lat_deg, float *rm_out, float *rn_out);
+
+/* WGS84 Somigliana normal gravity with free-air altitude correction (m/s^2). */
+float mcu_geo_wgs84_gravity_mps2(float lat_deg, float hae_m);
+
+/* Great-circle / ellipsoidal normal-section interpolation between ECEF Q10 points at fraction
+ * num / den with linearly interpolated HAE (falls back to linear lerp if non-ECEF). */
+void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
+                                           const mcu_geo_ecef_q10_t *p1, int32_t hae0_mm,
+                                           int32_t hae1_mm, int64_t num, int64_t den,
+                                           mcu_geo_ecef_q10_t *out);
+
+/* WGS84 Andoyer-Lambert surface distance (metres) and cancellation-free initial bearing in
+ * [0, 360) deg (`bearing_deg_out` may be NULL). */
+float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_t lat2_e7,
+                                        int32_t lon2_e7, float *bearing_deg_out);
+
+/* Move from (lat1_e7, lon1_e7) along initial bearing (deg) by `distance_m` on WGS84. */
+void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearing_deg,
+                                  float distance_m, int32_t *lat2_e7_out, int32_t *lon2_e7_out);
+
+/* ---- ISA atmosphere, barometric altitude & compressible airspeed ------------------------- */
+
+#define MCU_GEO_ISA_PRESSURE_PA       101325.0f
+#define MCU_GEO_ISA_TEMP_K            288.15f
+#define MCU_GEO_ISA_LAPSE_K_PER_M     0.0065f
+#define MCU_GEO_ISA_TROPOPAUSE_M      11000.0f
+#define MCU_GEO_ISA_TROPOPAUSE_K      216.65f
+#define MCU_GEO_ISA_TROPOPAUSE_PA     22632.06f
+#define MCU_GEO_ISA_R_AIR             287.05287f
+#define MCU_GEO_ISA_GAMMA_AIR         1.4f
+#define MCU_GEO_ISA_DENSITY_KG_M3     1.22500002f
+#define MCU_GEO_ISA_MIN_STATIC_PA     10000.0f
+#define MCU_GEO_ISA_MAX_STATIC_PA     120000.0f
+#define MCU_GEO_ISA_MIN_STATIC_TEMP_K 180.0f
+#define MCU_GEO_ISA_MAX_STATIC_TEMP_K 350.0f
+
+/* ISA standard atmosphere (troposphere <= 11 km and lower stratosphere > 11 km), zero powf/libm. */
+float mcu_geo_isa_temperature_k(float alt_m);
+float mcu_geo_isa_pressure_pa(float alt_m);
+float mcu_geo_isa_density_ratio(float alt_m);
+
+/* ISA troposphere barometric altitude (m) for `static_pa` referenced to datum `ref_pa`
+ * (< 3 mm worst-case error over 15..125 kPa, zero powf/double), and QNH height offset. */
+float mcu_geo_isa_pressure_to_alt_m(float static_pa, float ref_pa);
+float mcu_geo_isa_qnh_offset_m(float qnh_pa);
+
+/* Dry-air ideal gas density (kg/m^3), falling back to ISA sea-level density on invalid input. */
+float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k);
+
+/* Exact float32 (1 + u)^(2/7) - 1 for u >= 0 without powf/logf or double precision. */
+float mcu_geo_pow_two_sevenths_m1(float u);
+
+/* Compressible subsonic Saint-Venant TAS/IAS (m/s), propagated variance ((m/s)^2), EAS<->TAS,
+ * and dry-air speed of sound (m/s). */
+float mcu_geo_airspeed_tas_mps(float diff_pressure_pa, float static_pressure_pa,
+                               float static_temp_k);
+float mcu_geo_airspeed_ias_mps(float diff_pressure_pa);
+float mcu_geo_airspeed_variance_mps2(float airspeed_mps, float diff_pressure_var_pa2,
+                                     float static_pressure_pa, float static_pressure_var_pa2,
+                                     float static_temp_k, float static_temp_var_k2);
+float mcu_geo_eas_to_tas_mps(float eas_mps, float air_density_kg_m3);
+float mcu_geo_tas_to_eas_mps(float tas_mps, float air_density_kg_m3);
+float mcu_geo_speed_of_sound_mps(float static_temp_k);
+
+/* ---- Pure-integer GNSS / UTC / TAI / GPS-week / civil-date & WMM decimal-year time ------- */
+
+#define MCU_GEO_GNSS_TIME_NONE 0U
+#define MCU_GEO_GNSS_TIME_TAI  1U
+#define MCU_GEO_GNSS_TIME_UTC  2U
+#define MCU_GEO_GNSS_TIME_GPS  3U
+
+/* Proleptic Gregorian civil date <-> days since 1970-01-01 (Howard Hinnant, pure 32-bit div). */
+int64_t mcu_geo_days_from_civil(int32_t year, uint32_t month, uint32_t day);
+void mcu_geo_civil_from_days(int32_t days, int32_t *year_out, uint32_t *month_out,
+                             uint32_t *day_out);
+
+/* UBX/DroneCAN civil UTC and GPS week/iTOW/fTOW -> microseconds since 1970-01-01T00:00:00Z. */
+uint64_t mcu_geo_civil_to_utc_us(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
+                                 uint8_t min, uint8_t sec, int32_t nano);
+uint64_t mcu_geo_gps_to_gps_epoch_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns);
+uint64_t mcu_geo_gps_to_utc_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns,
+                               int8_t gps_utc_leap_s);
+
+/* Convert UBX GPS-UTC leap seconds (e.g. 18) to DroneCAN Fix2 since-1972 convention (e.g. 27). */
+uint8_t mcu_geo_ubx_leap_to_dronecan(int8_t gps_utc_leap_s, bool valid);
+
+/* Normalize DroneCAN gnss_time_us (TAI/UTC/GPS + since-1972 leap seconds) to UTC microseconds. */
+bool mcu_geo_gnss_to_utc_us(uint64_t gnss_time_us, uint8_t time_standard, uint8_t num_leap_seconds,
+                            uint64_t *utc_us_out);
+
+/* Convert Unix UTC microseconds to decimal year clamped to WMM2025 [2025.0, 2030.0]
+ * (returns MCU_GEO_WMM2025_FALLBACK_YEAR when utc_us == 0; zero 64-bit division). */
+float mcu_geo_wmm2025_utc_us_to_decimal_year(uint64_t utc_us);
 
 #ifdef __cplusplus
 }

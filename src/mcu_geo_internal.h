@@ -368,4 +368,15 @@ static inline float mcu_geo_pow2_bias(uint8_t exp_bias)
     return sc.f;
 }
 
+/* Bit-level IEEE-754 float32 finiteness test (zero libm). */
+static inline bool mcu_geo_isfinite(float x)
+{
+    union {
+        float f;
+        uint32_t u;
+    } v;
+    v.f = x;
+    return (v.u & 0x7f800000U) != 0x7f800000U;
+}
+
 #endif /* MCU_GEO_INTERNAL_H */

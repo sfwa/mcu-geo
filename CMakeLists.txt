@@ -165,7 +165,28 @@ add_library(mcu_geo_terrain STATIC
 add_library(mcu_geo::terrain ALIAS mcu_geo_terrain)
 mcu_geo_configure_target(mcu_geo_terrain)
 
-# Full library containing all WMM2025, EGM2008, and MGT1 terrain decoders.
+# Standalone WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics.
+add_library(mcu_geo_wgs84 STATIC
+    src/wgs84.c
+)
+add_library(mcu_geo::wgs84 ALIAS mcu_geo_wgs84)
+mcu_geo_configure_target(mcu_geo_wgs84)
+
+# Standalone ISA atmosphere, barometric altitude / QNH & compressible airspeed.
+add_library(mcu_geo_isa STATIC
+    src/isa.c
+)
+add_library(mcu_geo::isa ALIAS mcu_geo_isa)
+mcu_geo_configure_target(mcu_geo_isa)
+
+# Standalone pure-integer GNSS / UTC / TAI / GPS / civil-date & WMM decimal-year time.
+add_library(mcu_geo_gnss_time STATIC
+    src/gnss_time.c
+)
+add_library(mcu_geo::gnss_time ALIAS mcu_geo_gnss_time)
+mcu_geo_configure_target(mcu_geo_gnss_time)
+
+# Full library containing all WMM2025, EGM2008, MGT1 terrain, WGS84, ISA, and GNSS time modules.
 add_library(mcu_geo STATIC
     src/mcu_geo_mag_elements.c
     src/wmm2025_coarse.c
@@ -176,6 +197,9 @@ add_library(mcu_geo STATIC
     src/egm2008_dct15.c
     src/egm2008_dct32.c
     src/terrain.c
+    src/wgs84.c
+    src/isa.c
+    src/gnss_time.c
 )
 add_library(mcu_geo::mcu_geo ALIAS mcu_geo)
 mcu_geo_configure_target(mcu_geo)
