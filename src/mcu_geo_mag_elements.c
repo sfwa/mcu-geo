@@ -27,8 +27,14 @@ bool mcu_geo_mag_elements_valid(const mcu_geo_mag_t *field, mcu_geo_mag_elements
         return false;
     }
     mcu_geo_mag_elements(field, out);
-    return mcu_geo_isfinite(out->horizontal_nt) &&
-           out->horizontal_nt >= MCU_GEO_WMM2025_BLACKOUT_H_NT;
+    if (!mcu_geo_isfinite(out->horizontal_nt) || !mcu_geo_isfinite(out->total_nt)) {
+        out->horizontal_nt = 0.0f;
+        out->total_nt = 0.0f;
+        out->declination_deg = 0.0f;
+        out->inclination_deg = 0.0f;
+        return false;
+    }
+    return out->horizontal_nt >= MCU_GEO_WMM2025_BLACKOUT_H_NT;
 }
 
 bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, float year)

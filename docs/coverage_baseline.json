@@ -3,7 +3,7 @@
   "project": "sfwa/mcu-geo",
   "suite": "unit",
   "mcdc_enabled": true,
-  "git_commit": "36e08e2",
+  "git_commit": "e9cb20a",
   "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
   "llvm_cov": "Apple LLVM version 21.0.0",
   "primary_config": "no-libm",
@@ -16,8 +16,8 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 3066,
-          "covered": 3066,
+          "count": 3091,
+          "covered": 3091,
           "missed": 0,
           "percent": 100.0
         },
@@ -34,8 +34,8 @@
           "percent": 60.51
         },
         "lines": {
-          "count": 3732,
-          "covered": 3732,
+          "count": 3815,
+          "covered": 3815,
           "missed": 0,
           "percent": 100.0
         },
@@ -326,8 +326,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -344,8 +344,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -416,8 +416,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 441,
-            "covered": 441,
+            "count": 463,
+            "covered": 463,
             "missed": 0,
             "percent": 100.0
           },
@@ -434,8 +434,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 727,
-            "covered": 727,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
@@ -566,8 +566,8 @@
       ],
       "totals": {
         "regions": {
-          "count": 2996,
-          "covered": 2996,
+          "count": 3021,
+          "covered": 3021,
           "missed": 0,
           "percent": 100.0
         },
@@ -584,8 +584,8 @@
           "percent": 61.1
         },
         "lines": {
-          "count": 3667,
-          "covered": 3667,
+          "count": 3750,
+          "covered": 3750,
           "missed": 0,
           "percent": 100.0
         },
@@ -876,8 +876,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -894,8 +894,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -966,8 +966,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 403,
-            "covered": 403,
+            "count": 425,
+            "covered": 425,
             "missed": 0,
             "percent": 100.0
           },
@@ -984,8 +984,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 696,
-            "covered": 696,
+            "count": 773,
+            "covered": 773,
             "missed": 0,
             "percent": 100.0
           },
@@ -1115,8 +1115,8 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 3067,
-          "covered": 3067,
+          "count": 3092,
+          "covered": 3092,
           "missed": 0,
           "percent": 100.0
         },
@@ -1133,8 +1133,8 @@
           "percent": 60.0
         },
         "lines": {
-          "count": 3730,
-          "covered": 3730,
+          "count": 3813,
+          "covered": 3813,
           "missed": 0,
           "percent": 100.0
         },
@@ -1425,8 +1425,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -1443,8 +1443,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -1515,8 +1515,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 441,
-            "covered": 441,
+            "count": 463,
+            "covered": 463,
             "missed": 0,
             "percent": 100.0
           },
@@ -1533,8 +1533,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 727,
-            "covered": 727,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
@@ -1664,8 +1664,8 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 3066,
-          "covered": 3066,
+          "count": 3091,
+          "covered": 3091,
           "missed": 0,
           "percent": 100.0
         },
@@ -1682,8 +1682,8 @@
           "percent": 60.51
         },
         "lines": {
-          "count": 3741,
-          "covered": 3741,
+          "count": 3824,
+          "covered": 3824,
           "missed": 0,
           "percent": 100.0
         },
@@ -1974,8 +1974,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -1992,8 +1992,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -2064,8 +2064,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 441,
-            "covered": 441,
+            "count": 463,
+            "covered": 463,
             "missed": 0,
             "percent": 100.0
           },
@@ -2082,8 +2082,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 727,
-            "covered": 727,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
@@ -2213,8 +2213,8 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 3068,
-          "covered": 3068,
+          "count": 3093,
+          "covered": 3093,
           "missed": 0,
           "percent": 100.0
         },
@@ -2231,8 +2231,8 @@
           "percent": 60.51
         },
         "lines": {
-          "count": 3735,
-          "covered": 3735,
+          "count": 3818,
+          "covered": 3818,
           "missed": 0,
           "percent": 100.0
         },
@@ -2523,8 +2523,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -2541,8 +2541,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -2613,8 +2613,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 441,
-            "covered": 441,
+            "count": 463,
+            "covered": 463,
             "missed": 0,
             "percent": 100.0
           },
@@ -2631,8 +2631,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 727,
-            "covered": 727,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
@@ -2762,8 +2762,8 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 3068,
-          "covered": 3068,
+          "count": 3093,
+          "covered": 3093,
           "missed": 0,
           "percent": 100.0
         },
@@ -2780,8 +2780,8 @@
           "percent": 60.51
         },
         "lines": {
-          "count": 3737,
-          "covered": 3737,
+          "count": 3820,
+          "covered": 3820,
           "missed": 0,
           "percent": 100.0
         },
@@ -3072,8 +3072,8 @@
         {
           "file": "src/mcu_geo_mag_elements.c",
           "regions": {
-            "count": 46,
-            "covered": 46,
+            "count": 49,
+            "covered": 49,
             "missed": 0,
             "percent": 100.0
           },
@@ -3090,8 +3090,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 36,
-            "covered": 36,
+            "count": 42,
+            "covered": 42,
             "missed": 0,
             "percent": 100.0
           },
@@ -3162,8 +3162,8 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 441,
-            "covered": 441,
+            "count": 463,
+            "covered": 463,
             "missed": 0,
             "percent": 100.0
           },
@@ -3180,8 +3180,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 727,
-            "covered": 727,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
