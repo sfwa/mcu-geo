@@ -333,6 +333,29 @@ def parse_functions_report(text: str) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
+def _parse_mcdc_record(rec: Any, rel: str) -> tuple[tuple[int, int, int, int], list[bool]]:
+    """Parse an llvm-cov JSON mcdc_records entry across LLVM 18-20 (7-field) and LLVM 21+ (10-field) formats."""
+    if not isinstance(rec, list) or len(rec) not in (7, 10):
+        got_len = len(rec) if isinstance(rec, list) else "n/a"
+        raise RuntimeError(
+            f"Unsupported llvm-cov mcdc_records entry in {rel} "
+            f"(expected 7- or 10-element list, got {type(rec).__name__} len={got_len}): {rec!r}"
+        )
+    coords = rec[:4]
+    region_kind = rec[-2]
+    conds = rec[-1]
+    if (
+        not all(isinstance(v, int) and not isinstance(v, bool) for v in coords)
+        or not isinstance(region_kind, int)
+        or isinstance(region_kind, bool)
+        or region_kind != 5
+        or not isinstance(conds, list)
+        or not all(isinstance(c, bool) for c in conds)
+    ):
+        raise RuntimeError(f"Unsupported llvm-cov mcdc_records entry layout in {rel}: {rec!r}")
+    return (coords[0], coords[1], coords[2], coords[3]), list(conds)
+
+
 def summarize_mcdc_decisions(decisions: list[dict[str, Any]]) -> dict[str, int]:
     total = len(decisions)
     fully_covered = sum(1 for d in decisions if d["missed"] == 0)
@@ -558,33 +581,49 @@ def run_config(
         active_abs_paths.append(fentry["filename"])
 
         file_decisions: list[dict[str, Any]] = []
-        if mcdc and "mcdc_records" in fentry:
-            dedup: dict[tuple[int, int, int, int], list[bool]] = {}
-            for rec in fentry["mcdc_records"]:
-                if not isinstance(rec, list) or len(rec) < 10 or not isinstance(rec[-1], list):
-                    continue
-                key = (int(rec[0]), int(rec[1]), int(rec[2]), int(rec[3]))
-                conds = [bool(c) for c in rec[-1]]
-                if key not in dedup:
-                    dedup[key] = conds
-                elif len(dedup[key]) == len(conds):
-                    dedup[key] = [a or b for a, b in zip(dedup[key], conds)]
-            for (ls, cs, le, ce), conds in sorted(dedup.items()):
-                cov_n = sum(1 for b in conds if b)
-                file_decisions.append(
-                    {
-                        "file": rel,
-                        "start_line": ls,
-                        "start_col": cs,
-                        "end_line": le,
-                        "end_col": ce,
-                        "conditions": len(conds),
-                        "covered": cov_n,
-                        "missed": len(conds) - cov_n,
-                        "condition_covered": conds,
-                        "expression": extract_source_snippet(rel, ls, cs, le, ce, src_cache),
-                    }
-                )
+        if mcdc:
+            raw_mcdc_records = fentry.get("mcdc_records")
+            mcdc_cond_count = int(fs.get("mcdc", {}).get("count", 0))
+            if raw_mcdc_records is None:
+                if mcdc_cond_count > 0:
+                    raise RuntimeError(
+                        f"llvm-cov reported {mcdc_cond_count} MC/DC conditions in {rel} "
+                        "but exported no 'mcdc_records' field"
+                    )
+            else:
+                if not isinstance(raw_mcdc_records, list):
+                    raise RuntimeError(
+                        f"Unsupported llvm-cov 'mcdc_records' container in {rel}: "
+                        f"expected list, got {type(raw_mcdc_records).__name__}"
+                    )
+                dedup: dict[tuple[int, int, int, int], list[bool]] = {}
+                for rec in raw_mcdc_records:
+                    key, conds = _parse_mcdc_record(rec, rel)
+                    if key not in dedup:
+                        dedup[key] = conds
+                    elif len(dedup[key]) == len(conds):
+                        dedup[key] = [a or b for a, b in zip(dedup[key], conds)]
+                for (ls, cs, le, ce), conds in sorted(dedup.items()):
+                    cov_n = sum(1 for b in conds if b)
+                    file_decisions.append(
+                        {
+                            "file": rel,
+                            "start_line": ls,
+                            "start_col": cs,
+                            "end_line": le,
+                            "end_col": ce,
+                            "conditions": len(conds),
+                            "covered": cov_n,
+                            "missed": len(conds) - cov_n,
+                            "condition_covered": conds,
+                            "expression": extract_source_snippet(rel, ls, cs, le, ce, src_cache),
+                        }
+                    )
+                if mcdc_cond_count > 0 and sum(d["conditions"] for d in file_decisions) == 0:
+                    raise RuntimeError(
+                        f"llvm-cov reported {mcdc_cond_count} MC/DC conditions in {rel} "
+                        "but 'mcdc_records' contained no decision conditions"
+                    )
         mcdc_decisions.extend(file_decisions)
 
         files_summary.append(
@@ -947,13 +986,22 @@ def check_against_baseline(current: dict[str, Any], baseline_path: Path) -> bool
             )
         base_configs = baseline.get("configs", {})
     ok = True
+    if baseline.get("mcdc_enabled") and not current.get("mcdc_enabled"):
+        print(
+            "ERROR: Baseline requires MC/DC coverage (mcdc_enabled=true), "
+            "but current run disabled MC/DC instrumentation (--no-mcdc).",
+            file=sys.stderr,
+        )
+        ok = False
     print(f"\nBaseline comparison against {baseline_path}:")
     print(f"{'Config':18s} | {'Metric':9s} | {'Baseline':>18s} | {'Current':>18s} | {'Delta':>10s}")
     print("-" * 85)
+    compared_configs = 0
     for name, cfg in current["configs"].items():
         if name not in base_configs:
             print(f"{name:18s} | (not in baseline)")
             continue
+        compared_configs += 1
         b_totals = base_configs[name]["totals"]
         c_totals = cfg["totals"]
         for key in ("regions", "functions", "lines", "branches", "mcdc"):
@@ -961,8 +1009,13 @@ def check_against_baseline(current: dict[str, Any], baseline_path: Path) -> bool
             cm = c_totals[key]
             bp = bm["percent"]
             cp = cm["percent"]
-            if bp is None or cp is None:
+            if bp is None and cp is None:
                 delta_str = "n/a"
+            elif bp is None:
+                delta_str = "new"
+            elif cp is None:
+                ok = False
+                delta_str = "MISSING"
             else:
                 delta = cp - bp
                 delta_str = f"{delta:+.2f}%"
@@ -970,6 +1023,12 @@ def check_against_baseline(current: dict[str, Any], baseline_path: Path) -> bool
                     ok = False
                     delta_str += " REGR"
             print(f"{name:18s} | {key:9s} | {_fmt_compact(bm):>18s} | {_fmt_compact(cm):>18s} | {delta_str:>10s}")
+    if compared_configs == 0:
+        print(
+            f"ERROR: None of the run configs ({', '.join(current['configs'])}) exist in baseline {baseline_path}.",
+            file=sys.stderr,
+        )
+        ok = False
     return ok
 
 
@@ -1213,7 +1272,7 @@ def main() -> int:
     exit_code = 0
     if args.check_baseline is not None:
         if not check_against_baseline(summary, args.check_baseline):
-            print("\nERROR: Coverage regressed below baseline.", file=sys.stderr)
+            print("\nERROR: Coverage baseline check failed.", file=sys.stderr)
             exit_code = 1
 
     thresholds = (

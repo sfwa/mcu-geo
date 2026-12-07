@@ -13,10 +13,7 @@ void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float yea
     lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
     lon_deg = mcu_geo_wrap_lon_360(lon_deg);
     float ct = mcu_geo_sin_deg(lat_deg);
-    float st = mcu_geo_cos_deg(lat_deg);
-    if (st < 0.0f) {
-        st = 0.0f;
-    }
+    float st = mcu_geo_cos_lat_deg(lat_deg);
     float s1 = mcu_geo_sin_deg(lon_deg);
     float c1 = mcu_geo_cos_deg(lon_deg);
 

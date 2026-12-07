@@ -11,7 +11,7 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
     lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
     lon_deg = mcu_geo_wrap_lon_360(lon_deg);
     float x = mcu_geo_sin_deg(lat_deg);
-    float s = mcu_geo_cos_deg(lat_deg);
+    float s = mcu_geo_cos_lat_deg(lat_deg);
     float s1 = mcu_geo_sin_deg(lon_deg);
     float c1 = mcu_geo_cos_deg(lon_deg);
 

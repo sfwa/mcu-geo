@@ -3,7 +3,7 @@
   "project": "sfwa/mcu-geo",
   "suite": "unit",
   "mcdc_enabled": true,
-  "git_commit": "d94b669",
+  "git_commit": "443d63b",
   "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
   "llvm_cov": "Apple LLVM version 21.0.0",
   "primary_config": "no-libm",
@@ -22,26 +22,26 @@
           "percent": 100.0
         },
         "functions": {
-          "count": 88,
-          "covered": 88,
+          "count": 89,
+          "covered": 89,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 238,
-          "covered": 146,
-          "missed": 92,
-          "percent": 61.34
+          "count": 247,
+          "covered": 150,
+          "missed": 97,
+          "percent": 60.73
         },
         "lines": {
-          "count": 2607,
-          "covered": 2607,
+          "count": 2605,
+          "covered": 2605,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1224,
-          "covered": 1224,
+          "count": 1222,
+          "covered": 1222,
           "missed": 0,
           "percent": 100.0
         },
@@ -191,32 +191,32 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 100,
-            "covered": 100,
+            "count": 104,
+            "covered": 104,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 18,
-            "covered": 18,
+            "count": 19,
+            "covered": 19,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 162,
-            "covered": 70,
-            "missed": 92,
-            "percent": 43.21
+            "count": 171,
+            "covered": 74,
+            "missed": 97,
+            "percent": 43.27
           },
           "lines": {
-            "count": 174,
-            "covered": 174,
+            "count": 178,
+            "covered": 178,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 58,
-            "covered": 58,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -326,8 +326,8 @@
         {
           "file": "src/wmm2025_bitpack_impl.h",
           "regions": {
-            "count": 40,
-            "covered": 40,
+            "count": 38,
+            "covered": 38,
             "missed": 0,
             "percent": 100.0
           },
@@ -344,14 +344,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 103,
-            "covered": 103,
+            "count": 100,
+            "covered": 100,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 24,
-            "covered": 24,
+            "count": 22,
+            "covered": 22,
             "missed": 0,
             "percent": 100.0
           },
@@ -371,8 +371,8 @@
         {
           "file": "src/wmm2025_coarse.c",
           "regions": {
-            "count": 30,
-            "covered": 30,
+            "count": 28,
+            "covered": 28,
             "missed": 0,
             "percent": 100.0
           },
@@ -389,14 +389,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 79,
-            "covered": 79,
+            "count": 76,
+            "covered": 76,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 22,
-            "covered": 22,
+            "count": 20,
+            "covered": 20,
             "missed": 0,
             "percent": 100.0
           },
@@ -437,26 +437,26 @@
           "percent": 100.0
         },
         "functions": {
-          "count": 86,
-          "covered": 86,
+          "count": 87,
+          "covered": 87,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 220,
-          "covered": 137,
-          "missed": 83,
-          "percent": 62.27
+          "count": 229,
+          "covered": 141,
+          "missed": 88,
+          "percent": 61.57
         },
         "lines": {
-          "count": 2573,
-          "covered": 2573,
+          "count": 2571,
+          "covered": 2571,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1202,
-          "covered": 1202,
+          "count": 1200,
+          "covered": 1200,
           "missed": 0,
           "percent": 100.0
         },
@@ -606,32 +606,32 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 68,
-            "covered": 68,
+            "count": 72,
+            "covered": 72,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 16,
-            "covered": 16,
+            "count": 17,
+            "covered": 17,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 144,
-            "covered": 61,
-            "missed": 83,
-            "percent": 42.36
+            "count": 153,
+            "covered": 65,
+            "missed": 88,
+            "percent": 42.48
           },
           "lines": {
-            "count": 140,
-            "covered": 140,
+            "count": 144,
+            "covered": 144,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 36,
-            "covered": 36,
+            "count": 38,
+            "covered": 38,
             "missed": 0,
             "percent": 100.0
           },
@@ -741,8 +741,8 @@
         {
           "file": "src/wmm2025_bitpack_impl.h",
           "regions": {
-            "count": 40,
-            "covered": 40,
+            "count": 38,
+            "covered": 38,
             "missed": 0,
             "percent": 100.0
           },
@@ -759,14 +759,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 103,
-            "covered": 103,
+            "count": 100,
+            "covered": 100,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 24,
-            "covered": 24,
+            "count": 22,
+            "covered": 22,
             "missed": 0,
             "percent": 100.0
           },
@@ -786,8 +786,8 @@
         {
           "file": "src/wmm2025_coarse.c",
           "regions": {
-            "count": 30,
-            "covered": 30,
+            "count": 28,
+            "covered": 28,
             "missed": 0,
             "percent": 100.0
           },
@@ -804,14 +804,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 79,
-            "covered": 79,
+            "count": 76,
+            "covered": 76,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 22,
-            "covered": 22,
+            "count": 20,
+            "covered": 20,
             "missed": 0,
             "percent": 100.0
           },
@@ -851,26 +851,26 @@
           "percent": 100.0
         },
         "functions": {
-          "count": 88,
-          "covered": 88,
+          "count": 89,
+          "covered": 89,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 238,
-          "covered": 144,
-          "missed": 94,
-          "percent": 60.5
+          "count": 247,
+          "covered": 148,
+          "missed": 99,
+          "percent": 59.92
         },
         "lines": {
-          "count": 2605,
-          "covered": 2605,
+          "count": 2603,
+          "covered": 2603,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1224,
-          "covered": 1224,
+          "count": 1222,
+          "covered": 1222,
           "missed": 0,
           "percent": 100.0
         },
@@ -1020,32 +1020,32 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 100,
-            "covered": 100,
+            "count": 104,
+            "covered": 104,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 18,
-            "covered": 18,
+            "count": 19,
+            "covered": 19,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 162,
-            "covered": 68,
-            "missed": 94,
-            "percent": 41.98
+            "count": 171,
+            "covered": 72,
+            "missed": 99,
+            "percent": 42.11
           },
           "lines": {
-            "count": 175,
-            "covered": 175,
+            "count": 179,
+            "covered": 179,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 58,
-            "covered": 58,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -1155,8 +1155,8 @@
         {
           "file": "src/wmm2025_bitpack_impl.h",
           "regions": {
-            "count": 41,
-            "covered": 41,
+            "count": 39,
+            "covered": 39,
             "missed": 0,
             "percent": 100.0
           },
@@ -1173,14 +1173,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 100,
-            "covered": 100,
+            "count": 97,
+            "covered": 97,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 24,
-            "covered": 24,
+            "count": 22,
+            "covered": 22,
             "missed": 0,
             "percent": 100.0
           },
@@ -1200,8 +1200,8 @@
         {
           "file": "src/wmm2025_coarse.c",
           "regions": {
-            "count": 30,
-            "covered": 30,
+            "count": 28,
+            "covered": 28,
             "missed": 0,
             "percent": 100.0
           },
@@ -1218,14 +1218,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 79,
-            "covered": 79,
+            "count": 76,
+            "covered": 76,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 22,
-            "covered": 22,
+            "count": 20,
+            "covered": 20,
             "missed": 0,
             "percent": 100.0
           },
@@ -1265,26 +1265,26 @@
           "percent": 100.0
         },
         "functions": {
-          "count": 88,
-          "covered": 88,
+          "count": 89,
+          "covered": 89,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 238,
-          "covered": 146,
-          "missed": 92,
-          "percent": 61.34
+          "count": 247,
+          "covered": 150,
+          "missed": 97,
+          "percent": 60.73
         },
         "lines": {
-          "count": 2616,
-          "covered": 2616,
+          "count": 2614,
+          "covered": 2614,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1224,
-          "covered": 1224,
+          "count": 1222,
+          "covered": 1222,
           "missed": 0,
           "percent": 100.0
         },
@@ -1434,32 +1434,446 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
+            "count": 104,
+            "covered": 104,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 19,
+            "covered": 19,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 171,
+            "covered": 74,
+            "missed": 97,
+            "percent": 43.27
+          },
+          "lines": {
+            "count": 187,
+            "covered": 187,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 60,
+            "covered": 60,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 6,
+            "covered": 6,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc_decisions": {
+            "total": 3,
+            "fully_covered": 3,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/mcu_geo_mag_elements.c",
+          "regions": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
+            "count": 10,
+            "covered": 10,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc_decisions": {
+            "total": 0,
+            "fully_covered": 0,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/terrain.c",
+          "regions": {
+            "count": 1875,
+            "covered": 1875,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 60,
+            "covered": 60,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 60,
+            "covered": 60,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
+            "count": 1981,
+            "covered": 1981,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 1022,
+            "covered": 1022,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 191,
+            "covered": 191,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc_decisions": {
+            "total": 81,
+            "fully_covered": 81,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/wmm2025_bitpack_impl.h",
+          "regions": {
+            "count": 38,
+            "covered": 38,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 2,
+            "covered": 2,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 4,
+            "covered": 4,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
             "count": 100,
             "covered": 100,
             "missed": 0,
             "percent": 100.0
           },
+          "branches": {
+            "count": 22,
+            "covered": 22,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc_decisions": {
+            "total": 0,
+            "fully_covered": 0,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/wmm2025_coarse.c",
+          "regions": {
+            "count": 28,
+            "covered": 28,
+            "missed": 0,
+            "percent": 100.0
+          },
           "functions": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
+            "count": 76,
+            "covered": 76,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 20,
+            "covered": 20,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc_decisions": {
+            "total": 0,
+            "fully_covered": 0,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        }
+      ],
+      "mcdc_decisions_summary": {
+        "total": 88,
+        "fully_covered": 88,
+        "partially_covered": 0,
+        "uncovered": 0
+      }
+    },
+    "no-libm-wmm-lut": {
+      "description": "Zero-libm + WMM2025 Schmidt normalization flash LUT (WMM_NORM_LUT=1)",
+      "defines": [
+        "-DMCU_GEO_NO_LIBM=1",
+        "-DMCU_GEO_WMM_NORM_LUT=1"
+      ],
+      "ldflags": [],
+      "totals": {
+        "regions": {
+          "count": 2259,
+          "covered": 2259,
+          "missed": 0,
+          "percent": 100.0
+        },
+        "functions": {
+          "count": 89,
+          "covered": 89,
+          "missed": 0,
+          "percent": 100.0
+        },
+        "instantiations": {
+          "count": 247,
+          "covered": 150,
+          "missed": 97,
+          "percent": 60.73
+        },
+        "lines": {
+          "count": 2608,
+          "covered": 2608,
+          "missed": 0,
+          "percent": 100.0
+        },
+        "branches": {
+          "count": 1222,
+          "covered": 1222,
+          "missed": 0,
+          "percent": 100.0
+        },
+        "mcdc": {
+          "count": 206,
+          "covered": 206,
+          "missed": 0,
+          "percent": 100.0
+        }
+      },
+      "files": [
+        {
+          "file": "src/egm2008_dct_impl.h",
+          "regions": {
+            "count": 165,
+            "covered": 165,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 4,
+            "covered": 4,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 8,
+            "covered": 8,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
+            "count": 174,
+            "covered": 174,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 72,
+            "covered": 72,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 9,
+            "covered": 9,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc_decisions": {
+            "total": 4,
+            "fully_covered": 4,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/egm2008_sh.c",
+          "regions": {
+            "count": 28,
+            "covered": 28,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "lines": {
+            "count": 62,
+            "covered": 62,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 20,
+            "covered": 20,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc_decisions": {
+            "total": 0,
+            "fully_covered": 0,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/egm2008_tiny.c",
+          "regions": {
             "count": 18,
             "covered": 18,
             "missed": 0,
             "percent": 100.0
           },
+          "functions": {
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
+          },
           "instantiations": {
-            "count": 162,
-            "covered": 70,
-            "missed": 92,
-            "percent": 43.21
+            "count": 1,
+            "covered": 1,
+            "missed": 0,
+            "percent": 100.0
           },
           "lines": {
-            "count": 183,
-            "covered": 183,
+            "count": 24,
+            "covered": 24,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 58,
-            "covered": 58,
+            "count": 6,
+            "covered": 6,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "mcdc": {
+            "count": 0,
+            "covered": 0,
+            "missed": 0,
+            "percent": null
+          },
+          "mcdc_decisions": {
+            "total": 0,
+            "fully_covered": 0,
+            "partially_covered": 0,
+            "uncovered": 0
+          }
+        },
+        {
+          "file": "src/mcu_geo_internal.h",
+          "regions": {
+            "count": 104,
+            "covered": 104,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "functions": {
+            "count": 19,
+            "covered": 19,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "instantiations": {
+            "count": 171,
+            "covered": 74,
+            "missed": 97,
+            "percent": 43.27
+          },
+          "lines": {
+            "count": 178,
+            "covered": 178,
+            "missed": 0,
+            "percent": 100.0
+          },
+          "branches": {
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -1593,8 +2007,8 @@
             "percent": 100.0
           },
           "branches": {
-            "count": 24,
-            "covered": 24,
+            "count": 22,
+            "covered": 22,
             "missed": 0,
             "percent": 100.0
           },
@@ -1614,8 +2028,8 @@
         {
           "file": "src/wmm2025_coarse.c",
           "regions": {
-            "count": 30,
-            "covered": 30,
+            "count": 28,
+            "covered": 28,
             "missed": 0,
             "percent": 100.0
           },
@@ -1632,14 +2046,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 79,
-            "covered": 79,
+            "count": 76,
+            "covered": 76,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 22,
-            "covered": 22,
+            "count": 20,
+            "covered": 20,
             "missed": 0,
             "percent": 100.0
           },
@@ -1664,11 +2078,11 @@
         "uncovered": 0
       }
     },
-    "no-libm-wmm-lut": {
-      "description": "Zero-libm + WMM2025 Schmidt normalization flash LUT (WMM_NORM_LUT=1)",
+    "no-libm-soft-ctz": {
+      "description": "Zero-libm + portable bit-loop ctz32 (NO_BUILTIN_CTZ=1 / Cortex-M0+ path)",
       "defines": [
         "-DMCU_GEO_NO_LIBM=1",
-        "-DMCU_GEO_WMM_NORM_LUT=1"
+        "-DMCU_GEO_NO_BUILTIN_CTZ=1"
       ],
       "ldflags": [],
       "totals": {
@@ -1679,16 +2093,16 @@
           "percent": 100.0
         },
         "functions": {
-          "count": 88,
-          "covered": 88,
+          "count": 89,
+          "covered": 89,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 238,
-          "covered": 146,
-          "missed": 92,
-          "percent": 61.34
+          "count": 247,
+          "covered": 150,
+          "missed": 97,
+          "percent": 60.73
         },
         "lines": {
           "count": 2610,
@@ -1848,32 +2262,32 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 100,
-            "covered": 100,
+            "count": 106,
+            "covered": 106,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 18,
-            "covered": 18,
+            "count": 19,
+            "covered": 19,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 162,
-            "covered": 70,
-            "missed": 92,
-            "percent": 43.21
+            "count": 171,
+            "covered": 74,
+            "missed": 97,
+            "percent": 43.27
           },
           "lines": {
-            "count": 174,
-            "covered": 174,
+            "count": 183,
+            "covered": 183,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 58,
-            "covered": 58,
+            "count": 62,
+            "covered": 62,
             "missed": 0,
             "percent": 100.0
           },
@@ -1983,8 +2397,8 @@
         {
           "file": "src/wmm2025_bitpack_impl.h",
           "regions": {
-            "count": 42,
-            "covered": 42,
+            "count": 38,
+            "covered": 38,
             "missed": 0,
             "percent": 100.0
           },
@@ -2001,53 +2415,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 106,
-            "covered": 106,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 24,
-            "covered": 24,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc_decisions": {
-            "total": 0,
-            "fully_covered": 0,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/wmm2025_coarse.c",
-          "regions": {
-            "count": 30,
-            "covered": 30,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 79,
-            "covered": 79,
+            "count": 100,
+            "covered": 100,
             "missed": 0,
             "percent": 100.0
           },
@@ -2069,108 +2438,9 @@
             "partially_covered": 0,
             "uncovered": 0
           }
-        }
-      ],
-      "mcdc_decisions_summary": {
-        "total": 88,
-        "fully_covered": 88,
-        "partially_covered": 0,
-        "uncovered": 0
-      }
-    },
-    "no-libm-soft-ctz": {
-      "description": "Zero-libm + portable bit-loop ctz32 (NO_BUILTIN_CTZ=1 / Cortex-M0+ path)",
-      "defines": [
-        "-DMCU_GEO_NO_LIBM=1",
-        "-DMCU_GEO_NO_BUILTIN_CTZ=1"
-      ],
-      "ldflags": [],
-      "totals": {
-        "regions": {
-          "count": 2259,
-          "covered": 2259,
-          "missed": 0,
-          "percent": 100.0
-        },
-        "functions": {
-          "count": 88,
-          "covered": 88,
-          "missed": 0,
-          "percent": 100.0
-        },
-        "instantiations": {
-          "count": 238,
-          "covered": 146,
-          "missed": 92,
-          "percent": 61.34
-        },
-        "lines": {
-          "count": 2612,
-          "covered": 2612,
-          "missed": 0,
-          "percent": 100.0
-        },
-        "branches": {
-          "count": 1226,
-          "covered": 1226,
-          "missed": 0,
-          "percent": 100.0
-        },
-        "mcdc": {
-          "count": 206,
-          "covered": 206,
-          "missed": 0,
-          "percent": 100.0
-        }
-      },
-      "files": [
-        {
-          "file": "src/egm2008_dct_impl.h",
-          "regions": {
-            "count": 165,
-            "covered": 165,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 4,
-            "covered": 4,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 8,
-            "covered": 8,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 174,
-            "covered": 174,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 72,
-            "covered": 72,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 9,
-            "covered": 9,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc_decisions": {
-            "total": 4,
-            "fully_covered": 4,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
         },
         {
-          "file": "src/egm2008_sh.c",
+          "file": "src/wmm2025_coarse.c",
           "regions": {
             "count": 28,
             "covered": 28,
@@ -2190,284 +2460,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 62,
-            "covered": 62,
+            "count": 76,
+            "covered": 76,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
             "count": 20,
             "covered": 20,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc_decisions": {
-            "total": 0,
-            "fully_covered": 0,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/egm2008_tiny.c",
-          "regions": {
-            "count": 18,
-            "covered": 18,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 24,
-            "covered": 24,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 6,
-            "covered": 6,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc_decisions": {
-            "total": 0,
-            "fully_covered": 0,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/mcu_geo_internal.h",
-          "regions": {
-            "count": 102,
-            "covered": 102,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 18,
-            "covered": 18,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 162,
-            "covered": 70,
-            "missed": 92,
-            "percent": 43.21
-          },
-          "lines": {
-            "count": 179,
-            "covered": 179,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 60,
-            "covered": 60,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 6,
-            "covered": 6,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc_decisions": {
-            "total": 3,
-            "fully_covered": 3,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/mcu_geo_mag_elements.c",
-          "regions": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 10,
-            "covered": 10,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc_decisions": {
-            "total": 0,
-            "fully_covered": 0,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/terrain.c",
-          "regions": {
-            "count": 1875,
-            "covered": 1875,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 60,
-            "covered": 60,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 60,
-            "covered": 60,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 1981,
-            "covered": 1981,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 1022,
-            "covered": 1022,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 191,
-            "covered": 191,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc_decisions": {
-            "total": 81,
-            "fully_covered": 81,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/wmm2025_bitpack_impl.h",
-          "regions": {
-            "count": 40,
-            "covered": 40,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 2,
-            "covered": 2,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 4,
-            "covered": 4,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 103,
-            "covered": 103,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 24,
-            "covered": 24,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "mcdc": {
-            "count": 0,
-            "covered": 0,
-            "missed": 0,
-            "percent": null
-          },
-          "mcdc_decisions": {
-            "total": 0,
-            "fully_covered": 0,
-            "partially_covered": 0,
-            "uncovered": 0
-          }
-        },
-        {
-          "file": "src/wmm2025_coarse.c",
-          "regions": {
-            "count": 30,
-            "covered": 30,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "functions": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "instantiations": {
-            "count": 1,
-            "covered": 1,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "lines": {
-            "count": 79,
-            "covered": 79,
-            "missed": 0,
-            "percent": 100.0
-          },
-          "branches": {
-            "count": 22,
-            "covered": 22,
             "missed": 0,
             "percent": 100.0
           },

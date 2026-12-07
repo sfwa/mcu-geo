@@ -141,6 +141,14 @@ static inline float mcu_geo_atan2_deg(float y, float x)
 
 #endif /* MCU_GEO_NO_LIBM */
 
+/* Non-negative cos(lat_deg) for lat_deg in [-90, 90]; exact +0.0f at both poles
+ * regardless of libm rounding or FMA contraction. */
+static inline float mcu_geo_cos_lat_deg(float lat_deg)
+{
+    float alat = lat_deg < 0.0f ? -lat_deg : lat_deg;
+    return mcu_geo_sin_deg(90.0f - alat);
+}
+
 /* ---- Angle clamping and exact longitude reduction ---------------------------------------- */
 
 static inline float mcu_geo_clamp_lat(float lat_deg, float lim)

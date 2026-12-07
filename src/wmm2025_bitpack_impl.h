@@ -45,10 +45,7 @@ void WMM_FUNC_NAME(float lat_deg, float lon_deg, float alt_m, float year, mcu_ge
     lon_deg = mcu_geo_wrap_lon_360(lon_deg);
 
     float slat = mcu_geo_sin_deg(lat_deg);
-    float clat = mcu_geo_cos_deg(lat_deg);
-    if (clat < 0.0f) {
-        clat = 0.0f;
-    }
+    float clat = mcu_geo_cos_lat_deg(lat_deg);
     float e2 = 0.00669437999f;
     float rn = 6378137.0f / mcu_geo_sqrtf(1.0f - e2 * slat * slat);
     float pe = (rn + alt_m) * clat;
