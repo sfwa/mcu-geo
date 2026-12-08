@@ -1,10 +1,20 @@
 cmake_minimum_required(VERSION 3.16)
-project(mcu_geo VERSION 0.1.0 LANGUAGES C)
 
+# The version is written once, in include/mcu_geo.h.
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/ReadVersion.cmake)
+read_version(${CMAKE_CURRENT_LIST_DIR}/include/mcu_geo.h MCU_GEO mcu_geo_version mcu_geo_version_prerelease)
+project(mcu_geo VERSION ${mcu_geo_version} LANGUAGES C)
+
+set(_mcu_geo_standalone OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_mcu_geo_standalone ON)
+endif()
 set(_mcu_geo_default_build_tests OFF)
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
+if(_mcu_geo_standalone AND NOT CMAKE_CROSSCOMPILING)
     set(_mcu_geo_default_build_tests ON)
 endif()
+
+include(GNUInstallDirs)
 
 option(MCU_GEO_NO_LIBM "Build without libm/libc math dependencies" ON)
 option(MCU_GEO_NO_HW_SQRT "Use software Newton-Raphson sqrtf instead of hardware sqrt" OFF)
@@ -12,6 +22,7 @@ option(MCU_GEO_FAST_UNALIGNED_LE "Allow unaligned 32-bit bitstream loads on litt
 option(MCU_GEO_WMM_NORM_LUT "Precompute WMM2025 Schmidt normalization sqrt LUT in flash" OFF)
 option(MCU_GEO_NO_BUILTIN_CTZ "Use portable software bit-loop ctz32 instead of __builtin_ctz" OFF)
 option(MCU_GEO_BUILD_TESTS "Build mcu-geo C unit tests (and CMake coverage target)" "${_mcu_geo_default_build_tests}")
+option(MCU_GEO_INSTALL "Generate install rules and a mcu_geo CMake package" "${_mcu_geo_standalone}")
 option(MCU_GEO_ENABLE_TEST_HOOKS "Expose internal defensive-guard test hooks for coverage verification" OFF)
 option(MCU_GEO_COVERAGE "Enable Clang source-based code coverage (including MC/DC)" OFF)
 option(MCU_GEO_COVERAGE_MCDC "Enable MC/DC instrumentation (-fcoverage-mcdc) when MCU_GEO_COVERAGE=ON" ON)
@@ -117,7 +128,7 @@ function(mcu_geo_configure_target target)
     target_compile_features(${target} PRIVATE c_std_11)
     target_include_directories(${target} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
     target_compile_definitions(${target} PRIVATE
         MCU_GEO_NO_LIBM=$<IF:$<BOOL:${MCU_GEO_NO_LIBM}>,1,0>
@@ -157,6 +168,7 @@ add_library(mcu_geo_nav STATIC
     src/egm2008_dct15.c
 )
 add_library(mcu_geo::nav ALIAS mcu_geo_nav)
+set_target_properties(mcu_geo_nav PROPERTIES EXPORT_NAME nav)
 mcu_geo_configure_target(mcu_geo_nav)
 
 # Standalone MGT1 compressed WGS84 HAE terrain elevation decoder.
@@ -164,6 +176,7 @@ add_library(mcu_geo_terrain STATIC
     src/terrain.c
 )
 add_library(mcu_geo::terrain ALIAS mcu_geo_terrain)
+set_target_properties(mcu_geo_terrain PROPERTIES EXPORT_NAME terrain)
 mcu_geo_configure_target(mcu_geo_terrain)
 
 # Standalone WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics.
@@ -171,6 +184,7 @@ add_library(mcu_geo_wgs84 STATIC
     src/wgs84.c
 )
 add_library(mcu_geo::wgs84 ALIAS mcu_geo_wgs84)
+set_target_properties(mcu_geo_wgs84 PROPERTIES EXPORT_NAME wgs84)
 mcu_geo_configure_target(mcu_geo_wgs84)
 
 # Standalone ISA atmosphere, barometric altitude / QNH & compressible airspeed.
@@ -178,6 +192,7 @@ add_library(mcu_geo_isa STATIC
     src/isa.c
 )
 add_library(mcu_geo::isa ALIAS mcu_geo_isa)
+set_target_properties(mcu_geo_isa PROPERTIES EXPORT_NAME isa)
 mcu_geo_configure_target(mcu_geo_isa)
 
 # Standalone pure-integer GNSS / UTC / TAI / GPS / civil-date & WMM decimal-year time.
@@ -185,6 +200,7 @@ add_library(mcu_geo_gnss_time STATIC
     src/gnss_time.c
 )
 add_library(mcu_geo::gnss_time ALIAS mcu_geo_gnss_time)
+set_target_properties(mcu_geo_gnss_time PROPERTIES EXPORT_NAME gnss_time)
 mcu_geo_configure_target(mcu_geo_gnss_time)
 
 # Full library containing all WMM2025, EGM2008, MGT1 terrain, WGS84, ISA, and GNSS time modules.
@@ -204,6 +220,53 @@ add_library(mcu_geo STATIC
 )
 add_library(mcu_geo::mcu_geo ALIAS mcu_geo)
 mcu_geo_configure_target(mcu_geo)
+
+if(MCU_GEO_INSTALL)
+    include(CMakePackageConfigHelpers)
+    install(TARGETS
+        mcu_geo
+        mcu_geo_nav
+        mcu_geo_terrain
+        mcu_geo_wgs84
+        mcu_geo_isa
+        mcu_geo_gnss_time
+        EXPORT mcu_geoTargets
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    )
+    install(FILES include/mcu_geo.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/mcu_geo")
+
+    set(mcu_geo_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/mcu_geo")
+    install(EXPORT mcu_geoTargets
+        NAMESPACE mcu_geo::
+        DESTINATION "${mcu_geo_cmake_dir}"
+    )
+    configure_package_config_file(cmake/mcu_geoConfig.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoConfig.cmake"
+        INSTALL_DESTINATION "${mcu_geo_cmake_dir}"
+    )
+    # Compiled static archives are architecture-specific, so do not mark ARCH_INDEPENDENT.
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoBasicConfigVersion.cmake"
+        VERSION "${PROJECT_VERSION}"
+        COMPATIBILITY SameMajorVersion
+    )
+    # A pre-release does not pass for its release (cmake/ConfigVersion.cmake.in).
+    set(package_name mcu_geo)
+    set(package_version "${PROJECT_VERSION}")
+    set(package_prerelease "${mcu_geo_version_prerelease}")
+    configure_file(cmake/ConfigVersion.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoConfigVersion.cmake"
+        @ONLY
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoBasicConfigVersion.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/mcu_geoConfigVersion.cmake"
+        DESTINATION "${mcu_geo_cmake_dir}"
+    )
+endif()
 
 if(MCU_GEO_BUILD_TESTS)
     enable_testing()

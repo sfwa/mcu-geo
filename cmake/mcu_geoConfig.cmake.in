@@ -1,0 +1,12 @@
+# CMake package for an installed mcu_geo. It provides the compiled static
+# library targets mcu_geo::mcu_geo, mcu_geo::nav, mcu_geo::terrain,
+# mcu_geo::wgs84, mcu_geo::isa, and mcu_geo::gnss_time, as add_subdirectory
+# does. mcu_geo_VERSION is MAJOR.MINOR.PATCH, and mcu_geo_VERSION_PRERELEASE
+# names the pre-release ("rc.1", or "dev" for a build of main between releases)
+# and is empty for a release.
+@PACKAGE_INIT@
+
+set(mcu_geo_VERSION_PRERELEASE "@mcu_geo_version_prerelease@")
+
+include("${CMAKE_CURRENT_LIST_DIR}/mcu_geoTargets.cmake")
+check_required_components(mcu_geo)
