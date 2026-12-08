@@ -139,8 +139,10 @@ translation units under `src/`:
 ## Known Limitations, Deviations & Open Problem Reports
 
 - **MISRA-C:2012 static analysis:**
-  - Audited deviations are tracked in `docs/misra_deviations.toml` and any transition ratchet
-    baseline in `docs/misra_baseline.json`.
+  - Enforced in `strict` mode (0 undeviated findings permitted); all 10 audited Required/Advisory
+    deviations (`DEV-MISRA-001`–`DEV-MISRA-010`, 0 Mandatory deviations) are tracked with
+    rationale, mitigation, and sign-off in `docs/misra_deviations.toml` with
+    `fail_on_stale_deviations = true`.
   - Open-source `cppcheck --addon=misra` checks a subset of MISRA C:2012 rules (~131 rules,
     0 directives) and caps DO-178C `A-5.4` at `PARTIAL`; full `A-5.4` credit requires a
     dedicated MISRA C:2012 checker emitting SARIF 2.1.0 / JSON (`external-c2012`) or formal

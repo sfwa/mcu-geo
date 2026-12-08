@@ -10,8 +10,9 @@
 /* @implements REQ-WMM-LLR-002 */
 static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
 {
-    unsigned wm = (unsigned)(meta >> 4U) + WMM_BASE_M;
-    unsigned ws = (unsigned)(meta & 0x0fU);
+    unsigned meta_u = (unsigned)meta;
+    unsigned wm = (meta_u >> 4U) + WMM_BASE_M;
+    unsigned ws = meta_u & 0x0fU;
 #if !MCU_GEO_USE_UNALIGNED_LE && defined(WMM_MAX_PAIR_BITS) && (WMM_MAX_PAIR_BITS <= 32U)
     /* Default aligned reader supplies all 32 bits: every (main, SV) pair fits in one peek. */
     uint32_t raw = mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
@@ -34,13 +35,13 @@ static float WMM_READ_COEFF(uint32_t *pos, uint8_t meta, float dts)
     float v = (float)mcu_geo_sext(raw, wm);
 #if WMM_ALWAYS_HAS_SV
     uint32_t sraw =
-        (wm + ws <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+        ((wm + ws) <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
     *pos += ws;
     v += dts * (float)mcu_geo_sext(sraw, ws);
 #else
     if (ws != 0U) {
         uint32_t sraw =
-            (wm + ws <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
+            ((wm + ws) <= 32U) ? (raw >> wm) : mcu_geo_peek32_aligned(WMM_DATA_ARR, *pos);
         *pos += ws;
         v += dts * (float)mcu_geo_sext(sraw, ws);
     }
@@ -64,22 +65,22 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
 {
     /* @implements REQ-WMM-LLR-003 */
     float dts = (year - WMM_REF_YEAR) * WMM_SV_RATIO;
-    lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
-    lon_deg = mcu_geo_wrap_lon_360(lon_deg);
+    float lat = mcu_geo_clamp_lat(lat_deg, 90.0f);
+    float lon = mcu_geo_wrap_lon_360(lon_deg);
 
-    float slat = mcu_geo_sin_deg(lat_deg);
-    float clat = mcu_geo_cos_lat_deg(lat_deg);
+    float slat = mcu_geo_sin_deg(lat);
+    float clat = mcu_geo_cos_lat_deg(lat);
     float e2 = 0.00669437999f;
-    float rn = 6378137.0f / mcu_geo_sqrtf(1.0f - e2 * slat * slat);
+    float rn = 6378137.0f / mcu_geo_sqrtf(1.0f - (e2 * slat * slat));
     float pe = (rn + alt_m) * clat;
-    float ze = (rn * (1.0f - e2) + alt_m) * slat;
-    float r = mcu_geo_sqrtf(pe * pe + ze * ze);
+    float ze = ((rn * (1.0f - e2)) + alt_m) * slat;
+    float r = mcu_geo_sqrtf((pe * pe) + (ze * ze));
     float ct = ze / r;
     float st = pe / r;
     float ar = 6371200.0f / r;
 
-    float s1 = mcu_geo_sin_deg(lon_deg);
-    float c1 = mcu_geo_cos_deg(lon_deg);
+    float s1 = mcu_geo_sin_deg(lon);
+    float c1 = mcu_geo_cos_deg(lon);
     float cm = 1.0f;
     float sm = 0.0f;
     /* For m >= 1, factor sin(theta) out of P_n^m (q_11 = 1) to eliminate the 1/sin(theta)
@@ -98,14 +99,14 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
     /* @implements REQ-WMM-LLR-004 */
     for (unsigned m = 0U; m <= WMM_NMAX; ++m) {
         if (m != 0U) {
-            float nc = c1 * cm - s1 * sm;
-            sm = s1 * cm + c1 * sm;
+            float nc = (c1 * cm) - (s1 * sm);
+            sm = (s1 * cm) + (c1 * sm);
             cm = nc;
             if (m >= 2U) {
 #if MCU_GEO_WMM_NORM_LUT && defined(WMM_DIAG_LUT) && defined(WMM_SNM_LUT)
                 p_mm *= WMM_DIAG_LUT[m - 2U] * st;
 #else
-                p_mm *= mcu_geo_sqrtf(1.0f - 0.5f / (float)m) * st;
+                p_mm *= mcu_geo_sqrtf(1.0f - (0.5f / (float)m)) * st;
 #endif
             }
             ratio_m *= ar;
@@ -122,15 +123,18 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
             float s_nm = 0.0f;
             if (n > m) {
 #if MCU_GEO_WMM_NORM_LUT && defined(WMM_DIAG_LUT) && defined(WMM_SNM_LUT)
-                s_nm = WMM_SNM_LUT[snm_idx++];
+                s_nm = WMM_SNM_LUT[snm_idx];
+                snm_idx += 1U;
 #else
-                s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
+                unsigned snm_u = (n * n) - (m * m);
+                s_nm = mcu_geo_sqrtf((float)snm_u);
 #endif
-                float f2n1 = (float)(2U * n - 1U);
-                p = (f2n1 * ct * p1 - s_prev * p0) / s_nm;
+                unsigned two_n_m1 = (2U * n) - 1U;
+                float f2n1 = (float)two_n_m1;
+                p = ((f2n1 * ct * p1) - (s_prev * p0)) / s_nm;
                 /* Order-0 derivative recurrence avoids O(1)-O(1) cancellation near +/-90 deg. */
                 if (m == 0U) {
-                    dp = (f2n1 * (ct * dp1 - st * p1) - s_prev * dp0) / s_nm;
+                    dp = ((f2n1 * ((ct * dp1) - (st * p1))) - (s_prev * dp0)) / s_nm;
                     dp0 = dp1;
                     dp1 = dp;
                 }
@@ -138,7 +142,7 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
             }
             if (m != 0U) {
                 /* dP_n^m/dtheta = n*ct*(P_n^m/st) - s_nm*(P_{n-1}^m/st), exact at st=0. */
-                dp = (float)n * ct * p - s_nm * p1;
+                dp = ((float)n * ct * p) - (s_nm * p1);
             }
             p0 = p1;
             p1 = p;
@@ -146,14 +150,15 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
             if (n != 0U) {
                 uint8_t meta = WMM_META_ARR[n - 1U];
                 float gv = WMM_READ_COEFF(&pos, meta, dts);
-                float hv = m != 0U ? WMM_READ_COEFF(&pos, meta, dts) : 0.0f;
-                float rgc = ratio * (gv * cm + hv * sm);
+                float hv = (m != 0U) ? WMM_READ_COEFF(&pos, meta, dts) : 0.0f;
+                float rgc = ratio * ((gv * cm) + (hv * sm));
                 bt -= rgc * dp;
+                unsigned n_plus_1 = n + 1U;
                 if (m == 0U) {
-                    br += (float)(n + 1U) * rgc * p;
+                    br += (float)n_plus_1 * rgc * p;
                 } else {
-                    br_m1 += (float)(n + 1U) * rgc * p;
-                    bl += ratio * (float)m * (gv * sm - hv * cm) * p;
+                    br_m1 += (float)n_plus_1 * rgc * p;
+                    bl += ratio * (float)m * ((gv * sm) - (hv * cm)) * p;
                 }
             }
         }
@@ -162,9 +167,9 @@ static void WMM_EVAL_IMPL(float lat_deg, float lon_deg, float alt_m, float year,
     /* @implements REQ-WMM-LLR-003 */
     br += st * br_m1;
     float nc = -bt;
-    float cr = st * clat + ct * slat;
-    float sr = ct * clat - st * slat;
-    out->north_nt = nc * cr + br * sr;
+    float cr = (st * clat) + (ct * slat);
+    float sr = (ct * clat) - (st * slat);
+    out->north_nt = (nc * cr) + (br * sr);
     out->east_nt = bl;
-    out->down_nt = nc * sr - br * cr;
+    out->down_nt = (nc * sr) - (br * cr);
 }

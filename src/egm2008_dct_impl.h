@@ -10,6 +10,8 @@
  *     the separable IDCT; exact single-valued north/south pole constants.
  */
 
+static const float DCT_COS1[DCT_B] = DCT_COS1_INIT;
+
 /* @implements REQ-EGM-LLR-003 */
 static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
 {
@@ -20,7 +22,7 @@ static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
     out[0] = 0.70710678f; /* 1 / sqrt(2) */
     out[1] = c1;
     for (unsigned k = 2U; k < DCT_B; ++k) {
-        float nc = two_c1 * cm - cm_prev;
+        float nc = (two_c1 * cm) - cm_prev;
         cm_prev = cm;
         cm = nc;
         out[k] = cm;
@@ -41,15 +43,15 @@ static void DCT_FILL_COS_BLEND(float out[DCT_B], unsigned idx, float frac)
     float m1 = c1;
     float w0 = 1.0f - frac;
     out[0] = 0.70710678f; /* (w0 + frac) / sqrt(2) == 1 / sqrt(2) */
-    out[1] = w0 * c0 + frac * c1;
+    out[1] = (w0 * c0) + (frac * c1);
     for (unsigned k = 2U; k < DCT_B; ++k) {
-        float n0 = two_c0 * m0 - p0;
+        float n0 = (two_c0 * m0) - p0;
         p0 = m0;
         m0 = n0;
-        float n1 = two_c1 * m1 - p1;
+        float n1 = (two_c1 * m1) - p1;
         p1 = m1;
         m1 = n1;
-        out[k] = w0 * m0 + frac * m1;
+        out[k] = (w0 * m0) + (frac * m1);
     }
 }
 
@@ -67,7 +69,7 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
     unsigned blk = tc / DCT_SUB_STRIDE;
     uint32_t pos = DCT_ROW_OFF[tr];
     if (blk != 0U) {
-        pos += (uint32_t)DCT_SUB_OFF[tr * (DCT_SUB_COUNT - 1U) + (blk - 1U)];
+        pos += (uint32_t)DCT_SUB_OFF[(tr * (DCT_SUB_COUNT - 1U)) + (blk - 1U)];
     }
 
     int32_t dc = 0;
@@ -107,11 +109,11 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
             while (p > p1) {
                 unsigned over = p - p1 - 1U;
                 d++;
-                if (d >= 2U * DCT_B - 1U) {
+                if (d >= ((2U * DCT_B) - 1U)) {
                     pos = end_pos;
                     break;
                 }
-                unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+                unsigned p0 = (d < DCT_B) ? 0U : (d - (DCT_B - 1U));
                 p1 = (d < DCT_B) ? d : (DCT_B - 1U);
                 p = p0 + over;
             }
@@ -119,16 +121,17 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
         }
         /* Next bit is 0: guaranteed nonzero EG0 coefficient (1 <= z <= 11). */
         unsigned z = mcu_geo_ctz32(w);
-        uint32_t rem = (w >> (z + 1U)) & ((1U << z) - 1U);
-        pos += 2U * z + 1U;
-        int32_t cv = mcu_geo_unzigzag(((1U << z) | rem) - 1U);
+        uint32_t rem = (w >> (z + 1U)) & ((((uint32_t)1U) << z) - 1U);
+        pos += (2U * z) + 1U;
+        int32_t cv = mcu_geo_unzigzag(((((uint32_t)1U) << z) | rem) - 1U);
         sum += (float)cv * cy[p] * cx[d - p];
-        if (++p > p1) {
+        p += 1U;
+        if (p > p1) {
             d++;
-            if (d >= 2U * DCT_B - 1U) {
+            if (d >= ((2U * DCT_B) - 1U)) {
                 break;
             }
-            p = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+            p = (d < DCT_B) ? 0U : (d - (DCT_B - 1U));
             p1 = (d < DCT_B) ? d : (DCT_B - 1U);
         }
     }
@@ -146,8 +149,8 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
             step = 1U;
         } else {
             unsigned gz = mcu_geo_ctz32(w);
-            gbits = 2U * gz + 1U;
-            step = (1U << gz) | ((w >> (gz + 1U)) & ((1U << gz) - 1U));
+            gbits = (2U * gz) + 1U;
+            step = (((uint32_t)1U) << gz) | ((w >> (gz + 1U)) & ((((uint32_t)1U) << gz) - 1U));
         }
         pos += gbits;
         p += step;
@@ -160,7 +163,7 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
             p1 = d;
             p = over;
 #else
-            unsigned p0 = (d < DCT_B) ? 0U : d - (DCT_B - 1U);
+            unsigned p0 = (d < DCT_B) ? 0U : (d - (DCT_B - 1U));
             p1 = (d < DCT_B) ? d : (DCT_B - 1U);
             p = p0 + over;
 #endif
@@ -169,7 +172,11 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
         int32_t cv;
         if ((vw & 1U) != 0U) {
             /* |cv| == 1 (most common nonzero magnitude); gz <= 11 => gbits <= 23 <= avail - 2. */
-            cv = (vw & 2U) ? -1 : 1;
+            if ((vw & 2U) != 0U) {
+                cv = -1;
+            } else {
+                cv = 1;
+            }
             pos += 2U;
         } else {
 #if defined(DCT_MAX_ENTRY_BITS) && (DCT_MAX_ENTRY_BITS <= 25U)
@@ -178,15 +185,16 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
 #else
             const unsigned avail = MCU_GEO_PEEK_AVAIL;
             unsigned vz = (vw != 0U) ? mcu_geo_ctz32(vw) : 16U;
-            if (2U * vz + 2U > avail - gbits) {
+            if (((2U * vz) + 2U) > (avail - gbits)) {
                 vw = mcu_geo_peek25(DCT_BITS, pos);
                 vz = mcu_geo_ctz32(vw);
             }
 #endif
-            uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
-            uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
-            pos += 2U * vz + 2U;
-            cv = neg ? -(int32_t)mag : (int32_t)mag;
+            uint32_t mag =
+                (((uint32_t)1U) << vz) | ((vw >> (vz + 1U)) & ((((uint32_t)1U) << vz) - 1U));
+            uint32_t neg = (vw >> ((2U * vz) + 1U)) & 1U;
+            pos += (2U * vz) + 2U;
+            cv = (neg != 0U) ? (-(int32_t)mag) : (int32_t)mag;
         }
         sum += (float)cv * cy[p] * cx[d - p];
     }
@@ -199,104 +207,109 @@ static float DCT_EVAL_TILE(unsigned tr, unsigned tc, const float cy[DCT_B], cons
 /* @implements REQ-EGM-LLR-005 */
 static float DCT_EVAL_IMPL(float lat_deg, float lon_deg)
 {
+    float res;
     if (lat_deg >= 90.0f) {
-        return DCT_NPOLE_M;
-    }
-    if (lat_deg <= -90.0f) {
-        return DCT_SPOLE_M;
-    }
-    lon_deg = mcu_geo_wrap_lon_360(lon_deg);
+        res = DCT_NPOLE_M;
+    } else if (lat_deg <= -90.0f) {
+        res = DCT_SPOLE_M;
+    } else {
+        float lon = mcu_geo_wrap_lon_360(lon_deg);
 
-    float down = (90.0f - lat_deg) * ((float)DCT_LAT_STEPS / 180.0f);
-    float across = lon_deg * ((float)DCT_GRID_COLS / 360.0f);
+        float down = (90.0f - lat_deg) * ((float)DCT_LAT_STEPS / 180.0f);
+        float across = lon * ((float)DCT_GRID_COLS / 360.0f);
 
-    unsigned r = (unsigned)down;
-    float v = down - (float)r;
-    if (r >= DCT_LAT_STEPS) {
-        r = DCT_LAT_STEPS - 1U;
-        v = 1.0f;
-    }
+        unsigned r = (unsigned)down;
+        float v = down - (float)r;
+        if (r >= DCT_LAT_STEPS) {
+            r = DCT_LAT_STEPS - 1U;
+            v = 1.0f;
+        }
 
-    unsigned c = (unsigned)across;
-    float u = across - (float)c;
+        unsigned c = (unsigned)across;
+        float u = across - (float)c;
 #if (DCT_GRID_COLS % 360U) != 0U
-    if (c >= DCT_GRID_COLS) {
-        c = 0U;
-        u = 0.0f;
-    }
+        if (c >= DCT_GRID_COLS) {
+            c = 0U;
+            u = 0.0f;
+        }
 #endif
 
-    unsigned tr = r / DCT_B;
-    unsigned ly = r - tr * DCT_B;
-    unsigned tc = c / DCT_B;
-    unsigned lx = c - tc * DCT_B;
+        unsigned tr = r / DCT_B;
+        unsigned ly = r - (tr * DCT_B);
+        unsigned tc = c / DCT_B;
+        unsigned lx = c - (tc * DCT_B);
 
-    float cy[DCT_B];
-    float cx[DCT_B];
+        float cy[DCT_B];
+        float cx[DCT_B];
 
-    int y_in_tile = (r > 0U) && (r + 1U < DCT_LAT_STEPS) && (ly + 1U < DCT_B);
-    int x_in_tile = (lx + 1U < DCT_B);
+        bool y_in_tile = (r > 0U) && ((r + 1U) < DCT_LAT_STEPS) && ((ly + 1U) < DCT_B);
+        bool x_in_tile = (lx + 1U) < DCT_B;
 
-    /* Fast interior path (1 tile): all 4 bilinear corners belong to tile (tr, tc). */
-    if (y_in_tile && x_in_tile) {
-        DCT_FILL_COS_BLEND(cy, ly, v);
-        DCT_FILL_COS_BLEND(cx, lx, u);
-        return DCT_EVAL_TILE(tr, tc, cy, cx);
-    }
-
-    /* Horizontal seam or polar band with x inside tile (1 or 2 tiles). */
-    if (x_in_tile) {
-        DCT_FILL_COS_BLEND(cx, lx, u);
-        float north;
-        if (r == 0U) {
-            north = DCT_NPOLE_M;
+        /* Fast interior path (1 tile): all 4 bilinear corners belong to tile (tr, tc). */
+        if (y_in_tile && x_in_tile) {
+            DCT_FILL_COS_BLEND(cy, ly, v);
+            DCT_FILL_COS_BLEND(cx, lx, u);
+            res = DCT_EVAL_TILE(tr, tc, cy, cx);
+        } else if (x_in_tile) {
+            /* Horizontal seam or polar band with x inside tile (1 or 2 tiles). */
+            DCT_FILL_COS_BLEND(cx, lx, u);
+            float north;
+            if (r == 0U) {
+                north = DCT_NPOLE_M;
+            } else {
+                DCT_FILL_COS(cy, ly);
+                north = DCT_EVAL_TILE(tr, tc, cy, cx);
+            }
+            float south;
+            if ((r + 1U) == DCT_LAT_STEPS) {
+                south = DCT_SPOLE_M;
+            } else {
+                unsigned tr_s = (r == 0U) ? 0U : (tr + 1U);
+                unsigned ly_s;
+                if (r == 0U) {
+                    ly_s = 1U;
+                } else {
+                    ly_s = 0U;
+                }
+                DCT_FILL_COS(cy, ly_s);
+                south = DCT_EVAL_TILE(tr_s, tc, cy, cx);
+            }
+            res = ((1.0f - v) * north) + (v * south);
         } else {
-            DCT_FILL_COS(cy, ly);
-            north = DCT_EVAL_TILE(tr, tc, cy, cx);
-        }
-        float south;
-        if (r + 1U == DCT_LAT_STEPS) {
-            south = DCT_SPOLE_M;
-        } else {
-            unsigned tr_s = (r == 0U) ? 0U : tr + 1U;
-            unsigned ly_s = (r == 0U) ? 1U : 0U;
-            DCT_FILL_COS(cy, ly_s);
-            south = DCT_EVAL_TILE(tr_s, tc, cy, cx);
-        }
-        return (1.0f - v) * north + v * south;
-    }
+            unsigned tc_next = ((tc + 1U) == (DCT_GRID_COLS / DCT_B)) ? 0U : (tc + 1U);
 
-    unsigned tc_next = (tc + 1U == DCT_GRID_COLS / DCT_B) ? 0U : tc + 1U;
-
-    /* Vertical seam only with y inside tile (2 tiles). */
-    if (y_in_tile) {
-        DCT_FILL_COS_BLEND(cy, ly, v);
-        DCT_FILL_COS(cx, DCT_B - 1U);
-        float west = DCT_EVAL_TILE(tr, tc, cy, cx);
-        DCT_FILL_COS(cx, 0U);
-        float east = DCT_EVAL_TILE(tr, tc_next, cy, cx);
-        return (1.0f - u) * west + u * east;
-    }
-
-    /* Corner or polar-band vertical seam (2 or 4 tiles), reusing cy/cx in place. */
-    float vals[2];
-    for (unsigned row = 0U; row < 2U; ++row) {
-        if (row == 0U && r == 0U) {
-            vals[0] = DCT_NPOLE_M;
-            continue;
+            if (y_in_tile) {
+                /* Vertical seam only with y inside tile (2 tiles). */
+                DCT_FILL_COS_BLEND(cy, ly, v);
+                DCT_FILL_COS(cx, DCT_B - 1U);
+                float west = DCT_EVAL_TILE(tr, tc, cy, cx);
+                DCT_FILL_COS(cx, 0U);
+                float east = DCT_EVAL_TILE(tr, tc_next, cy, cx);
+                res = ((1.0f - u) * west) + (u * east);
+            } else {
+                /* Corner or polar-band vertical seam (2 or 4 tiles), reusing cy/cx in place. */
+                float vals[2];
+                for (unsigned row = 0U; row < 2U; ++row) {
+                    if ((row == 0U) && (r == 0U)) {
+                        vals[0] = DCT_NPOLE_M;
+                        continue;
+                    }
+                    if ((row == 1U) && ((r + 1U) == DCT_LAT_STEPS)) {
+                        vals[1] = DCT_SPOLE_M;
+                        continue;
+                    }
+                    unsigned tr_i = (row == 0U) ? tr : ((r == 0U) ? 0U : (tr + 1U));
+                    unsigned ly_i = (row == 0U) ? ly : ((r == 0U) ? 1U : 0U);
+                    DCT_FILL_COS(cy, ly_i);
+                    DCT_FILL_COS(cx, DCT_B - 1U);
+                    float west = DCT_EVAL_TILE(tr_i, tc, cy, cx);
+                    DCT_FILL_COS(cx, 0U);
+                    float east = DCT_EVAL_TILE(tr_i, tc_next, cy, cx);
+                    vals[row] = ((1.0f - u) * west) + (u * east);
+                }
+                res = ((1.0f - v) * vals[0]) + (v * vals[1]);
+            }
         }
-        if (row == 1U && r + 1U == DCT_LAT_STEPS) {
-            vals[1] = DCT_SPOLE_M;
-            continue;
-        }
-        unsigned tr_i = (row == 0U) ? tr : ((r == 0U) ? 0U : tr + 1U);
-        unsigned ly_i = (row == 0U) ? ly : ((r == 0U) ? 1U : 0U);
-        DCT_FILL_COS(cy, ly_i);
-        DCT_FILL_COS(cx, DCT_B - 1U);
-        float west = DCT_EVAL_TILE(tr_i, tc, cy, cx);
-        DCT_FILL_COS(cx, 0U);
-        float east = DCT_EVAL_TILE(tr_i, tc_next, cy, cx);
-        vals[row] = (1.0f - u) * west + u * east;
     }
-    return (1.0f - v) * vals[0] + v * vals[1];
+    return res;
 }

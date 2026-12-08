@@ -276,7 +276,7 @@ CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::
 `sfwa/mcu-geo` uses the centralized [`sfwa/qa`](https://github.com/sfwa/qa) `v0.2.0` verification and DO-178C / FAA AC 20-148 pre-qualification workflow declared in [`.sfwa-qa.toml`](.sfwa-qa.toml) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 - **Requirements & bidirectional traceability:** 88 requirements (15 HLRs, 70 LLRs, 3 CONs) under [`spec/reqs/`](spec/reqs/) traced to all source/header files via `@implements` and verified against passing CTest cases via `@verifies` (`sfwa-qa trace --svr-dir`).
-- **Pre-qualification documentation:** [`docs/safety_manual.md`](docs/safety_manual.md) (AC 20-148 integration & safety manual), [`docs/deactivated_code.toml`](docs/deactivated_code.toml) (DO-178C §6.4.4.3.d compile-switch registry), [`docs/misra_deviations.toml`](docs/misra_deviations.toml), and [`docs/misra_baseline.json`](docs/misra_baseline.json).
+- **Pre-qualification documentation:** [`docs/safety_manual.md`](docs/safety_manual.md) (AC 20-148 integration & safety manual), [`docs/deactivated_code.toml`](docs/deactivated_code.toml) (DO-178C §6.4.4.3.d compile-switch registry), and [`docs/misra_deviations.toml`](docs/misra_deviations.toml) (strict MISRA-C:2012 compliance with 0 undeviated findings and 10 audited deviations).
 - **100% structural coverage (`per-instantiation-v2`):** Clang `-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` across all 6 compile-time switch configurations (`no-libm`, `libm`, `no-libm-fast-le`, `no-libm-soft-sqrt`, `no-libm-wmm-lut`, `no-libm-soft-ctz`), plus static resource/call-graph stack bounds (`resources`), bare-metal Cortex-M7 QEMU execution with `DIV_0_TRP=1` and `UNALIGN_TRP=1` (`target-test`), LLVM IR Data & Control Coupling (`coupling`), DO-332 / deactivated-code audit (`do332`), MISRA-C:2012 (`misra`), 71-objective DAL A `scorecard`, and hashed QDP assembly (`release-pack`).
 
 ```bash
@@ -298,12 +298,12 @@ Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Apple Clang 21.0.0; full pe
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 3,189 / 3,189 (**100.00%**) | 168 / 168 (**100.00%**) | 4,102 / 4,102 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
-| `unit` / `libm` | 3,119 / 3,119 (**100.00%**) | 165 / 165 (**100.00%**) | 4,037 / 4,037 (**100.00%**) | 1,698 / 1,698 (**100.00%**) | 313 / 313 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 3,191 / 3,191 (**100.00%**) | 168 / 168 (**100.00%**) | 4,097 / 4,097 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 3,189 / 3,189 (**100.00%**) | 168 / 168 (**100.00%**) | 4,111 / 4,111 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 3,193 / 3,193 (**100.00%**) | 168 / 168 (**100.00%**) | 4,108 / 4,108 (**100.00%**) | 1,744 / 1,744 (**100.00%**) | 315 / 315 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 3,191 / 3,191 (**100.00%**) | 168 / 168 (**100.00%**) | 4,107 / 4,107 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 315 / 315 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,407 / 4,407 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `libm` | 3,082 / 3,082 (**100.00%**) | 167 / 167 (**100.00%**) | 4,334 / 4,334 (**100.00%**) | 1,700 / 1,700 (**100.00%**) | 314 / 314 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,402 / 4,402 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,411 / 4,411 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 3,157 / 3,157 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,748 / 1,748 (**100.00%**) | 316 / 316 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 
