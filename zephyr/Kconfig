@@ -1,0 +1,81 @@
+menuconfig SFWA_MCU_GEO
+    bool "sfwa/mcu-geo embedded geospatial and navigation math library"
+    help
+      Enable the sfwa/mcu-geo C11 library (WMM2025, EGM2008, MGT1 terrain,
+      WGS84, ISA atmosphere/airspeed, and GNSS/UTC time).
+
+if SFWA_MCU_GEO
+
+config SFWA_MCU_GEO_NO_LIBM
+    bool "Build without libm/libc math dependencies"
+    default y
+    help
+      Use built-in minimax sin/cos/atan2 and IEEE-754 float32 sqrt instead of
+      <math.h> (zero libm calls).
+
+config SFWA_MCU_GEO_NO_HW_SQRT
+    bool "Use software Newton-Raphson sqrtf instead of hardware sqrt"
+    depends on SFWA_MCU_GEO_NO_LIBM
+    default n
+
+config SFWA_MCU_GEO_FAST_UNALIGNED_LE
+    bool "Allow unaligned 32-bit bitstream loads on little-endian targets"
+    default n
+
+config SFWA_MCU_GEO_WMM_NORM_LUT
+    bool "Precompute WMM2025 Schmidt normalization sqrt LUT in flash"
+    default n
+
+config SFWA_MCU_GEO_NO_BUILTIN_CTZ
+    bool "Use portable software bit-loop ctz32 instead of __builtin_ctz"
+    default n
+
+config SFWA_MCU_GEO_WMM2025_COARSE
+    bool "WMM2025 coarse evaluator"
+    default y
+
+config SFWA_MCU_GEO_WMM2025_SWEET
+    bool "WMM2025 sweet-spot evaluator"
+    default y
+
+config SFWA_MCU_GEO_WMM2025_LOSSLESS
+    bool "WMM2025 lossless evaluator"
+    default y
+
+config SFWA_MCU_GEO_MAG_ELEMENTS
+    bool "Derived geomagnetic elements and validity helpers"
+    default y
+
+config SFWA_MCU_GEO_EGM2008_TINY
+    bool "EGM2008 tiny 15 deg grid evaluator"
+    default y
+
+config SFWA_MCU_GEO_EGM2008_SH
+    bool "EGM2008 spherical harmonic evaluator"
+    default y
+
+config SFWA_MCU_GEO_EGM2008_DCT15
+    bool "EGM2008 30 arcmin DCT-15 evaluator"
+    default y
+
+config SFWA_MCU_GEO_EGM2008_DCT32
+    bool "EGM2008 5 arcmin DCT-32 evaluator"
+    default y
+
+config SFWA_MCU_GEO_TERRAIN
+    bool "MGT1 compressed WGS84 HAE terrain decoder"
+    default y
+
+config SFWA_MCU_GEO_WGS84
+    bool "WGS84 ellipsoid, ECEF/NED, gravity and geodesics"
+    default y
+
+config SFWA_MCU_GEO_ISA
+    bool "ISA atmosphere, barometric altitude and airspeed"
+    default y
+
+config SFWA_MCU_GEO_GNSS_TIME
+    bool "Pure-integer GNSS/UTC/TAI/GPS time conversions"
+    default y
+
+endif # SFWA_MCU_GEO

@@ -17,10 +17,20 @@ concurrency:
 
 jobs:
   qa:
-    uses: sfwa/qa/.github/workflows/embedded-qa.yml@v0.2.0
+    uses: sfwa/qa/.github/workflows/embedded-qa.yml@v0.3.0
     with:
       coverage_configs: '["no-libm","libm","no-libm-fast-le","no-libm-soft-sqrt","no-libm-wmm-lut","no-libm-soft-ctz"]'
       scorecard_fail_on_missing: true
+
+  badges:
+    needs: qa
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.qa.result != 'cancelled' && needs.qa.result != 'skipped' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: sfwa/qa/.github/workflows/publish-badges.yml@v0.3.0
+    with:
+      qa_result: ${{ needs.qa.result }}
 
   makefile-and-generators:
     name: Makefile, CMake subset targets & Python generators (${{ matrix.label }})
@@ -117,15 +127,83 @@ jobs:
           make arm ARM_CPU=cortex-m4 ARM_FPU=fpv4-sp-d16 ARM_FLOAT_ABI=hard NO_LIBM=1
           make arm ARM_CPU=cortex-m0plus ARM_FLOAT_ABI=soft ARM_FPU= NO_LIBM=1 NO_HW_SQRT=1
 
+  esp32:
+    name: ESP-IDF build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v5.4
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32s3, esp32c6]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Pack ESP-IDF component manifest
+        if: matrix.target == 'esp32s3'
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          compote component pack --name mcu-geo --dest-dir /tmp/compote-dist
+
+      - name: Build ESP-IDF smoke application
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh"
+          app_dir=/tmp/esp32-smoke
+          rm -rf "$app_dir"
+          mkdir -p "$app_dir/main"
+          cat > "$app_dir/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+          project(mcu_geo_esp32_smoke)
+          EOF
+          cat > "$app_dir/main/CMakeLists.txt" <<'EOF'
+          idf_component_register(SRCS "main.c" INCLUDE_DIRS ".")
+          EOF
+          cat > "$app_dir/main/idf_component.yml" <<EOF
+          dependencies:
+            sfwa/mcu-geo:
+              override_path: "${GITHUB_WORKSPACE}"
+          EOF
+          cat > "$app_dir/main/main.c" <<'EOF'
+          #include <stdio.h>
+          #include "mcu_geo.h"
+
+          void app_main(void)
+          {
+              mcu_geo_mag_t mag;
+              mcu_geo_mag_elements_t el;
+              mcu_geo_wmm2025_lossless(-37.8f, 144.9f, 50.0f, 2026.5f, &mag);
+              mcu_geo_mag_elements(&mag, &el);
+              float n = mcu_geo_egm2008_dct15(-37.8f, 144.9f);
+              float alt = mcu_geo_isa_pressure_to_alt_m(101325.0f, MCU_GEO_ISA_PRESSURE_PA);
+              uint64_t utc = mcu_geo_civil_to_utc_us(2026U, 6U, 15U, 12U, 0U, 0U, 0);
+              mcu_geo_lla_e7_t lla = { -378000000, 1449000000, 50000 };
+              mcu_geo_ecef_q10_t ecef;
+              mcu_geo_wgs84_lla_e7_to_ecef_q10(&lla, &ecef);
+              bool crc_ok = mcu_geo_terrain_verify_crc(NULL, 0U);
+              printf("D=%.2f N=%.2f alt=%.1f utc=%llu x=%lld crc=%d\n",
+                     (double)el.declination_deg, (double)n, (double)alt,
+                     (unsigned long long)utc, (long long)ecef.x_q10, (int)crc_ok);
+          }
+          EOF
+          cd "$app_dir"
+          idf.py set-target "${{ matrix.target }}"
+          idf.py build
+
   version:
-    name: Version header, CMake package and release tag agree
+    name: Version header, CMake package, registry manifests and release tag agree
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y gcc cmake
+        run: sudo apt-get update && sudo apt-get install -y gcc cmake python3
 
       - name: Build, install, and test CMake consumers (subdirectory and installed)
         run: |
@@ -140,10 +218,23 @@ jobs:
           cmake --build build-installed --parallel
           ctest --test-dir build-installed --output-on-failure
 
-      - name: Check release tag and CHANGELOG section
+      - name: Check registry manifests, release tag and CHANGELOG section
         run: |
           version=$(sed -n 's/^#define MCU_GEO_VERSION_STRING "\(.*\)"$/\1/p' include/mcu_geo.h)
           echo "Version header: $version"
+          python3 - "$version" <<'PY'
+          import json, re, sys
+          expected = sys.argv[1]
+          with open("library.json", encoding="utf-8") as f:
+              pio = json.load(f)
+          if pio.get("version") != expected:
+              sys.exit(f"library.json version {pio.get('version')!r} != {expected!r}")
+          with open("idf_component.yml", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', text, re.MULTILINE)
+          if not m or m.group(1) != expected:
+              sys.exit(f"idf_component.yml version {m.group(1) if m else None!r} != {expected!r}")
+          PY
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
               echo "::error::Tag ${GITHUB_REF_NAME} does not match MCU_GEO_VERSION_STRING ${version}"

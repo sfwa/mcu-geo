@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/master/platformio/assets/schema/library.json",
+  "name": "mcu-geo",
+  "version": "1.0.0-dev",
+  "description": "Compact, dependency-free C11 evaluators for WMM2025, EGM2008 geoid undulation, MGT1 compressed terrain tiles, WGS84 ellipsoid/geodesic math, ISA atmosphere/airspeed, and GNSS/UTC time conversions.",
+  "keywords": [
+    "wmm2025",
+    "egm2008",
+    "geoid",
+    "terrain",
+    "wgs84",
+    "gnss",
+    "isa",
+    "navigation",
+    "embedded",
+    "avionics"
+  ],
+  "homepage": "https://github.com/sfwa/mcu-geo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sfwa/mcu-geo.git"
+  },
+  "authors": [
+    {
+      "name": "Ben Dyer",
+      "url": "https://github.com/sfwa",
+      "maintainer": true
+    }
+  ],
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": "mcu_geo.h",
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src"
+  },
+  "export": {
+    "include": [
+      "include/*",
+      "src/*",
+      "src/data/*",
+      "library.json",
+      "LICENSE",
+      "README.md"
+    ]
+  }
+}
