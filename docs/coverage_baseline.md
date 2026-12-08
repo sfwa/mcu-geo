@@ -2,7 +2,7 @@
 
 ## Capture Metadata
 
-- **Git commit:** `3c63589`
+- **Git commit:** `9a9bfa0`
 - **Test suite:** `unit`
 - **Compiler & tools:** `Apple clang version 21.0.0 (clang-2100.4.1.1)` / `Apple LLVM version 21.0.0`
 - **Instrumentation flags:** `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc`
@@ -29,7 +29,7 @@ sfwa-qa coverage --write-baseline
 | `src/egm2008_sh.c` | 27 / 27 (100.00%) | 1 / 1 (100.00%) | 72 / 72 (100.00%) | 20 / 20 (100.00%) | — |
 | `src/egm2008_tiny.c` | 8 / 8 (100.00%) | 1 / 1 (100.00%) | 27 / 27 (100.00%) | 6 / 6 (100.00%) | — |
 | `src/gnss_time.c` | 103 / 103 (100.00%) | 9 / 9 (100.00%) | 153 / 153 (100.00%) | 72 / 72 (100.00%) | 12 / 12 (100.00%) |
-| `src/isa.c` | 165 / 165 (100.00%) | 18 / 18 (100.00%) | 264 / 264 (100.00%) | 116 / 116 (100.00%) | 42 / 42 (100.00%) |
+| `src/isa.c` | 167 / 167 (100.00%) | 18 / 18 (100.00%) | 267 / 267 (100.00%) | 116 / 116 (100.00%) | 40 / 40 (100.00%) |
 | `src/mcu_geo_internal.h` | 116 / 116 (100.00%) | 22 / 22 (100.00%) | 192 / 192 (100.00%) | 60 / 60 (100.00%) | 6 / 6 (100.00%) |
 | `src/mcu_geo_mag_elements.c` | 43 / 43 (100.00%) | 3 / 3 (100.00%) | 47 / 47 (100.00%) | 30 / 30 (100.00%) | 15 / 15 (100.00%) |
 | `src/terrain.c` | 1815 / 1815 (100.00%) | 60 / 60 (100.00%) | 2090 / 2090 (100.00%) | 1022 / 1022 (100.00%) | 194 / 194 (100.00%) |
@@ -38,22 +38,22 @@ sfwa-qa coverage --write-baseline
 | `src/wmm2025_coarse.c` | 24 / 24 (100.00%) | 1 / 1 (100.00%) | 84 / 84 (100.00%) | 20 / 20 (100.00%) | — |
 | `src/wmm2025_lossless.c` | 5 / 5 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
 | `src/wmm2025_sweet.c` | 5 / 5 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
-| **TOTAL** | **3151 / 3151 (100.00%)** | **170 / 170 (100.00%)** | **4404 / 4404 (100.00%)** | **1746 / 1746 (100.00%)** | **318 / 318 (100.00%)** |
+| **TOTAL** | **3153 / 3153 (100.00%)** | **170 / 170 (100.00%)** | **4407 / 4407 (100.00%)** | **1746 / 1746 (100.00%)** | **316 / 316 (100.00%)** |
 
 ## MC/DC Decision Breakdown (Per Instantiation)
 
-Across `sfwa/mcu-geo` there are **134** instrumented multi-condition decision instantiation(s) comprising **318** conditions (**134** fully covered, **0** partially covered, **0** at 0%):
+Across `sfwa/mcu-geo` there are **133** instrumented multi-condition decision instantiation(s) comprising **316** conditions (**133** fully covered, **0** partially covered, **0** at 0%):
 
 | File | Decisions | Fully Covered | Partially Covered | 0% Covered | Conditions Covered |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `src/egm2008_dct_impl.h` | 8 | 8 | 0 | 0 | 18 / 18 (100.00%) |
 | `src/gnss_time.c` | 4 | 4 | 0 | 0 | 12 / 12 (100.00%) |
-| `src/isa.c` | 18 | 18 | 0 | 0 | 42 / 42 (100.00%) |
+| `src/isa.c` | 17 | 17 | 0 | 0 | 40 / 40 (100.00%) |
 | `src/mcu_geo_internal.h` | 3 | 3 | 0 | 0 | 6 / 6 (100.00%) |
 | `src/mcu_geo_mag_elements.c` | 6 | 6 | 0 | 0 | 15 / 15 (100.00%) |
 | `src/terrain.c` | 83 | 83 | 0 | 0 | 194 / 194 (100.00%) |
 | `src/wgs84.c` | 12 | 12 | 0 | 0 | 31 / 31 (100.00%) |
-| **TOTAL** | **134** | **134** | **0** | **0** | **318 / 318 (100.00%)** |
+| **TOTAL** | **133** | **133** | **0** | **0** | **316 / 316 (100.00%)** |
 
 ## Uncovered MC/DC Decisions
 

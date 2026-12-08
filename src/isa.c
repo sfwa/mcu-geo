@@ -200,9 +200,12 @@ float mcu_geo_pow_two_sevenths_m1(float u)
     } else {
         float cur = u;
         uint32_t doublings = 0U;
-        while ((cur > 0.25f) && (doublings < 8U)) {
+        for (uint32_t step = 0U; step < 8U; ++step) {
+            if (cur <= 0.25f) {
+                break;
+            }
             cur = cur / (mcu_geo_sqrtf(1.0f + cur) + 1.0f);
-            doublings++;
+            doublings += 1U;
         }
         const float alpha = 2.0f / 7.0f;
         const float c1 = -5.0f / 14.0f;

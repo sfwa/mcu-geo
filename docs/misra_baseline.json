@@ -3,7 +3,7 @@
   "project": "sfwa/mcu-geo",
   "c_standard": "c2012",
   "cpp_standard": "none",
-  "total_undeviated": 894,
+  "total_undeviated": 840,
   "deviations_applied": {},
   "findings": {
     "src/egm2008_dct15.c": {
@@ -50,9 +50,9 @@
     "src/mcu_geo_internal.h": {
       "misra-c2012-10.8": 2,
       "misra-c2012-12.1": 21,
-      "misra-c2012-15.5": 10,
+      "misra-c2012-15.5": 3,
       "misra-c2012-17.8": 4,
-      "misra-c2012-19.2": 8,
+      "misra-c2012-19.2": 3,
       "misra-c2012-5.9": 2
     },
     "src/mcu_geo_mag_elements.c": {
@@ -71,7 +71,7 @@
       "misra-c2012-12.2": 1,
       "misra-c2012-12.3": 25,
       "misra-c2012-14.2": 1,
-      "misra-c2012-15.5": 221,
+      "misra-c2012-15.5": 199,
       "misra-c2012-15.7": 9,
       "misra-c2012-17.8": 7,
       "misra-c2012-18.4": 8,
@@ -80,7 +80,7 @@
       "misra-c2012-8.9": 3
     },
     "src/wgs84.c": {
-      "misra-c2012-10.1": 28,
+      "misra-c2012-10.1": 8,
       "misra-c2012-10.8": 5,
       "misra-c2012-12.1": 93,
       "misra-c2012-12.3": 6,
@@ -359,14 +359,9 @@
         "fa0c843a3b9dc29a": 1
       },
       "misra-c2012-15.5": {
-        "356d16efbcc35c78": 1,
-        "3b68c0b7439806e0": 2,
-        "5056106d54c32115": 1,
-        "64c14ac26d7840b3": 1,
-        "9829b570cdb77701": 1,
-        "cdf0d05857d171ec": 1,
-        "db0d636b4ac0d409": 1,
-        "fec5c6313e38761b": 2
+        "3b68c0b7439806e0": 1,
+        "479e37f993d1df02": 1,
+        "fec5c6313e38761b": 1
       },
       "misra-c2012-17.8": {
         "394793bd78a5feae": 1,
@@ -374,9 +369,8 @@
         "ef2f91be0907d8f2": 2
       },
       "misra-c2012-19.2": {
-        "1c565492660660d2": 1,
-        "e94013fe557fccf8": 4,
-        "f8a47f6cb5bf7015": 3
+        "7f8e2993114bb180": 2,
+        "ffe1bdc91de8d201": 1
       },
       "misra-c2012-5.9": {
         "43d5012be1cd9bc3": 1,
@@ -420,15 +414,15 @@
         "da03f22e8f13e37a": 1
       },
       "misra-c2012-11.4": {
-        "b0910af00f09afce": 1
+        "d8f9e0ea133ad826": 1
       },
       "misra-c2012-11.5": {
         "0eafeeab5d7a545a": 1,
         "e6c32e841cc1d1b1": 2
       },
       "misra-c2012-11.6": {
-        "a16b6ed590dde3fd": 1,
-        "a570b6daa00c5260": 1
+        "4546a26b238fa933": 1,
+        "534269ba31de3185": 1
       },
       "misra-c2012-12.1": {
         "00de02abed3337c1": 1,
@@ -590,24 +584,15 @@
         "7a3aac3227dfb9f3": 1
       },
       "misra-c2012-15.5": {
-        "3369a4d539a57fbf": 1,
-        "50b59fac828c9b95": 1,
-        "52b77d28c4b6d5e2": 180,
+        "0098817c7bf2b311": 1,
+        "52b77d28c4b6d5e2": 169,
         "61d6520315f1953c": 1,
-        "6948b9e2448bd82f": 25,
-        "7c81566c316e756d": 1,
-        "a425b76bce187178": 1,
-        "b52cee4c3f84842b": 1,
-        "bc2e7adaf8d7d329": 1,
-        "c8a08bba15f6835a": 1,
+        "6948b9e2448bd82f": 23,
+        "b4e082ac895b49f1": 1,
         "cb46e08d0e7484dc": 1,
         "d7afde1a89a020f4": 1,
-        "ddfbc3b2dd86aefb": 1,
-        "e30697fb669bce80": 1,
-        "e38da36a5f718307": 1,
-        "e67a87e2d8796e36": 1,
-        "eb3cc1bc1f5c75d1": 1,
-        "efeac3691d470337": 1
+        "e0753ba3935f39db": 1,
+        "e38da36a5f718307": 1
       },
       "misra-c2012-15.7": {
         "c6c6c5236dd9cf16": 9
@@ -643,31 +628,13 @@
     },
     "src/wgs84.c": {
       "misra-c2012-10.1": {
-        "058244f90a0dc0b2": 1,
+        "0a6dcdd8de4f9700": 1,
         "0ab08acbb976c883": 1,
-        "2088c9d408b4cae3": 2,
-        "21003cb9cdcd58f7": 1,
-        "2bfab2237a166083": 1,
-        "2eddeaba865e17f0": 1,
-        "3fc69642dfdb75e4": 1,
-        "3fd4a0c2d9c2a27e": 2,
-        "40c71a3adab4181f": 1,
-        "5ca98f83101f2cd2": 1,
-        "639240ba53cac6f5": 1,
-        "67bda9aecee463ca": 1,
+        "397583954fbc6111": 1,
         "6f5d03a443407976": 1,
-        "7e5195da0fec434e": 1,
-        "7ff3c10723cbaf4e": 1,
         "a201b6596e5f5d07": 1,
-        "b725bc3d6aa800a7": 1,
-        "cc83668ebcc67434": 1,
-        "d13b950a819a3008": 1,
-        "d940ff34153ba27b": 1,
-        "da74059ac0bc11d3": 1,
+        "d3fd8ea31d4be889": 1,
         "e3ddaf2c48cf2170": 1,
-        "f644f2cfa0f58cde": 1,
-        "f92978790bf26923": 1,
-        "fa97ff2f6e03e194": 1,
         "ff955e1bd9ca711d": 1
       },
       "misra-c2012-10.8": {

@@ -206,7 +206,7 @@ static void wgs84_sincos_deg_e8_q30(int64_t deg_e8, int64_t *sin_q30, int64_t *c
     const int64_t k_e8_to_rad_q62 = 804891051LL;
     const uint64_t k_one = 1ULL << 30U;
     const uint64_t k_half = 1ULL << 29U;
-    const int64_t k_half32 = (int64_t)(1ULL << 31U);
+    const int64_t k_half32 = 2147483648LL;
     int64_t r = ((rem_e8 * k_e8_to_rad_q62) + k_half32) >> 32;
     int64_t r_sq_i = r * r;
     uint64_t r2 = ((uint64_t)r_sq_i + k_half) >> 30U;

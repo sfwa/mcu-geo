@@ -298,12 +298,12 @@ Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Apple Clang 21.0.0; full pe
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 3,151 / 3,151 (**100.00%**) | 170 / 170 (**100.00%**) | 4,404 / 4,404 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 318 / 318 (**100.00%**) |
-| `unit` / `libm` | 3,080 / 3,080 (**100.00%**) | 167 / 167 (**100.00%**) | 4,331 / 4,331 (**100.00%**) | 1,700 / 1,700 (**100.00%**) | 316 / 316 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,399 / 4,399 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 318 / 318 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 3,151 / 3,151 (**100.00%**) | 170 / 170 (**100.00%**) | 4,408 / 4,408 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 318 / 318 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,410 / 4,410 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 318 / 318 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,410 / 4,410 (**100.00%**) | 1,748 / 1,748 (**100.00%**) | 318 / 318 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,407 / 4,407 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `libm` | 3,082 / 3,082 (**100.00%**) | 167 / 167 (**100.00%**) | 4,334 / 4,334 (**100.00%**) | 1,700 / 1,700 (**100.00%**) | 314 / 314 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,402 / 4,402 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,411 / 4,411 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 3,157 / 3,157 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,748 / 1,748 (**100.00%**) | 316 / 316 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

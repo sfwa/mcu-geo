@@ -10,7 +10,7 @@
  *     the separable IDCT; exact single-valued north/south pole constants.
  */
 
-static const float DCT_COS1[DCT_B];
+static const float DCT_COS1[DCT_B] = DCT_COS1_INIT;
 
 /* @implements REQ-EGM-LLR-003 */
 static void DCT_FILL_COS(float out[DCT_B], unsigned idx)
