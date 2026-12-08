@@ -6,6 +6,7 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
 
 ## Contents
 
+- [Releases](#releases)
 - [Models](#models)
 - [Usage](#usage)
 - [Benchmarks](#benchmarks)
@@ -17,6 +18,22 @@ Every implementation lives in its own translation unit (`src/*.c`) with zero sta
   - [Cross-architecture footprint](#cross-architecture-footprint)
 - [How the encodings work](#how-the-encodings-work)
 - [Building, testing and regenerating](#building-testing-and-regenerating)
+
+## Releases
+
+[![Latest release](https://img.shields.io/github/v/release/sfwa/mcu-geo?include_prereleases&sort=semver)](https://github.com/sfwa/mcu-geo/releases)
+
+`mcu-geo` uses [Semantic Versioning](https://semver.org), sharing the same
+release process as [UKF](https://github.com/sfwa/ukf) and
+[NMPC](https://github.com/sfwa/nmpc). `main` carries `1.0.0-dev`, the work
+towards the first numbered release `1.0.0`. Once there is a release or release
+candidate, [pin it by its tag](RELEASING.md#using-a-release).
+
+- [RELEASING.md](RELEASING.md): the compatibility contract (C11 source
+  compatibility, MGT1 tile format compatibility, build switches, and
+  supported targets), numerical-change policy, and how releases are made.
+- [CHANGELOG.md](CHANGELOG.md): what has changed in each release.
+- [CONTRIBUTING.md](CONTRIBUTING.md): what a pull request needs.
 
 ## Models
 

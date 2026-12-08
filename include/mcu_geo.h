@@ -20,8 +20,25 @@
 extern "C" {
 #endif
 
-#define MCU_GEO_VERSION_MAJOR 0
-#define MCU_GEO_VERSION_MINOR 1
+/*
+ * The library version, under Semantic Versioning (https://semver.org).
+ * RELEASING.md says what each part of the version promises.
+ *
+ * This header is the one place the version is written. CMake reads it for the
+ * mcu_geo package version (find_package(mcu_geo 1.0)), and a configure fails
+ * if MCU_GEO_VERSION_STRING disagrees with the numbers. MCU_GEO_VERSION_PRERELEASE
+ * is empty in a release and otherwise names the pre-release, such as "rc.1".
+ * Between releases main carries the next planned version with "dev".
+ */
+#define MCU_GEO_VERSION_MAJOR 1
+#define MCU_GEO_VERSION_MINOR 0
+#define MCU_GEO_VERSION_PATCH 0
+#define MCU_GEO_VERSION_PRERELEASE "dev"
+#define MCU_GEO_VERSION_STRING "1.0.0-dev"
+
+/* One number for comparisons in the preprocessor: 10000 for 1.0.0, 10203 for 1.2.3. */
+#define MCU_GEO_VERSION \
+    ((MCU_GEO_VERSION_MAJOR * 10000) + (MCU_GEO_VERSION_MINOR * 100) + MCU_GEO_VERSION_PATCH)
 
 /* ---- Build switches ---------------------------------------------------------------------- */
 /* @implements REQ-CORE-HLR-001, REQ-CORE-HLR-002, REQ-CORE-HLR-003 */
