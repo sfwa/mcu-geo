@@ -5,14 +5,6 @@
 #include "mcu_geo_internal.h"
 #include "data/egm2008_dct15_data.h"
 
-/* Precomputed cos((idx + 0.5) * pi / 15) starting cosines for Chebyshev basis recurrence. */
-static const float egm2008_dct15_cos1[15] = {
-    +9.945219159e-01f, +9.510565400e-01f, +8.660253882e-01f, +7.431448102e-01f,
-    +5.877852440e-01f, +4.067366421e-01f, +2.079116851e-01f, +0.000000000e+00f,
-    -2.079116851e-01f, -4.067366421e-01f, -5.877852440e-01f, -7.431448102e-01f,
-    -8.660253882e-01f, -9.510565400e-01f, -9.945219159e-01f,
-};
-
 #define DCT_EVAL_IMPL      egm2008_dct15_eval_impl
 #define DCT_UPPER_TRI_ONLY 0
 #define DCT_FILL_COS       egm2008_dct15_fill_cos
@@ -40,6 +32,14 @@ static const float egm2008_dct15_cos1[15] = {
 #define DCT_SUB_OFF        egm2008_dct15_sub_off
 
 #include "egm2008_dct_impl.h"
+
+/* Precomputed cos((idx + 0.5) * pi / 15) starting cosines for Chebyshev basis recurrence. */
+static const float egm2008_dct15_cos1[15] = {
+    +9.945219159e-01f, +9.510565400e-01f, +8.660253882e-01f, +7.431448102e-01f,
+    +5.877852440e-01f, +4.067366421e-01f, +2.079116851e-01f, +0.000000000e+00f,
+    -2.079116851e-01f, -4.067366421e-01f, -5.877852440e-01f, -7.431448102e-01f,
+    -8.660253882e-01f, -9.510565400e-01f, -9.945219159e-01f,
+};
 
 /* @implements REQ-EGM-LLR-006 */
 float mcu_geo_egm2008_dct15(float lat_deg, float lon_deg)

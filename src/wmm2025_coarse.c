@@ -11,12 +11,12 @@ void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float yea
                             mcu_geo_mag_t *out)
 {
     (void)year;
-    lat_deg = mcu_geo_clamp_lat(lat_deg, 90.0f);
-    lon_deg = mcu_geo_wrap_lon_360(lon_deg);
-    float ct = mcu_geo_sin_deg(lat_deg);
-    float st = mcu_geo_cos_lat_deg(lat_deg);
-    float s1 = mcu_geo_sin_deg(lon_deg);
-    float c1 = mcu_geo_cos_deg(lon_deg);
+    float lat = mcu_geo_clamp_lat(lat_deg, 90.0f);
+    float lon = mcu_geo_wrap_lon_360(lon_deg);
+    float ct = mcu_geo_sin_deg(lat);
+    float st = mcu_geo_cos_lat_deg(lat);
+    float s1 = mcu_geo_sin_deg(lon);
+    float c1 = mcu_geo_cos_deg(lon);
 
     float ar = 6371200.0f / (6371200.0f + alt_m);
     float cm = 1.0f;
@@ -35,11 +35,11 @@ void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float yea
 
     for (unsigned m = 0U; m <= WMM2025_COARSE_NMAX; ++m) {
         if (m != 0U) {
-            float nc = c1 * cm - s1 * sm;
-            sm = s1 * cm + c1 * sm;
+            float nc = (c1 * cm) - (s1 * sm);
+            sm = (s1 * cm) + (c1 * sm);
             cm = nc;
             if (m >= 2U) {
-                p_mm *= mcu_geo_sqrtf(1.0f - 0.5f / (float)m) * st;
+                p_mm *= mcu_geo_sqrtf(1.0f - (0.5f / (float)m)) * st;
             }
             ratio_m *= ar;
         }
@@ -54,33 +54,41 @@ void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float yea
             float dp = 0.0f;
             float s_nm = 0.0f;
             if (n > m) {
-                s_nm = mcu_geo_sqrtf((float)(n * n - m * m));
-                float f2n1 = (float)(2U * n - 1U);
-                p = (f2n1 * ct * p1 - s_prev * p0) / s_nm;
+                unsigned snm_u = (n * n) - (m * m);
+                unsigned two_n_m1 = (2U * n) - 1U;
+                s_nm = mcu_geo_sqrtf((float)snm_u);
+                float f2n1 = (float)two_n_m1;
+                p = ((f2n1 * ct * p1) - (s_prev * p0)) / s_nm;
                 if (m == 0U) {
-                    dp = (f2n1 * (ct * dp1 - st * p1) - s_prev * dp0) / s_nm;
+                    dp = ((f2n1 * ((ct * dp1) - (st * p1))) - (s_prev * dp0)) / s_nm;
                     dp0 = dp1;
                     dp1 = dp;
                 }
                 ratio *= ar;
             }
             if (m != 0U) {
-                dp = (float)n * ct * p - s_nm * p1;
+                dp = ((float)n * ct * p) - (s_nm * p1);
             }
             p0 = p1;
             p1 = p;
             s_prev = s_nm;
             if (n != 0U) {
                 float sc = mcu_geo_pow2_bias(wmm2025_coarse_exp[n - 1U]);
-                float gv = (float)wmm2025_coarse_m8[idx++] * sc;
-                float hv = m != 0U ? (float)wmm2025_coarse_m8[idx++] * sc : 0.0f;
-                float rgc = ratio * (gv * cm + hv * sm);
+                float gv = (float)wmm2025_coarse_m8[idx] * sc;
+                idx += 1U;
+                float hv = 0.0f;
+                if (m != 0U) {
+                    hv = (float)wmm2025_coarse_m8[idx] * sc;
+                    idx += 1U;
+                }
+                float rgc = ratio * ((gv * cm) + (hv * sm));
                 bt -= rgc * dp;
+                unsigned n_plus_1 = n + 1U;
                 if (m == 0U) {
-                    br += (float)(n + 1U) * rgc * p;
+                    br += (float)n_plus_1 * rgc * p;
                 } else {
-                    br_m1 += (float)(n + 1U) * rgc * p;
-                    bl += ratio * (float)m * (gv * sm - hv * cm) * p;
+                    br_m1 += (float)n_plus_1 * rgc * p;
+                    bl += ratio * (float)m * ((gv * sm) - (hv * cm)) * p;
                 }
             }
         }

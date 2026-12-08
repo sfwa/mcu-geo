@@ -39,23 +39,23 @@
 #define MCU_GEO_BASE_PATCH_MAX 8U
 #define MCU_GEO_WIN_META_WORDS 6U /* {base_w, valid_w, cap_w, chk_idx, chk_val, chk_valid} */
 
-/* 16-entry nibble table for IEEE 802.3 CRC-32 (polynomial 0xEDB88320): 64 B ROM, 0 B RAM. */
-static const uint32_t terrain_crc32_tab[16] = {
-    0x00000000U, 0x1db71064U, 0x3b6e20c8U, 0x26d930acU,
-    0x76dc4190U, 0x6b6b51f4U, 0x4db26158U, 0x5005713cU,
-    0xedb88320U, 0xf00f9344U, 0xd6d6a3e8U, 0xcb61b38cU,
-    0x9b64c2b0U, 0x86d3d2d4U, 0xa00ae278U, 0xbdbdf21cU,
-};
-
 /* @implements REQ-TER-LLR-001 */
 static uint32_t terrain_crc32_update(uint32_t crc, const uint8_t *data, size_t len)
 {
+    /* 16-entry nibble table for IEEE 802.3 CRC-32 (polynomial 0xEDB88320): 64 B ROM, 0 B RAM. */
+    static const uint32_t terrain_crc32_tab[16] = {
+        0x00000000U, 0x1db71064U, 0x3b6e20c8U, 0x26d930acU,
+        0x76dc4190U, 0x6b6b51f4U, 0x4db26158U, 0x5005713cU,
+        0xedb88320U, 0xf00f9344U, 0xd6d6a3e8U, 0xcb61b38cU,
+        0x9b64c2b0U, 0x86d3d2d4U, 0xa00ae278U, 0xbdbdf21cU,
+    };
+    uint32_t c = crc;
     for (size_t i = 0U; i < len; ++i) {
-        crc ^= (uint32_t)data[i];
-        crc = (crc >> 4U) ^ terrain_crc32_tab[crc & 0x0fU];
-        crc = (crc >> 4U) ^ terrain_crc32_tab[crc & 0x0fU];
+        c ^= (uint32_t)data[i];
+        c = (c >> 4U) ^ terrain_crc32_tab[c & 0x0fU];
+        c = (c >> 4U) ^ terrain_crc32_tab[c & 0x0fU];
     }
-    return crc;
+    return c;
 }
 
 #define MCU_GEO_MODE_DPCM_MED   0U
@@ -63,62 +63,53 @@ static uint32_t terrain_crc32_update(uint32_t crc, const uint8_t *data, size_t l
 #define MCU_GEO_MODE_SPARSE_FIX 2U
 #define MCU_GEO_MODE_DCT_GUARD  3U
 
-/* First half of cos(pi * (i + 0.5) / B) for B=15 and B=30 (second half is antisymmetric). */
-static const float terrain_cos1_15[7] = {
-    0.994521916f, 0.95105654f,  0.866025388f, 0.74314481f,
-    0.587785244f, 0.406736642f, 0.207911685f,
-};
-
-static const float terrain_cos1_30[15] = {
-    0.99862951f,  0.987688363f, 0.965925813f, 0.933580399f, 0.891006529f,
-    0.838670552f, 0.777145982f, 0.707106769f, 0.629320383f, 0.544639051f,
-    0.453990489f, 0.35836795f,  0.258819044f, 0.156434461f, 0.0523359552f,
-};
-
 /* @implements REQ-TER-LLR-002 */
 static uint32_t terrain_gcd(uint32_t a, uint32_t b)
 {
-    while (b != 0U) {
-        uint32_t t = a % b;
-        a = b;
-        b = t;
+    uint32_t x = a;
+    uint32_t y = b;
+    while (y != 0U) {
+        uint32_t t = x % y;
+        x = y;
+        y = t;
     }
-    return a;
+    return x;
 }
 
 /* Map any int32_t longitude in 1e-7 deg ([-214.748, +214.748] deg) into [0, 3600000000). */
 /* @implements REQ-TER-LLR-006 */
 static inline uint32_t terrain_norm_lon_e7(int32_t lon_e7)
 {
-    if (lon_e7 >= 0) {
-        return (uint32_t)lon_e7;
-    }
-    return (uint32_t)lon_e7 + MCU_GEO_DEG360_E7;
+    return (lon_e7 >= 0) ? (uint32_t)lon_e7 : ((uint32_t)lon_e7 + MCU_GEO_DEG360_E7);
 }
 
 /* Exact floor(delta * num / den) clamped to [0, limit - 1] with zero 64-bit division calls. */
 /* @implements REQ-TER-LLR-006 */
 static uint32_t terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den, uint32_t limit)
 {
+    uint32_t res;
     if (delta == 0U) {
-        return 0U;
-    }
-    uint64_t prod = (uint64_t)delta * (uint64_t)num;
-    uint32_t q;
-    if (prod <= 0xffffffffULL) {
-        q = (uint32_t)prod / den;
+        res = 0U;
     } else {
-        /* Exact 16-bit restoring division (quotient < limit <= 65535); avoids __aeabi_uldivmod. */
-        q = 0U;
-        for (unsigned sh = 16U; sh-- > 0U;) {
-            uint64_t sub = (uint64_t)den << sh;
-            if (prod >= sub) {
-                prod -= sub;
-                q |= 1U << sh;
+        uint64_t prod = (uint64_t)delta * (uint64_t)num;
+        uint32_t q;
+        if (prod <= 0xffffffffULL) {
+            q = (uint32_t)prod / den;
+        } else {
+            /* Exact 16-bit restoring division (quotient < limit <= 65535); avoids __aeabi_uldivmod. */
+            q = 0U;
+            for (unsigned sh = 16U; sh > 0U; --sh) {
+                unsigned bit = sh - 1U;
+                uint64_t sub = (uint64_t)den << bit;
+                if (prod >= sub) {
+                    prod -= sub;
+                    q |= ((uint32_t)1U) << bit;
+                }
             }
         }
+        res = (q >= limit) ? (limit - 1U) : q;
     }
-    return (q >= limit) ? (limit - 1U) : q;
+    return res;
 }
 
 /* Reject NaN / Inf and convert float32 degrees to 1e-7 deg without losing precision on
@@ -126,35 +117,34 @@ static uint32_t terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den, 
 /* @implements REQ-TER-LLR-006 */
 static bool terrain_float_to_e7(float lat_deg, float lon_deg, int32_t *lat_e7, int32_t *lon_e7)
 {
-    union {
-        float f;
-        uint32_t u;
-    } vl, vo;
-    vl.f = lat_deg;
-    vo.f = lon_deg;
-    if ((vl.u & 0x7f800000U) == 0x7f800000U || (vo.u & 0x7f800000U) == 0x7f800000U) {
-        return false;
-    }
-    if (lat_deg < -90.0f || lat_deg > 90.0f) {
-        return false;
-    }
-    if (lon_deg < -180.0f || lon_deg >= 180.0f) {
-        lon_deg = mcu_geo_wrap_lon_360(lon_deg);
-        if (lon_deg >= 180.0f) {
-            lon_deg -= 360.0f;
+    bool ok;
+    if ((!mcu_geo_isfinite(lat_deg)) || (!mcu_geo_isfinite(lon_deg))) {
+        ok = false;
+    } else if ((lat_deg < -90.0f) || (lat_deg > 90.0f)) {
+        ok = false;
+    } else {
+        float lon = lon_deg;
+        if ((lon < -180.0f) || (lon >= 180.0f)) {
+            lon = mcu_geo_wrap_lon_360(lon);
+            if (lon >= 180.0f) {
+                lon -= 360.0f;
+            }
         }
-    }
-    /* Split integer degrees so the fractional part retains full 24-bit float32 precision. */
-    int32_t la_w = (int32_t)lat_deg;
-    float la_s = (lat_deg - (float)la_w) * 1e7f;
-    int32_t la_f = (int32_t)(la_s + (la_s >= 0.0f ? 0.5f : -0.5f));
-    *lat_e7 = la_w * 10000000 + la_f;
+        /* Split integer degrees so the fractional part retains full 24-bit float32 precision. */
+        int32_t la_w = (int32_t)lat_deg;
+        float la_s = (lat_deg - (float)la_w) * 1e7f;
+        float la_rnd = la_s + ((la_s >= 0.0f) ? 0.5f : -0.5f);
+        int32_t la_f = (int32_t)la_rnd;
+        *lat_e7 = (la_w * 10000000) + la_f;
 
-    int32_t lo_w = (int32_t)lon_deg;
-    float lo_s = (lon_deg - (float)lo_w) * 1e7f;
-    int32_t lo_f = (int32_t)(lo_s + (lo_s >= 0.0f ? 0.5f : -0.5f));
-    *lon_e7 = lo_w * 10000000 + lo_f;
-    return true;
+        int32_t lo_w = (int32_t)lon;
+        float lo_s = (lon - (float)lo_w) * 1e7f;
+        float lo_rnd = lo_s + ((lo_s >= 0.0f) ? 0.5f : -0.5f);
+        int32_t lo_f = (int32_t)lo_rnd;
+        *lon_e7 = (lo_w * 10000000) + lo_f;
+        ok = true;
+    }
+    return ok;
 }
 
 /* Map (lat_e7, lon_e7) to grid cell (r, c), returning false if outside the tile footprint. */
@@ -162,17 +152,18 @@ static bool terrain_float_to_e7(float lat_deg, float lon_deg, int32_t *lat_e7, i
 static bool terrain_locate_cell(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                                 unsigned *r_out, unsigned *c_out)
 {
-    if (lat_e7 < tile->lat_south_e7 || lat_e7 > tile->lat_north_e7) {
+    if ((lat_e7 < tile->lat_south_e7) || (lat_e7 > tile->lat_north_e7)) {
         return false;
     }
     uint32_t u_lon = terrain_norm_lon_e7(lon_e7);
     uint32_t dlon = (u_lon >= tile->lon_west_u)
                         ? (u_lon - tile->lon_west_u)
-                        : (MCU_GEO_DEG360_E7 - tile->lon_west_u + u_lon);
+                        : ((MCU_GEO_DEG360_E7 - tile->lon_west_u) + u_lon);
     if (dlon > tile->span_e7) {
         return false;
     }
-    uint32_t dlat_n = (uint32_t)(tile->lat_north_e7 - lat_e7);
+    int32_t dlat_i = tile->lat_north_e7 - lat_e7;
+    uint32_t dlat_n = (uint32_t)dlat_i;
     uint32_t r = (dlat_n >= tile->span_e7)
                      ? ((uint32_t)tile->rows - 1U)
                      : terrain_scale_index(dlat_n, tile->row_num, tile->row_den, tile->rows);
@@ -190,20 +181,31 @@ static inline int32_t terrain_med(int32_t w, int32_t n, int32_t nw)
 {
     int32_t mn = (w < n) ? w : n;
     int32_t mx = (w < n) ? n : w;
+    int32_t res;
     if (nw >= mx) {
-        return mn;
+        res = mn;
+    } else if (nw <= mn) {
+        res = mx;
+    } else {
+        res = (w + n) - nw;
     }
-    if (nw <= mn) {
-        return mx;
-    }
-    return w + n - nw;
+    return res;
 }
 
 /* Symmetric round-to-nearest division by 4 (matches encoder slope predictor). */
 /* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_round_div4(int32_t num)
 {
-    return (num >= 0) ? ((num + 2) >> 2) : -((-num + 2) >> 2);
+    int32_t res;
+    if (num >= 0) {
+        uint32_t u = ((uint32_t)num + 2U) >> 2U;
+        res = (int32_t)u;
+    } else {
+        int32_t neg_num = -num;
+        uint32_t u = ((uint32_t)neg_num + 2U) >> 2U;
+        res = -(int32_t)u;
+    }
+    return res;
 }
 
 /* 6-neighbor causal slope predictor W + round((2*N - NW - NN - WW + NE) / 4). */
@@ -212,30 +214,31 @@ static inline int32_t terrain_slope_pred(const int16_t *r_p2, const int16_t *r_p
                                          const int16_t *r_cur, unsigned y, unsigned x, unsigned b)
 {
     if (y == 0U) {
-        return (x == 1U) ? (int32_t)r_cur[0] : (2 * (int32_t)r_cur[x - 1U] - (int32_t)r_cur[x - 2U]);
+        return (x == 1U) ? (int32_t)r_cur[0]
+                         : ((2 * (int32_t)r_cur[x - 1U]) - (int32_t)r_cur[x - 2U]);
     }
     if (x == 0U) {
-        return (y == 1U) ? (int32_t)r_p1[0] : (2 * (int32_t)r_p1[0] - (int32_t)r_p2[0]);
+        return (y == 1U) ? (int32_t)r_p1[0] : ((2 * (int32_t)r_p1[0]) - (int32_t)r_p2[0]);
     }
     int32_t w = r_cur[x - 1U];
     int32_t n = r_p1[x];
     int32_t nw = r_p1[x - 1U];
-    int32_t nn = (y >= 2U) ? (int32_t)r_p2[x] : (n + nw - w);
+    int32_t nn = (y >= 2U) ? (int32_t)r_p2[x] : ((n + nw) - w);
     int32_t ww;
     int32_t ne;
-    if (x >= 2U && x + 1U < b) {
+    if ((x >= 2U) && ((x + 1U) < b)) {
         ww = r_cur[x - 2U];
         ne = r_p1[x + 1U];
-    } else if (x == 1U && x + 1U < b) {
+    } else if ((x == 1U) && ((x + 1U) < b)) {
         ne = r_p1[x + 1U];
         ww = w - (ne - n);
     } else if (x >= 2U) {
         ww = r_cur[x - 2U];
         ne = n + (w - ww);
     } else {
-        return w + n - nw;
+        return (w + n) - nw;
     }
-    return w + terrain_round_div4(2 * n - nw - nn - ww + ne);
+    return w + terrain_round_div4((((((2 * n) - nw) - nn) - ww) + ne));
 }
 
 /* Compute causal DPCM prediction at (y, x) for either MED or Slope mode. */
@@ -244,28 +247,38 @@ static inline int32_t terrain_dpcm_pred(const int16_t *r_p2, const int16_t *r_p1
                                         const int16_t *r_cur, unsigned y, unsigned x, unsigned b,
                                         bool is_slope)
 {
-    if (y == 0U && x == 0U) {
-        return 0;
+    int32_t res;
+    if ((y == 0U) && (x == 0U)) {
+        res = 0;
+    } else if (is_slope) {
+        res = terrain_slope_pred(r_p2, r_p1, r_cur, y, x, b);
+    } else if (y == 0U) {
+        res = (int32_t)r_cur[x - 1U];
+    } else if (x == 0U) {
+        res = (int32_t)r_p1[0];
+    } else {
+        res = terrain_med(r_cur[x - 1U], r_p1[x], r_p1[x - 1U]);
     }
-    if (is_slope) {
-        return terrain_slope_pred(r_p2, r_p1, r_cur, y, x, b);
-    }
-    if (y == 0U) {
-        return (int32_t)r_cur[x - 1U];
-    }
-    if (x == 0U) {
-        return (int32_t)r_p1[0];
-    }
-    return terrain_med(r_cur[x - 1U], r_p1[x], r_p1[x - 1U]);
+    return res;
 }
 
 /* Fill cvec[0..n-1] with orthonormal-scaled DCT-II cosines T_k(idx) via Chebyshev recurrence. */
 /* @implements REQ-TER-LLR-007 */
 static void terrain_fill_cos_n(unsigned b, unsigned idx, unsigned n, float *cvec)
 {
+    /* First half of cos(pi * (i + 0.5) / B) for B=15 and B=30 (second half is antisymmetric). */
+    static const float terrain_cos1_15[7] = {
+        0.994521916f, 0.95105654f,  0.866025388f, 0.74314481f,
+        0.587785244f, 0.406736642f, 0.207911685f,
+    };
+    static const float terrain_cos1_30[15] = {
+        0.99862951f,  0.987688363f, 0.965925813f, 0.933580399f, 0.891006529f,
+        0.838670552f, 0.777145982f, 0.707106769f, 0.629320383f, 0.544639051f,
+        0.453990489f, 0.35836795f,  0.258819044f, 0.156434461f, 0.0523359552f,
+    };
     float c1;
     if (b == 30U) {
-        c1 = (idx < 15U) ? terrain_cos1_30[idx] : -terrain_cos1_30[29U - idx];
+        c1 = (idx < 15U) ? terrain_cos1_30[idx] : (-terrain_cos1_30[29U - idx]);
     } else {
         if (idx < 7U) {
             c1 = terrain_cos1_15[idx];
@@ -276,18 +289,17 @@ static void terrain_fill_cos_n(unsigned b, unsigned idx, unsigned n, float *cvec
         }
     }
     cvec[0] = MCU_GEO_INV_SQRT2;
-    if (n <= 1U) {
-        return;
-    }
-    float two_c1 = 2.0f * c1;
-    float prev = 1.0f;
-    float cur = c1;
-    cvec[1] = c1;
-    for (unsigned k = 2U; k < n; ++k) {
-        float next = two_c1 * cur - prev;
-        prev = cur;
-        cur = next;
-        cvec[k] = cur;
+    if (n > 1U) {
+        float two_c1 = 2.0f * c1;
+        float prev = 1.0f;
+        float cur = c1;
+        cvec[1] = c1;
+        for (unsigned k = 2U; k < n; ++k) {
+            float next = (two_c1 * cur) - prev;
+            prev = cur;
+            cur = next;
+            cvec[k] = cur;
+        }
     }
 }
 
@@ -300,12 +312,12 @@ static inline bool terrain_read_chk(const mcu_geo_terrain_t *tile, size_t idx, u
         return true;
     }
     uint32_t *meta = tile->win_buf;
-    if (meta[5] != 0U && meta[3] == (uint32_t)idx) {
+    if ((meta[5] != 0U) && (meta[3] == (uint32_t)idx)) {
         *off_out = meta[4];
         return true;
     }
     uint32_t val = 0U;
-    size_t byte_off = (size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U + idx * 4U;
+    size_t byte_off = ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U) + (idx * 4U);
     if (!tile->read_fn(tile->read_ctx, byte_off, &val, 4U)) {
         return false;
     }
@@ -324,16 +336,16 @@ static bool terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, 
         return false;
     }
     uint32_t *meta = tile->win_buf;
-    uint32_t *data = meta + MCU_GEO_WIN_META_WORDS;
+    uint32_t *data = &meta[MCU_GEO_WIN_META_WORDS];
     uint32_t w = bit_pos >> 5U;
     uint32_t base_w = meta[0];
     uint32_t valid_w = meta[1];
-    if (valid_w < 2U || w < base_w || (w - base_w) >= (valid_w - 1U)) {
+    if ((valid_w < 2U) || (w < base_w) || ((w - base_w) >= (valid_w - 1U))) {
         uint32_t cap_w = meta[2];
         uint32_t avail_w = tile->bit_words - w;
         uint32_t load_w = (avail_w < cap_w) ? avail_w : cap_w;
-        size_t byte_off = (size_t)tile->bits_byte_off + (size_t)w * 4U;
-        if (load_w < 2U || !tile->read_fn(tile->read_ctx, byte_off, data, (size_t)load_w * 4U)) {
+        size_t byte_off = (size_t)tile->bits_byte_off + ((size_t)w * 4U);
+        if ((load_w < 2U) || (!tile->read_fn(tile->read_ctx, byte_off, data, (size_t)load_w * 4U))) {
             meta[1] = 0U;
             return false;
         }
@@ -349,11 +361,14 @@ static bool terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, 
 /* @implements REQ-TER-LLR-008 */
 static inline bool terrain_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos, uint32_t *w_out)
 {
+    bool ok;
     if (tile->read_fn == NULL) {
         *w_out = mcu_geo_peek25(tile->bits, bit_pos);
-        return true;
+        ok = true;
+    } else {
+        ok = terrain_win_peek25(tile, bit_pos, w_out);
     }
-    return terrain_win_peek25(tile, bit_pos, w_out);
+    return ok;
 }
 
 /* Bounds-checked single-peek unsigned Golomb-Rice reader (0 <= k <= 13). */
@@ -383,7 +398,7 @@ static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uin
             unsigned z = mcu_geo_ctz32(inv);
             qv += z;
             uint32_t total = z + 1U + k;
-            if (total > limit - p || qv > (MCU_GEO_MAX_URICE >> k)) {
+            if ((total > (limit - p)) || (qv > (MCU_GEO_MAX_URICE >> k))) {
                 return false;
             }
             if (k == 0U) {
@@ -392,7 +407,7 @@ static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uin
                 return true;
             }
             if (total <= avail) {
-                uint32_t rem = (w >> (z + 1U)) & ((1U << k) - 1U);
+                uint32_t rem = (w >> (z + 1U)) & ((((uint32_t)1U) << k) - 1U);
                 *pos = p + total;
                 *val_out = (qv << k) | rem;
                 return true;
@@ -402,12 +417,12 @@ static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uin
             if (!terrain_peek25(tile, p, &w2)) {
                 return false;
             }
-            uint32_t rem = w2 & ((1U << k) - 1U);
+            uint32_t rem = w2 & ((((uint32_t)1U) << k) - 1U);
             *pos = p + k;
             *val_out = (qv << k) | rem;
             return true;
         }
-        if (avail >= limit - p || qv > (MCU_GEO_MAX_URICE >> k)) {
+        if ((avail >= (limit - p)) || (qv > (MCU_GEO_MAX_URICE >> k))) {
             return false;
         }
         qv += avail;
@@ -421,11 +436,11 @@ static inline bool terrain_read_rice(const mcu_geo_terrain_t *tile, uint32_t *po
                                      unsigned k, int32_t *val_out)
 {
     uint32_t u;
-    if (!terrain_read_urice(tile, pos, limit, k, &u)) {
-        return false;
+    bool ok = terrain_read_urice(tile, pos, limit, k, &u);
+    if (ok) {
+        *val_out = mcu_geo_unzigzag(u);
     }
-    *val_out = mcu_geo_unzigzag(u);
-    return true;
+    return ok;
 }
 
 /* Fast inline signed Rice(k) reader for inner pixel loops. */
@@ -453,10 +468,10 @@ static inline bool terrain_read_rice_fast(const mcu_geo_terrain_t *tile, uint32_
     if (inv != 0U) {
         unsigned z = mcu_geo_ctz32(inv);
         uint32_t total = z + 1U + k;
-        if (total <= avail && total <= limit - p) {
+        if ((total <= avail) && (total <= (limit - p))) {
             uint32_t rem = (k != 0U) ? ((w >> (z + 1U)) & rmask) : 0U;
             *pos = p + total;
-            *val_out = mcu_geo_unzigzag(((uint32_t)z << k) | rem);
+            *val_out = mcu_geo_unzigzag((((uint32_t)z) << k) | rem);
             return true;
         }
     }
@@ -493,10 +508,10 @@ static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, uint32_t *pos,
             return false;
         }
         unsigned gz = mcu_geo_ctz32(w);
-        gbits = 2U * gz + 1U;
-        step = (1U << gz) | ((w >> (gz + 1U)) & ((1U << gz) - 1U));
+        gbits = (2U * gz) + 1U;
+        step = (((uint32_t)1U) << gz) | ((w >> (gz + 1U)) & ((((uint32_t)1U) << gz) - 1U));
     }
-    if (gbits + 2U > end_pos - p || step >= slot_limit - *nz_slot) {
+    if (((gbits + 2U) > (end_pos - p)) || (step >= (slot_limit - *nz_slot))) {
         return false;
     }
     p += gbits;
@@ -504,12 +519,16 @@ static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, uint32_t *pos,
     uint32_t vw = w >> gbits;
     int32_t err;
     if ((vw & 1U) != 0U) {
-        err = ((vw & 2U) != 0U) ? -1 : 1;
+        if ((vw & 2U) != 0U) {
+            err = -1;
+        } else {
+            err = 1;
+        }
         p += 2U;
     } else {
         unsigned rem_avail = avail - gbits;
         unsigned vz = (vw != 0U) ? mcu_geo_ctz32(vw) : 16U;
-        if (vz >= 12U || 2U * vz + 2U > rem_avail) {
+        if ((vz >= 12U) || (((2U * vz) + 2U) > rem_avail)) {
             if (!terrain_peek25(tile, p, &vw)) {
                 return false;
             }
@@ -518,14 +537,15 @@ static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, uint32_t *pos,
             }
             vz = mcu_geo_ctz32(vw);
         }
-        unsigned vbits = 2U * vz + 2U;
-        if (vbits > end_pos - p) {
+        unsigned vbits = (2U * vz) + 2U;
+        if (vbits > (end_pos - p)) {
             return false;
         }
-        uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
-        uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
+        uint32_t mag =
+            (((uint32_t)1U) << vz) | ((vw >> (vz + 1U)) & ((((uint32_t)1U) << vz) - 1U));
+        uint32_t neg = (vw >> ((2U * vz) + 1U)) & 1U;
         p += vbits;
-        err = neg ? -(int32_t)mag : (int32_t)mag;
+        err = (neg != 0U) ? (-(int32_t)mag) : (int32_t)mag;
     }
 
     *pos = p;
@@ -554,7 +574,7 @@ static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos,
             return false;
         }
         dc = *run_io + d;
-        if (dc < -32768 || dc > 32767) {
+        if ((dc < -32768) || (dc > 32767)) {
             return false;
         }
         *run_io = dc;
@@ -565,7 +585,7 @@ static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos,
             if (!terrain_read_urice(tile, pos, tile->max_bits, tile->k_max, &bmax_d)) {
                 return false;
             }
-            if (bmax_d > 65535U || dc + (int32_t)bmax_d > 32767) {
+            if ((bmax_d > 65535U) || ((dc + (int32_t)bmax_d) > 32767)) {
                 return false;
             }
             bmax_q = dc + (int32_t)bmax_d;
@@ -576,17 +596,19 @@ static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos,
             return false;
         }
         bmax_q = *run_io + d;
-        if (bmax_q < -32768 || bmax_q > 32767) {
+        if ((bmax_q < -32768) || (bmax_q > 32767)) {
             return false;
         }
         *run_io = bmax_q;
+    } else {
+        /* Residual tile without HAS_BMAX: no per-block DC/bmax header field. */
     }
 
     uint32_t ac_bits;
     if (!terrain_read_urice(tile, pos, tile->max_bits, tile->k_ac, &ac_bits)) {
         return false;
     }
-    if (ac_bits > tile->max_bits - *pos) {
+    if (ac_bits > (tile->max_bits - *pos)) {
         return false;
     }
 
@@ -604,8 +626,8 @@ static bool terrain_seek_block(const mcu_geo_terrain_t *tile, unsigned tr, unsig
 {
     unsigned sub = tc / tile->sub_stride;
     uint32_t pos;
-    if (!terrain_read_chk(tile, (size_t)tr * tile->sub_count + sub, &pos) ||
-        pos >= tile->max_bits) {
+    if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
+        (pos >= tile->max_bits)) {
         return false;
     }
     int32_t run = 0;
@@ -667,7 +689,7 @@ static bool terrain_dpcm_init(const mcu_geo_terrain_t *tile, const terrain_block
     st->has_base = has_base;
 
     if (is_rice) {
-        if (end_pos - pos < 4U) {
+        if ((end_pos - pos) < 4U) {
             return false;
         }
         uint32_t kw;
@@ -680,10 +702,12 @@ static bool terrain_dpcm_init(const mcu_geo_terrain_t *tile, const terrain_block
             return false;
         }
         st->k = k;
-        st->rmask = (1U << k) - 1U;
+        st->rmask = (((uint32_t)1U) << k) - 1U;
     } else if (!terrain_sparse_advance(tile, &pos, end_pos, st->slot_limit, &st->nz_slot,
                                        &st->nz_err)) {
         return false;
+    } else {
+        /* Initial sparse entry loaded. */
     }
     st->pos = pos;
     return true;
@@ -703,6 +727,8 @@ static inline bool terrain_dpcm_next_err(terrain_dpcm_st_t *st, int32_t *err_out
                                     &st->nz_err)) {
             return false;
         }
+    } else {
+        /* Zero residual at current sparse slot. */
     }
     ++st->slot;
     *err_out = err;
@@ -731,7 +757,7 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
         int16_t cval = has_base ? 0 : (int16_t)hdr->dc;
         if (out_q != NULL) {
             for (unsigned y = 0U; y < b; ++y) {
-                int16_t *dst = out_q + (size_t)y * out_stride;
+                int16_t *dst = &out_q[(size_t)y * out_stride];
                 for (unsigned x = 0U; x < b; ++x) {
                     dst[x] = cval;
                 }
@@ -741,11 +767,13 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
             q_win[1] = cval;
             q_win[2] = cval;
             q_win[3] = cval;
+        } else {
+            /* No output buffer requested. */
         }
         return true;
     }
 
-    if (!full_block && !has_base && ly1 == 0U && lx1 == 0U) {
+    if ((!full_block) && (!has_base) && (ly1 == 0U) && (lx1 == 0U)) {
         int16_t cval = (int16_t)hdr->dc;
         q_win[0] = cval;
         q_win[1] = cval;
@@ -768,12 +796,12 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
     int32_t max_q = -32768;
 
     for (unsigned y = 0U; y <= end_y; ++y) {
-        unsigned x_lim = (!full_block && y == end_y) ? (lx1 + 1U) : b;
-        int16_t *dst_row = (out_q != NULL) ? (out_q + (size_t)y * out_stride) : NULL;
+        unsigned x_lim = ((!full_block) && (y == end_y)) ? (lx1 + 1U) : b;
+        int16_t *dst_row = (out_q != NULL) ? (&out_q[(size_t)y * out_stride]) : NULL;
 
         for (unsigned x = 0U; x < x_lim; ++x) {
             int32_t v;
-            if (y == 0U && x == 0U && !has_base) {
+            if ((y == 0U) && (x == 0U) && (!has_base)) {
                 v = hdr->dc;
             } else {
                 int32_t err;
@@ -781,7 +809,8 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
                     return false;
                 }
                 v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, b, st.is_slope) + err;
-                if ((uint32_t)(v + 32768) > 65535U) {
+                int32_t v_off = v + 32768;
+                if ((uint32_t)v_off > 65535U) {
                     return false;
                 }
             }
@@ -791,10 +820,12 @@ static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_b
                 dst_row[x] = (int16_t)v;
             } else if (v > max_q) {
                 max_q = v;
+            } else {
+                /* max_q unchanged. */
             }
         }
 
-        if (!full_block && y == end_y) {
+        if ((!full_block) && (y == end_y)) {
             if (ly0 == ly1) {
                 q_win[0] = r_cur[lx0];
                 q_win[1] = r_cur[lx1];
@@ -858,13 +889,14 @@ static bool terrain_base_fetch_cell(const mcu_geo_terrain_t *base, unsigned r, u
     unsigned bb = base->block_size;
     unsigned tr = r / bb;
     unsigned tc = c / bb;
+    unsigned ly = r - (tr * bb);
+    unsigned lx = c - (tc * bb);
     int16_t q_win[4];
-    if (!terrain_base_fetch_win(base, tr, tc, r - tr * bb, c - tc * bb, r - tr * bb, c - tc * bb,
-                                q_win)) {
-        return false;
+    bool ok = terrain_base_fetch_win(base, tr, tc, ly, lx, ly, lx, q_win);
+    if (ok) {
+        *q_out = q_win[0];
     }
-    *q_out = q_win[0];
-    return true;
+    return ok;
 }
 
 /* Exact, FMA-invariant fixed-weight bilinear interpolation over four int16_t base corners. */
@@ -876,9 +908,9 @@ static inline float terrain_bilerp_q(int16_t q00, int16_t q01, int16_t q10, int1
     int32_t d10 = (int32_t)q10 - (int32_t)q00;
     int32_t d11 = (int32_t)q11 - (int32_t)q00;
     int32_t r0d = d01 * ui;
-    int32_t r1d = d10 * (128 - ui) + d11 * ui;
-    int32_t num = r0d * (128 - vi) + r1d * vi;
-    return ((float)q00 + (float)num * MCU_GEO_INV_16384) * q_step_m;
+    int32_t r1d = (d10 * (128 - ui)) + (d11 * ui);
+    int32_t num = (r0d * (128 - vi)) + (r1d * vi);
+    return ((float)q00 + ((float)num * MCU_GEO_INV_16384)) * q_step_m;
 }
 
 /* Map residual cell (r, c) to base grid corners (r0..r1, c0..c1) and weights (vi, ui in [0, 128]). */
@@ -888,27 +920,35 @@ static inline void terrain_base_coords(const mcu_geo_terrain_t *tile, unsigned r
                                        unsigned *c0_out, unsigned *c1_out, int32_t *ui_out)
 {
     const mcu_geo_terrain_t *base = tile->base;
-    float fy = (float)r * tile->base_r_scale + tile->base_r_off;
-    float fx = (float)c * tile->base_c_scale + tile->base_c_off;
-    float max_y = (float)(base->rows - 1U);
-    float max_x = (float)(base->cols - 1U);
+    float fy = ((float)r * tile->base_r_scale) + tile->base_r_off;
+    float fx = ((float)c * tile->base_c_scale) + tile->base_c_off;
+    unsigned max_r = (unsigned)base->rows - 1U;
+    unsigned max_c = (unsigned)base->cols - 1U;
+    float max_y = (float)max_r;
+    float max_x = (float)max_c;
     if (fy < 0.0f) {
         fy = 0.0f;
     } else if (fy > max_y) {
         fy = max_y;
+    } else {
+        /* fy already within [0, max_y]. */
     }
     if (fx < 0.0f) {
         fx = 0.0f;
     } else if (fx > max_x) {
         fx = max_x;
+    } else {
+        /* fx already within [0, max_x]. */
     }
     unsigned r0 = (unsigned)fy;
     unsigned c0 = (unsigned)fx;
-    unsigned r1 = (r0 + 1U < base->rows) ? (r0 + 1U) : r0;
-    unsigned c1 = (c0 + 1U < base->cols) ? (c0 + 1U) : c0;
+    unsigned r1 = ((r0 + 1U) < base->rows) ? (r0 + 1U) : r0;
+    unsigned c1 = ((c0 + 1U) < base->cols) ? (c0 + 1U) : c0;
     /* fy, fx <= 65534 < 2^24 => r0, c0 are exact integers, so (fy - r0) < 1 and vi, ui <= 128. */
-    int32_t vi = (int32_t)((fy - (float)r0) * 128.0f + 0.5f);
-    int32_t ui = (int32_t)((fx - (float)c0) * 128.0f + 0.5f);
+    float vi_f = ((fy - (float)r0) * 128.0f) + 0.5f;
+    float ui_f = ((fx - (float)c0) * 128.0f) + 0.5f;
+    int32_t vi = (int32_t)vi_f;
+    int32_t ui = (int32_t)ui_f;
     *r0_out = r0;
     *r1_out = r1;
     *vi_out = vi;
@@ -923,28 +963,35 @@ static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsig
                                 float *pred_out)
 {
     const mcu_geo_terrain_t *base = tile->base;
-    unsigned r0, r1, c0, c1;
-    int32_t vi, ui;
+    unsigned r0;
+    unsigned r1;
+    unsigned c0;
+    unsigned c1;
+    int32_t vi;
+    int32_t ui;
     terrain_base_coords(tile, r, c, &r0, &r1, &vi, &c0, &c1, &ui);
 
-    int16_t q00, q01, q10, q11;
+    int16_t q00;
+    int16_t q01;
+    int16_t q10;
+    int16_t q11;
     if (tile->base_cache_q != NULL) {
         size_t bcols = base->cols;
         const int16_t *bc = tile->base_cache_q;
-        q00 = bc[(size_t)r0 * bcols + c0];
-        q01 = bc[(size_t)r0 * bcols + c1];
-        q10 = bc[(size_t)r1 * bcols + c0];
-        q11 = bc[(size_t)r1 * bcols + c1];
+        q00 = bc[((size_t)r0 * bcols) + c0];
+        q01 = bc[((size_t)r0 * bcols) + c1];
+        q10 = bc[((size_t)r1 * bcols) + c0];
+        q11 = bc[((size_t)r1 * bcols) + c1];
     } else {
         unsigned bb = base->block_size;
         unsigned tr0 = r0 / bb;
         unsigned tr1 = r1 / bb;
         unsigned tc0 = c0 / bb;
         unsigned tc1 = c1 / bb;
-        if (tr0 == tr1 && tc0 == tc1) {
+        if ((tr0 == tr1) && (tc0 == tc1)) {
             int16_t w[4];
-            if (!terrain_base_fetch_win(base, tr0, tc0, r0 - tr0 * bb, c0 - tc0 * bb, r1 - tr0 * bb,
-                                        c1 - tc0 * bb, w)) {
+            if (!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
+                                        r1 - (tr0 * bb), c1 - (tc0 * bb), w)) {
                 return false;
             }
             q00 = w[0];
@@ -952,11 +999,12 @@ static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsig
             q10 = w[2];
             q11 = w[3];
         } else if (tr0 == tr1) {
-            int16_t wl[4], wr[4];
-            if (!terrain_base_fetch_win(base, tr0, tc0, r0 - tr0 * bb, c0 - tc0 * bb, r1 - tr0 * bb,
-                                        c0 - tc0 * bb, wl) ||
-                !terrain_base_fetch_win(base, tr0, tc1, r0 - tr0 * bb, c1 - tc1 * bb, r1 - tr0 * bb,
-                                        c1 - tc1 * bb, wr)) {
+            int16_t wl[4];
+            int16_t wr[4];
+            if ((!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
+                                         r1 - (tr0 * bb), c0 - (tc0 * bb), wl)) ||
+                (!terrain_base_fetch_win(base, tr0, tc1, r0 - (tr0 * bb), c1 - (tc1 * bb),
+                                         r1 - (tr0 * bb), c1 - (tc1 * bb), wr))) {
                 return false;
             }
             q00 = wl[0];
@@ -964,11 +1012,12 @@ static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsig
             q01 = wr[0];
             q11 = wr[2];
         } else if (tc0 == tc1) {
-            int16_t wt[4], wb[4];
-            if (!terrain_base_fetch_win(base, tr0, tc0, r0 - tr0 * bb, c0 - tc0 * bb, r0 - tr0 * bb,
-                                        c1 - tc0 * bb, wt) ||
-                !terrain_base_fetch_win(base, tr1, tc0, r1 - tr1 * bb, c0 - tc0 * bb, r1 - tr1 * bb,
-                                        c1 - tc0 * bb, wb)) {
+            int16_t wt[4];
+            int16_t wb[4];
+            if ((!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
+                                         r0 - (tr0 * bb), c1 - (tc0 * bb), wt)) ||
+                (!terrain_base_fetch_win(base, tr1, tc0, r1 - (tr1 * bb), c0 - (tc0 * bb),
+                                         r1 - (tr1 * bb), c1 - (tc0 * bb), wb))) {
                 return false;
             }
             q00 = wt[0];
@@ -976,10 +1025,10 @@ static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsig
             q10 = wb[0];
             q11 = wb[1];
         } else {
-            if (!terrain_base_fetch_cell(base, r0, c0, &q00) ||
-                !terrain_base_fetch_cell(base, r0, c1, &q01) ||
-                !terrain_base_fetch_cell(base, r1, c0, &q10) ||
-                !terrain_base_fetch_cell(base, r1, c1, &q11)) {
+            if ((!terrain_base_fetch_cell(base, r0, c0, &q00)) ||
+                (!terrain_base_fetch_cell(base, r0, c1, &q01)) ||
+                (!terrain_base_fetch_cell(base, r1, c0, &q10)) ||
+                (!terrain_base_fetch_cell(base, r1, c1, &q11))) {
                 return false;
             }
         }
@@ -1051,7 +1100,7 @@ static bool terrain_base_fill_subblock(const mcu_geo_terrain_t *base, unsigned b
         unsigned x_lim = (y == y_hi) ? (x_hi + 1U) : bb;
         for (unsigned x = 0U; x < x_lim; ++x) {
             int32_t v;
-            if (y == 0U && x == 0U) {
+            if ((y == 0U) && (x == 0U)) {
                 v = hdr.dc;
             } else {
                 int32_t err;
@@ -1059,13 +1108,14 @@ static bool terrain_base_fill_subblock(const mcu_geo_terrain_t *base, unsigned b
                     return false;
                 }
                 v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, bb, st.is_slope) + err;
-                if ((uint32_t)(v + 32768) > 65535U) {
+                int32_t v_off = v + 32768;
+                if ((uint32_t)v_off > 65535U) {
                     return false;
                 }
             }
             r_cur[x] = (int16_t)v;
-            if (y >= y_lo && x >= x_lo && x <= x_hi) {
-                patch[base_r0 + y - r_origin][base_c0 + x - c_origin] = (int16_t)v;
+            if ((y >= y_lo) && (x >= x_lo) && (x <= x_hi)) {
+                patch[(base_r0 + y) - r_origin][(base_c0 + x) - c_origin] = (int16_t)v;
             }
         }
         int16_t *rot = r_p2;
@@ -1082,19 +1132,25 @@ static bool terrain_base_patch_init(const mcu_geo_terrain_t *tile, unsigned tr, 
 {
     bp->tile = tile;
     bp->use_patch = false;
-    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U || tile->base_cache_q != NULL) {
+    if (((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U) || (tile->base_cache_q != NULL)) {
         return true;
     }
     unsigned b = tile->block_size;
-    unsigned r_lo0, r_lo1, c_lo0, c_lo1;
-    unsigned r_hi0, r_hi1, c_hi0, c_hi1;
+    unsigned r_lo0;
+    unsigned r_lo1;
+    unsigned c_lo0;
+    unsigned c_lo1;
+    unsigned r_hi0;
+    unsigned r_hi1;
+    unsigned c_hi0;
+    unsigned c_hi1;
     int32_t dummy;
     terrain_base_coords(tile, tr * b, tc * b, &r_lo0, &r_lo1, &dummy, &c_lo0, &c_lo1, &dummy);
-    terrain_base_coords(tile, tr * b + b - 1U, tc * b + b - 1U, &r_hi0, &r_hi1, &dummy, &c_hi0,
-                        &c_hi1, &dummy);
+    terrain_base_coords(tile, ((tr * b) + b) - 1U, ((tc * b) + b) - 1U, &r_hi0, &r_hi1, &dummy,
+                        &c_hi0, &c_hi1, &dummy);
 
-    if (r_hi1 - r_lo0 + 1U > MCU_GEO_BASE_PATCH_MAX ||
-        c_hi1 - c_lo0 + 1U > MCU_GEO_BASE_PATCH_MAX) {
+    if ((((r_hi1 - r_lo0) + 1U) > MCU_GEO_BASE_PATCH_MAX) ||
+        (((c_hi1 - c_lo0) + 1U) > MCU_GEO_BASE_PATCH_MAX)) {
         return true; /* Fall back to per-cell base lookup. */
     }
 
@@ -1102,14 +1158,16 @@ static bool terrain_base_patch_init(const mcu_geo_terrain_t *tile, unsigned tr, 
     unsigned bb = base->block_size;
     bp->r_origin = r_lo0;
     bp->c_origin = c_lo0;
-    for (unsigned btr = r_lo0 / bb; btr <= r_hi1 / bb; ++btr) {
+    unsigned btr_end = r_hi1 / bb;
+    unsigned btc_end = c_hi1 / bb;
+    for (unsigned btr = r_lo0 / bb; btr <= btr_end; ++btr) {
         unsigned br_s = btr * bb;
         unsigned y_lo = (r_lo0 > br_s) ? (r_lo0 - br_s) : 0U;
-        unsigned y_hi = (r_hi1 < br_s + bb - 1U) ? (r_hi1 - br_s) : (bb - 1U);
-        for (unsigned btc = c_lo0 / bb; btc <= c_hi1 / bb; ++btc) {
+        unsigned y_hi = (r_hi1 < ((br_s + bb) - 1U)) ? (r_hi1 - br_s) : (bb - 1U);
+        for (unsigned btc = c_lo0 / bb; btc <= btc_end; ++btc) {
             unsigned bc_s = btc * bb;
             unsigned x_lo = (c_lo0 > bc_s) ? (c_lo0 - bc_s) : 0U;
-            unsigned x_hi = (c_hi1 < bc_s + bb - 1U) ? (c_hi1 - bc_s) : (bb - 1U);
+            unsigned x_hi = (c_hi1 < ((bc_s + bb) - 1U)) ? (c_hi1 - bc_s) : (bb - 1U);
             if (!terrain_base_fill_subblock(base, btr, btc, y_lo, y_hi, x_lo, x_hi, r_lo0, c_lo0,
                                             bp->patch)) {
                 return false;
@@ -1125,18 +1183,25 @@ static inline bool terrain_base_patch_pred_m(const terrain_base_patch_t *bp, uns
                                              float *pred_out)
 {
     const mcu_geo_terrain_t *tile = bp->tile;
+    bool ok;
     if (bp->use_patch) {
-        unsigned r0, r1, c0, c1;
-        int32_t vi, ui;
+        unsigned r0;
+        unsigned r1;
+        unsigned c0;
+        unsigned c1;
+        int32_t vi;
+        int32_t ui;
         terrain_base_coords(tile, r, c, &r0, &r1, &vi, &c0, &c1, &ui);
         int16_t q00 = bp->patch[r0 - bp->r_origin][c0 - bp->c_origin];
         int16_t q01 = bp->patch[r0 - bp->r_origin][c1 - bp->c_origin];
         int16_t q10 = bp->patch[r1 - bp->r_origin][c0 - bp->c_origin];
         int16_t q11 = bp->patch[r1 - bp->r_origin][c1 - bp->c_origin];
         *pred_out = terrain_bilerp_q(q00, q01, q10, q11, ui, vi, tile->base->q_step_m);
-        return true;
+        ok = true;
+    } else {
+        ok = terrain_base_pred_m(tile, r, c, pred_out);
     }
-    return terrain_base_pred_m(tile, r, c, pred_out);
+    return ok;
 }
 
 /* Full-block DPCM decoder outputting metres HAE (to out_hae_m[] or tracking max into *max_out). */
@@ -1162,9 +1227,9 @@ static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_b
     unsigned idx = 0U;
 
     for (unsigned y = 0U; y < b; ++y) {
-        for (unsigned x = 0U; x < b; ++x, ++idx) {
+        for (unsigned x = 0U; x < b; ++x) {
             int32_t v;
-            if (y == 0U && x == 0U && !st.has_base) {
+            if ((y == 0U) && (x == 0U) && (!st.has_base)) {
                 v = hdr->dc;
             } else {
                 int32_t err;
@@ -1172,7 +1237,8 @@ static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_b
                     return false;
                 }
                 v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, b, st.is_slope) + err;
-                if ((uint32_t)(v + 32768) > 65535U) {
+                int32_t v_off = v + 32768;
+                if ((uint32_t)v_off > 65535U) {
                     return false;
                 }
             }
@@ -1187,10 +1253,13 @@ static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_b
             }
             if (out_hae_m != NULL) {
                 out_hae_m[idx] = val_m;
-            } else if (!have_max || val_m > best_m) {
+            } else if ((!have_max) || (val_m > best_m)) {
                 best_m = val_m;
                 have_max = true;
+            } else {
+                /* best_m unchanged. */
             }
+            idx += 1U;
         }
         int16_t *rot = r_p2;
         r_p2 = r_p1;
@@ -1214,7 +1283,7 @@ static bool terrain_dct_parse_hdr(const mcu_geo_terrain_t *tile, const terrain_b
                                   bool *has_outliers_out)
 {
     unsigned b = tile->block_size;
-    if (tile->q_dct_m <= 0.0f || (b != 15U && b != 30U)) {
+    if ((tile->q_dct_m <= 0.0f) || ((b != 15U) && (b != 30U))) {
         return false;
     }
     uint32_t pos = hdr->pos + 2U;
@@ -1234,7 +1303,7 @@ static bool terrain_dct_parse_hdr(const mcu_geo_terrain_t *tile, const terrain_b
         if (!terrain_read_urice(tile, &pos, end_pos, 8U, &dct_bits)) {
             return false;
         }
-        if (dct_bits > end_pos - pos) {
+        if (dct_bits > (end_pos - pos)) {
             return false;
         }
         dct_end = pos + dct_bits;
@@ -1256,7 +1325,9 @@ static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terra
     unsigned total = b * b;
     bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
 
-    uint32_t pos, dct_end, end_pos;
+    uint32_t pos;
+    uint32_t dct_end;
+    uint32_t end_pos;
     bool has_out;
     if (!terrain_dct_parse_hdr(tile, hdr, &pos, &dct_end, &end_pos, &has_out)) {
         return false;
@@ -1287,7 +1358,7 @@ static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terra
         while (cur_off >= cur_len) {
             cur_off -= cur_len;
             cur_d++;
-            cur_len = (cur_d < b) ? (cur_d + 1U) : (2U * b - 1U - cur_d);
+            cur_len = (cur_d < b) ? (cur_d + 1U) : (((2U * b) - 1U) - cur_d);
         }
         unsigned v0 = (cur_d < b) ? 0U : (cur_d - (b - 1U));
         unsigned v = v0 + cur_off;
@@ -1297,7 +1368,7 @@ static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terra
 
     float base_m;
     if (has_base) {
-        if (!terrain_base_pred_m(tile, tr * b + ly, tc * b + lx, &base_m)) {
+        if (!terrain_base_pred_m(tile, (tr * b) + ly, (tc * b) + lx, &base_m)) {
             return false;
         }
     } else {
@@ -1305,10 +1376,10 @@ static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terra
     }
 
     float scale = tile->q_dct_m * (2.0f / (float)b);
-    float val_m = base_m + acc * scale;
+    float val_m = base_m + (acc * scale);
 
     if (has_out) {
-        unsigned target_slot = ly * b + lx + 1U;
+        unsigned target_slot = (ly * b) + lx + 1U;
         unsigned out_slot = 0U;
         int32_t out_dq = 0;
         while (out_slot < target_slot) {
@@ -1334,8 +1405,8 @@ static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_b
     unsigned b = tile->block_size;
     unsigned total = b * b;
     bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-    unsigned r = tr * b + ly;
-    unsigned c = tc * b + lx;
+    unsigned r = (tr * b) + ly;
+    unsigned c = (tc * b) + lx;
 
     if (hdr->ac_bits == 0U) {
         if (has_base) {
@@ -1377,7 +1448,7 @@ static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_b
         }
         uint32_t pos = hdr->pos + 2U;
         uint32_t end_pos = hdr->pos + hdr->ac_bits;
-        unsigned target_slot = ly * b + lx + 1U;
+        unsigned target_slot = (ly * b) + lx + 1U;
         unsigned nz_slot = 0U;
         int32_t nz_err = 0;
         int32_t dq = 0;
@@ -1393,7 +1464,7 @@ static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_b
         if (!terrain_base_pred_m(tile, r, c, &pred_m)) {
             return false;
         }
-        *hae_m_out = pred_m + (float)dq * (0.5f * tile->q_step_m);
+        *hae_m_out = pred_m + ((float)dq * (0.5f * tile->q_step_m));
         return true;
     }
 
@@ -1408,7 +1479,9 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
                                        const terrain_base_patch_t *bp, unsigned tr, unsigned tc,
                                        float *out_hae_m)
 {
-    uint32_t pos, dct_end, end_pos;
+    uint32_t pos;
+    uint32_t dct_end;
+    uint32_t end_pos;
     bool has_out;
     if (!terrain_dct_parse_hdr(tile, hdr, &pos, &dct_end, &end_pos, &has_out)) {
         return false;
@@ -1429,25 +1502,27 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
         return false;
     }
     unsigned slot = 1U;
-    for (unsigned d = 0U; d < 2U * b - 1U; ++d) {
+    unsigned d_lim = (2U * b) - 1U;
+    for (unsigned d = 0U; d < d_lim; ++d) {
         unsigned v0 = (d < b) ? 0U : (d - (b - 1U));
         unsigned v1 = (d < b) ? d : (b - 1U);
-        for (unsigned v = v0; v <= v1; ++v, ++slot) {
+        for (unsigned v = v0; v <= v1; ++v) {
             unsigned u = d - v;
             float cval = 0.0f;
             if (slot == nz_slot) {
                 cval = (float)nz_val;
                 /* Anti-diagonal order visits each column u with strictly increasing v = d - u. */
                 col_max_v[u] = (uint8_t)(v + 1U);
-                col_mask |= 1U << u;
-                if (u + 1U > max_u_cnt) {
+                col_mask |= ((uint32_t)1U) << u;
+                if ((u + 1U) > max_u_cnt) {
                     max_u_cnt = u + 1U;
                 }
                 if (!terrain_sparse_advance(tile, &pos, dct_end, total + 1U, &nz_slot, &nz_val)) {
                     return false;
                 }
             }
-            out_hae_m[v * b + u] = cval;
+            out_hae_m[(v * b) + u] = cval;
+            slot += 1U;
         }
     }
 
@@ -1459,12 +1534,12 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
 
         /* Pass 1: 1D vertical IDCT on non-empty columns using even/odd symmetry. */
         for (unsigned u = 0U; u < max_u_cnt; ++u) {
-            if ((col_mask & (1U << u)) == 0U) {
+            if ((col_mask & (((uint32_t)1U) << u)) == 0U) {
                 continue;
             }
             unsigned mv = col_max_v[u];
             for (unsigned v = 0U; v < mv; ++v) {
-                line[v] = out_hae_m[v * b + u];
+                line[v] = out_hae_m[(v * b) + u];
             }
             for (unsigned y = 0U; y < half; ++y) {
                 terrain_fill_cos_n(b, y, mv, cvec);
@@ -1476,8 +1551,8 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
                 for (unsigned v = 1U; v < mv; v += 2U) {
                     odd_s += line[v] * cvec[v];
                 }
-                out_hae_m[y * b + u] = even_s + odd_s;
-                out_hae_m[(b - 1U - y) * b + u] = even_s - odd_s;
+                out_hae_m[(y * b) + u] = even_s + odd_s;
+                out_hae_m[(((b - 1U) - y) * b) + u] = even_s - odd_s;
             }
             if ((b & 1U) != 0U) {
                 float mid = line[0] * MCU_GEO_INV_SQRT2;
@@ -1486,13 +1561,13 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
                     mid += sgn * line[v];
                     sgn = -sgn;
                 }
-                out_hae_m[half * b + u] = mid;
+                out_hae_m[(half * b) + u] = mid;
             }
         }
 
         /* Pass 2: 1D horizontal IDCT on every row, pre-scaling line[] (avoids memcpy). */
         for (unsigned y = 0U; y < b; ++y) {
-            float *row = out_hae_m + y * b;
+            float *row = &out_hae_m[y * b];
             for (unsigned u = 0U; u < max_u_cnt; ++u) {
                 line[u] = row[u] * scale;
             }
@@ -1507,7 +1582,7 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
                     odd_s += line[u] * cvec[u];
                 }
                 row[x] = even_s + odd_s;
-                row[b - 1U - x] = even_s - odd_s;
+                row[(b - 1U) - x] = even_s - odd_s;
             }
             if ((b & 1U) != 0U) {
                 float mid = line[0] * MCU_GEO_INV_SQRT2;
@@ -1538,19 +1613,20 @@ static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
     unsigned c0 = tc * b;
     unsigned idx = 0U;
     for (unsigned y = 0U; y < b; ++y) {
-        for (unsigned x = 0U; x < b; ++x, ++idx) {
+        for (unsigned x = 0U; x < b; ++x) {
             float base_m = const_base;
-            if (has_base && !terrain_base_patch_pred_m(bp, r0 + y, c0 + x, &base_m)) {
+            if (has_base && (!terrain_base_patch_pred_m(bp, r0 + y, c0 + x, &base_m))) {
                 return false;
             }
             float fix_m = 0.0f;
-            if (idx + 1U == out_slot) {
+            if ((idx + 1U) == out_slot) {
                 fix_m = (float)out_dq * gstep;
                 if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &out_slot, &out_dq)) {
                     return false;
                 }
             }
             out_hae_m[idx] += base_m + fix_m;
+            idx += 1U;
         }
     }
     return true;
@@ -1566,11 +1642,11 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
     unsigned total = b * b;
     bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
 
-    if (hdr->ac_bits == 0U && !has_base) {
+    if ((hdr->ac_bits == 0U) && (!has_base)) {
         *max_hae_m_out = (float)hdr->dc * tile->q_step_m;
         return true;
     }
-    if (hdr->ac_bits > 0U && hdr->ac_bits < 2U) {
+    if ((hdr->ac_bits > 0U) && (hdr->ac_bits < 2U)) {
         return false;
     }
 
@@ -1584,7 +1660,7 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
     }
 
     /* Fast path: standalone DPCM block max uses only rolling 3-row integer buffer. */
-    if (!has_base && mode <= MCU_GEO_MODE_DPCM_SLOPE) {
+    if ((!has_base) && (mode <= MCU_GEO_MODE_DPCM_SLOPE)) {
         int16_t q_win[4];
         if (!terrain_decode_dpcm_q(tile, hdr, mode, 0U, 0U, 0U, 0U, true, NULL, 0U, q_win)) {
             return false;
@@ -1598,7 +1674,7 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
         return false;
     }
 
-    if (hdr->ac_bits > 0U && mode <= MCU_GEO_MODE_DPCM_SLOPE) {
+    if ((hdr->ac_bits > 0U) && (mode <= MCU_GEO_MODE_DPCM_SLOPE)) {
         return terrain_decode_dpcm_m(tile, hdr, &bp, mode, tr, tc, NULL, max_hae_m_out);
     }
 
@@ -1607,7 +1683,7 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
     bool have_max = false;
     float best_m = 0.0f;
 
-    if (hdr->ac_bits == 0U || mode == MCU_GEO_MODE_SPARSE_FIX) {
+    if ((hdr->ac_bits == 0U) || (mode == MCU_GEO_MODE_SPARSE_FIX)) {
         if (!has_base) {
             return false;
         }
@@ -1624,22 +1700,23 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
         float gstep = 0.5f * tile->q_step_m;
         unsigned idx = 0U;
         for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x, ++idx) {
+            for (unsigned x = 0U; x < b; ++x) {
                 float pred_m;
                 if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &pred_m)) {
                     return false;
                 }
-                if (idx + 1U == nz_slot) {
+                if ((idx + 1U) == nz_slot) {
                     pred_m += (float)nz_err * gstep;
                     if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot,
                                                 &nz_err)) {
                         return false;
                     }
                 }
-                if (!have_max || pred_m > best_m) {
+                if ((!have_max) || (pred_m > best_m)) {
                     best_m = pred_m;
                     have_max = true;
                 }
+                idx += 1U;
             }
         }
         *max_hae_m_out = best_m;
@@ -1647,7 +1724,9 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
     }
 
     /* Mode 3: DCT_GUARD row-by-row streaming max (360 B stack, bitmask avoids memset). */
-    uint32_t dct_start, dct_end, end_pos;
+    uint32_t dct_start;
+    uint32_t dct_end;
+    uint32_t end_pos;
     bool has_out;
     if (!terrain_dct_parse_hdr(tile, hdr, &dct_start, &dct_end, &end_pos, &has_out)) {
         return false;
@@ -1695,42 +1774,42 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
             while (cur_off >= cur_len) {
                 cur_off -= cur_len;
                 cur_d++;
-                cur_len = (cur_d < b) ? (cur_d + 1U) : (2U * b - 1U - cur_d);
+                cur_len = (cur_d < b) ? (cur_d + 1U) : (((2U * b) - 1U) - cur_d);
             }
             unsigned v0 = (cur_d < b) ? 0U : (cur_d - (b - 1U));
             unsigned v = v0 + cur_off;
             unsigned u = cur_d - v;
             float term = (float)nz_val * cy[v];
-            uint32_t ubit = 1U << u;
+            uint32_t ubit = ((uint32_t)1U) << u;
             if ((u_mask & ubit) == 0U) {
                 row_u[u] = term;
                 u_mask |= ubit;
             } else {
                 row_u[u] += term;
             }
-            if (u + 1U > max_u_cnt) {
+            if ((u + 1U) > max_u_cnt) {
                 max_u_cnt = u + 1U;
             }
         }
 
-        for (unsigned x = 0U; x < b; ++x, ++idx) {
+        for (unsigned x = 0U; x < b; ++x) {
             float add_m = 0.0f;
             if (u_mask != 0U) {
                 terrain_fill_cos_n(b, x, max_u_cnt, cx);
                 float s = 0.0f;
                 for (unsigned u = 0U; u < max_u_cnt; ++u) {
-                    if ((u_mask & (1U << u)) != 0U) {
+                    if ((u_mask & (((uint32_t)1U) << u)) != 0U) {
                         s += row_u[u] * cx[u];
                     }
                 }
                 add_m = s * scale;
             }
             float base_m = const_base;
-            if (has_base && !terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &base_m)) {
+            if (has_base && (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &base_m))) {
                 return false;
             }
             float fix_m = 0.0f;
-            if (idx + 1U == out_slot) {
+            if ((idx + 1U) == out_slot) {
                 fix_m = (float)out_dq * gstep;
                 if (!terrain_sparse_advance(tile, &out_pos, end_pos, total + 1U, &out_slot,
                                             &out_dq)) {
@@ -1738,10 +1817,11 @@ static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
                 }
             }
             float val_m = base_m + add_m + fix_m;
-            if (!have_max || val_m > best_m) {
+            if ((!have_max) || (val_m > best_m)) {
                 best_m = val_m;
                 have_max = true;
             }
+            idx += 1U;
         }
     }
     *max_hae_m_out = best_m;
@@ -1772,51 +1852,56 @@ static bool terrain_parse_header_words(const uint32_t w[MCU_GEO_TERRAIN_HEADER_W
     uint8_t k_max = (uint8_t)((cfg >> 24U) & 0x0fU);
     uint8_t flags = (uint8_t)((cfg >> 28U) & 0x0fU);
 
-    int16_t tile_min_q = (int16_t)(w[6] & 0xffffU);
-    int16_t tile_max_q = (int16_t)(w[6] >> 16U);
+    uint32_t tmin_u = w[6] & 0xffffU;
+    uint32_t tmax_u = w[6] >> 16U;
+    int16_t tile_min_q = (int16_t)tmin_u;
+    int16_t tile_max_q = (int16_t)tmax_u;
     uint32_t q_step_mm = w[7];
     uint32_t bit_words = w[8];
     uint32_t q_dct_mm = w[9];
     uint32_t prov = w[10];
     uint32_t crc32 = w[11];
 
-    if (b == 0U || b > MCU_GEO_TERRAIN_MAX_BLOCK_SIZE || sub_stride == 0U) {
+    if ((b == 0U) || (b > MCU_GEO_TERRAIN_MAX_BLOCK_SIZE) || (sub_stride == 0U)) {
         return false;
     }
-    if (rows == 0U || cols == 0U || (rows % b) != 0U || (cols % b) != 0U) {
+    if ((rows == 0U) || (cols == 0U) || ((rows % b) != 0U) || ((cols % b) != 0U)) {
         return false;
     }
-    if (k_dc > MCU_GEO_MAX_K || k_ac > MCU_GEO_MAX_K || k_max > MCU_GEO_MAX_K) {
+    if ((k_dc > MCU_GEO_MAX_K) || (k_ac > MCU_GEO_MAX_K) || (k_max > MCU_GEO_MAX_K)) {
         return false;
     }
-    if (span == 0U || span > MCU_GEO_DEG180_E7) {
+    if ((span == 0U) || (span > MCU_GEO_DEG180_E7)) {
         return false;
     }
-    if (lat_s < -MCU_GEO_DEG90_E7 || lat_s >= MCU_GEO_DEG90_E7 ||
-        (uint32_t)(MCU_GEO_DEG90_E7 - lat_s) < span) {
+    if ((lat_s < (-MCU_GEO_DEG90_E7)) || (lat_s >= MCU_GEO_DEG90_E7)) {
         return false;
     }
-    if (lon_w < -(int32_t)MCU_GEO_DEG180_E7 || lon_w >= (int32_t)MCU_GEO_DEG180_E7) {
+    int32_t lat_room = MCU_GEO_DEG90_E7 - lat_s;
+    if ((uint32_t)lat_room < span) {
         return false;
     }
-    if (tile_min_q > tile_max_q || q_step_mm == 0U || q_step_mm > 1000000U ||
-        q_dct_mm > 1000000U) {
+    if ((lon_w < (-(int32_t)MCU_GEO_DEG180_E7)) || (lon_w >= (int32_t)MCU_GEO_DEG180_E7)) {
         return false;
     }
-    if (bit_words < 2U || bit_words > 0x07ffffffU) {
+    if ((tile_min_q > tile_max_q) || (q_step_mm == 0U) || (q_step_mm > 1000000U) ||
+        (q_dct_mm > 1000000U)) {
+        return false;
+    }
+    if ((bit_words < 2U) || (bit_words > 0x07ffffffU)) {
         return false;
     }
 
     uint16_t nt_r = (uint16_t)(rows / b);
     uint16_t nt_c = (uint16_t)(cols / b);
-    uint16_t sub_count = (uint16_t)(((uint32_t)nt_c + sub_stride - 1U) / sub_stride);
-    uint32_t max_chk_words = 0x3fffffffU - MCU_GEO_TERRAIN_HEADER_WORDS - bit_words;
-    if ((uint32_t)sub_count > max_chk_words / (uint32_t)nt_r) {
+    uint16_t sub_count = (uint16_t)((((uint32_t)nt_c + sub_stride) - 1U) / sub_stride);
+    uint32_t max_chk_words = (0x3fffffffU - MCU_GEO_TERRAIN_HEADER_WORDS) - bit_words;
+    if ((uint32_t)sub_count > (max_chk_words / (uint32_t)nt_r)) {
         return false;
     }
     uint32_t chk_words = (uint32_t)nt_r * (uint32_t)sub_count;
     uint32_t total_words = MCU_GEO_TERRAIN_HEADER_WORDS + chk_words + bit_words;
-    if (size_bytes / 4U < (size_t)total_words) {
+    if ((size_bytes / 4U) < (size_t)total_words) {
         return false;
     }
 
@@ -1875,10 +1960,10 @@ static bool terrain_parse_header_words(const uint32_t w[MCU_GEO_TERRAIN_HEADER_W
 /* @implements REQ-TER-LLR-003 */
 static bool terrain_open_common(const void *buf, size_t size_bytes, mcu_geo_terrain_t *out)
 {
-    if (buf == NULL || out == NULL) {
+    if ((buf == NULL) || (out == NULL)) {
         return false;
     }
-    if (((uintptr_t)buf & 3U) != 0U || size_bytes < MCU_GEO_TERRAIN_HEADER_WORDS * 4U) {
+    if ((((uintptr_t)buf & 3U) != 0U) || (size_bytes < ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U))) {
         return false;
     }
 
@@ -1889,9 +1974,9 @@ static bool terrain_open_common(const void *buf, size_t size_bytes, mcu_geo_terr
         return false;
     }
 
-    const uint32_t *chk_off = w + MCU_GEO_TERRAIN_HEADER_WORDS;
-    const uint32_t *bits = chk_off + chk_words;
-    if (bits[out->bit_words - 1U] != 0U || chk_off[0] != 0U) {
+    const uint32_t *chk_off = &w[MCU_GEO_TERRAIN_HEADER_WORDS];
+    const uint32_t *bits = &chk_off[chk_words];
+    if ((bits[out->bit_words - 1U] != 0U) || (chk_off[0] != 0U)) {
         return false;
     }
 
@@ -1906,11 +1991,11 @@ static bool terrain_open_reader_common(mcu_geo_terrain_read_fn read_fn, void *re
                                        size_t size_bytes, uint32_t *win_buf, size_t win_bytes,
                                        mcu_geo_terrain_t *out)
 {
-    if (read_fn == NULL || win_buf == NULL || out == NULL) {
+    if ((read_fn == NULL) || (win_buf == NULL) || (out == NULL)) {
         return false;
     }
-    if (((uintptr_t)win_buf & 3U) != 0U || win_bytes < MCU_GEO_TERRAIN_MIN_WINDOW_BYTES ||
-        size_bytes < MCU_GEO_TERRAIN_HEADER_WORDS * 4U) {
+    if ((((uintptr_t)win_buf & 3U) != 0U) || (win_bytes < MCU_GEO_TERRAIN_MIN_WINDOW_BYTES) ||
+        (size_bytes < ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U))) {
         return false;
     }
 
@@ -1927,14 +2012,15 @@ static bool terrain_open_reader_common(mcu_geo_terrain_read_fn read_fn, void *re
 
     uint32_t chk0 = 1U;
     uint32_t guard = 1U;
-    if (!read_fn(read_ctx, MCU_GEO_TERRAIN_HEADER_WORDS * 4U, &chk0, 4U) || chk0 != 0U) {
+    if ((!read_fn(read_ctx, (size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U, &chk0, 4U)) ||
+        (chk0 != 0U)) {
         return false;
     }
-    if (!read_fn(read_ctx, tile_bytes - 4U, &guard, 4U) || guard != 0U) {
+    if ((!read_fn(read_ctx, tile_bytes - 4U, &guard, 4U)) || (guard != 0U)) {
         return false;
     }
 
-    _Static_assert((MCU_GEO_TERRAIN_MIN_WINDOW_BYTES / 4U) - MCU_GEO_WIN_META_WORDS >= 2U,
+    _Static_assert(((MCU_GEO_TERRAIN_MIN_WINDOW_BYTES / 4U) - MCU_GEO_WIN_META_WORDS) >= 2U,
                    "MCU_GEO_TERRAIN_MIN_WINDOW_BYTES must leave >= 2 window data words");
     size_t cap_words = (win_bytes / 4U) - MCU_GEO_WIN_META_WORDS;
     if (cap_words > 0x07ffffffU) {
@@ -1959,44 +2045,44 @@ static bool terrain_open_reader_common(mcu_geo_terrain_read_fn read_fn, void *re
 static bool terrain_bind_base(const mcu_geo_terrain_t *base, const int16_t *base_cache_q,
                               mcu_geo_terrain_t *out)
 {
-    if (base == NULL || (base->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U ||
-        base->q_dct_m != 0.0f) {
+    if ((base == NULL) || ((base->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) ||
+        (base->q_dct_m != 0.0f)) {
         return false;
     }
     if ((out->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U) {
         return false;
     }
-    if (out->lat_south_e7 < base->lat_south_e7 || out->lat_north_e7 > base->lat_north_e7) {
+    if ((out->lat_south_e7 < base->lat_south_e7) || (out->lat_north_e7 > base->lat_north_e7)) {
         return false;
     }
     uint32_t dlon_w = (out->lon_west_u >= base->lon_west_u)
                           ? (out->lon_west_u - base->lon_west_u)
-                          : (MCU_GEO_DEG360_E7 - base->lon_west_u + out->lon_west_u);
-    if (dlon_w > base->span_e7 || out->span_e7 > base->span_e7 - dlon_w) {
+                          : ((MCU_GEO_DEG360_E7 - base->lon_west_u) + out->lon_west_u);
+    if ((dlon_w > base->span_e7) || (out->span_e7 > (base->span_e7 - dlon_w))) {
         return false;
     }
 
     float span_ratio = (float)out->span_e7 / (float)base->span_e7;
     float r_scale = ((float)base->rows * span_ratio) / (float)out->rows;
     float c_scale = ((float)base->cols * span_ratio) / (float)out->cols;
-    float r_start = ((float)(uint32_t)(base->lat_north_e7 - out->lat_north_e7) * (float)base->rows) /
-                    (float)base->span_e7;
+    int32_t dlat_start = base->lat_north_e7 - out->lat_north_e7;
+    float r_start = ((float)(uint32_t)dlat_start * (float)base->rows) / (float)base->span_e7;
     float c_start = ((float)dlon_w * (float)base->cols) / (float)base->span_e7;
 
     out->base = base;
     out->base_cache_q = base_cache_q;
     out->base_r_scale = r_scale;
-    out->base_r_off = r_start + 0.5f * r_scale - 0.5f;
+    out->base_r_off = (r_start + (0.5f * r_scale)) - 0.5f;
     out->base_c_scale = c_scale;
-    out->base_c_off = c_start + 0.5f * c_scale - 0.5f;
+    out->base_c_off = (c_start + (0.5f * c_scale)) - 0.5f;
     return true;
 }
 
 /* @implements REQ-TER-LLR-001 */
 bool mcu_geo_terrain_verify_crc(const void *buf, size_t size_bytes)
 {
-    if (buf == NULL || ((uintptr_t)buf & 3U) != 0U ||
-        size_bytes < MCU_GEO_TERRAIN_HEADER_WORDS * 4U) {
+    if ((buf == NULL) || (((uintptr_t)buf & 3U) != 0U) ||
+        (size_bytes < ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U))) {
         return false;
     }
     const uint32_t *w = (const uint32_t *)buf;
@@ -2006,16 +2092,16 @@ bool mcu_geo_terrain_verify_crc(const void *buf, size_t size_bytes)
     if (!terrain_parse_header_words(w, size_bytes, &tmp, &chk_words, &tile_bytes)) {
         return false;
     }
-    const uint32_t *chk_off = w + MCU_GEO_TERRAIN_HEADER_WORDS;
-    const uint32_t *bits = chk_off + chk_words;
-    if (chk_off[0] != 0U || bits[tmp.bit_words - 1U] != 0U) {
+    const uint32_t *chk_off = &w[MCU_GEO_TERRAIN_HEADER_WORDS];
+    const uint32_t *bits = &chk_off[chk_words];
+    if ((chk_off[0] != 0U) || (bits[tmp.bit_words - 1U] != 0U)) {
         return false;
     }
     const uint8_t *bytes = (const uint8_t *)buf;
+    size_t hdr_bytes = (size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U;
     uint32_t crc = 0xffffffffU;
-    crc = terrain_crc32_update(crc, bytes, (MCU_GEO_TERRAIN_HEADER_WORDS - 1U) * 4U);
-    crc = terrain_crc32_update(crc, bytes + MCU_GEO_TERRAIN_HEADER_WORDS * 4U,
-                               tile_bytes - MCU_GEO_TERRAIN_HEADER_WORDS * 4U);
+    crc = terrain_crc32_update(crc, bytes, ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS - 1U) * 4U);
+    crc = terrain_crc32_update(crc, &bytes[hdr_bytes], tile_bytes - hdr_bytes);
     return (crc ^ 0xffffffffU) == tmp.crc32;
 }
 
@@ -2023,7 +2109,7 @@ bool mcu_geo_terrain_verify_crc(const void *buf, size_t size_bytes)
 bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx,
                                        size_t size_bytes)
 {
-    if (read_fn == NULL || size_bytes < MCU_GEO_TERRAIN_HEADER_WORDS * 4U) {
+    if ((read_fn == NULL) || (size_bytes < ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U))) {
         return false;
     }
     uint32_t hdr_words[MCU_GEO_TERRAIN_HEADER_WORDS];
@@ -2039,10 +2125,10 @@ bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *re
 
     uint32_t crc = 0xffffffffU;
     crc = terrain_crc32_update(crc, (const uint8_t *)hdr_words,
-                               (MCU_GEO_TERRAIN_HEADER_WORDS - 1U) * 4U);
+                               ((size_t)MCU_GEO_TERRAIN_HEADER_WORDS - 1U) * 4U);
 
     uint32_t chunk[64];
-    size_t first_off = MCU_GEO_TERRAIN_HEADER_WORDS * 4U;
+    size_t first_off = (size_t)MCU_GEO_TERRAIN_HEADER_WORDS * 4U;
     size_t off = first_off;
     size_t rem = tile_bytes - first_off;
     while (rem > 0U) {
@@ -2050,10 +2136,10 @@ bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *re
         if (!read_fn(read_ctx, off, chunk, n)) {
             return false;
         }
-        if (off == first_off && chunk[0] != 0U) {
+        if ((off == first_off) && (chunk[0] != 0U)) {
             return false;
         }
-        if (n == rem && chunk[(n / 4U) - 1U] != 0U) {
+        if ((n == rem) && (chunk[(n / 4U) - 1U] != 0U)) {
             return false;
         }
         crc = terrain_crc32_update(crc, (const uint8_t *)chunk, n);
@@ -2066,26 +2152,22 @@ bool mcu_geo_terrain_verify_crc_reader(mcu_geo_terrain_read_fn read_fn, void *re
 /* @implements REQ-TER-LLR-003 */
 bool mcu_geo_terrain_open(const void *buf, size_t size_bytes, mcu_geo_terrain_t *out)
 {
-    if (!terrain_open_common(buf, size_bytes, out)) {
-        return false;
+    bool ok = terrain_open_common(buf, size_bytes, out);
+    if (ok && ((out->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
+        ok = false;
     }
-    if ((out->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
-        return false;
-    }
-    return true;
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-004 */
 bool mcu_geo_terrain_open_reader(mcu_geo_terrain_read_fn read_fn, void *read_ctx, size_t size_bytes,
                                  uint32_t *win_buf, size_t win_bytes, mcu_geo_terrain_t *out)
 {
-    if (!terrain_open_reader_common(read_fn, read_ctx, size_bytes, win_buf, win_bytes, out)) {
-        return false;
+    bool ok = terrain_open_reader_common(read_fn, read_ctx, size_bytes, win_buf, win_bytes, out);
+    if (ok && ((out->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
+        ok = false;
     }
-    if ((out->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
-        return false;
-    }
-    return true;
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-005 */
@@ -2093,10 +2175,11 @@ bool mcu_geo_terrain_open_with_base(const void *buf, size_t size_bytes,
                                     const mcu_geo_terrain_t *base, const int16_t *base_cache_q,
                                     mcu_geo_terrain_t *out)
 {
-    if (!terrain_open_common(buf, size_bytes, out)) {
-        return false;
+    bool ok = terrain_open_common(buf, size_bytes, out);
+    if (ok) {
+        ok = terrain_bind_base(base, base_cache_q, out);
     }
-    return terrain_bind_base(base, base_cache_q, out);
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-005 */
@@ -2105,20 +2188,22 @@ bool mcu_geo_terrain_open_with_base_reader(mcu_geo_terrain_read_fn read_fn, void
                                            const mcu_geo_terrain_t *base,
                                            const int16_t *base_cache_q, mcu_geo_terrain_t *out)
 {
-    if (!terrain_open_reader_common(read_fn, read_ctx, size_bytes, win_buf, win_bytes, out)) {
-        return false;
+    bool ok = terrain_open_reader_common(read_fn, read_ctx, size_bytes, win_buf, win_bytes, out);
+    if (ok) {
+        ok = terrain_bind_base(base, base_cache_q, out);
     }
-    return terrain_bind_base(base, base_cache_q, out);
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-015 */
 bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                               float *hae_m_out)
 {
-    if (tile == NULL || hae_m_out == NULL) {
+    if ((tile == NULL) || (hae_m_out == NULL)) {
         return false;
     }
-    unsigned r, c;
+    unsigned r;
+    unsigned c;
     if (!terrain_locate_cell(tile, lat_e7, lon_e7, &r, &c)) {
         return false;
     }
@@ -2130,28 +2215,31 @@ bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int
     if (!terrain_seek_block(tile, tr, tc, &hdr)) {
         return false;
     }
-    return terrain_decode_cell_m(tile, &hdr, tr, tc, r - tr * b, c - tc * b, hae_m_out);
+    return terrain_decode_cell_m(tile, &hdr, tr, tc, r - (tr * b), c - (tc * b), hae_m_out);
 }
 
 /* @implements REQ-TER-LLR-015 */
 bool mcu_geo_terrain_hae_m(const mcu_geo_terrain_t *tile, float lat_deg, float lon_deg,
                            float *hae_m_out)
 {
-    int32_t lat_e7, lon_e7;
-    if (!terrain_float_to_e7(lat_deg, lon_deg, &lat_e7, &lon_e7)) {
-        return false;
+    int32_t lat_e7;
+    int32_t lon_e7;
+    bool ok = terrain_float_to_e7(lat_deg, lon_deg, &lat_e7, &lon_e7);
+    if (ok) {
+        ok = mcu_geo_terrain_hae_e7_m(tile, lat_e7, lon_e7, hae_m_out);
     }
-    return mcu_geo_terrain_hae_e7_m(tile, lat_e7, lon_e7, hae_m_out);
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-016 */
 bool mcu_geo_terrain_block_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                                     float *max_hae_m_out)
 {
-    if (tile == NULL || max_hae_m_out == NULL) {
+    if ((tile == NULL) || (max_hae_m_out == NULL)) {
         return false;
     }
-    unsigned r, c;
+    unsigned r;
+    unsigned c;
     if (!terrain_locate_cell(tile, lat_e7, lon_e7, &r, &c)) {
         return false;
     }
@@ -2173,11 +2261,13 @@ bool mcu_geo_terrain_block_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e
 bool mcu_geo_terrain_block_max_m(const mcu_geo_terrain_t *tile, float lat_deg, float lon_deg,
                                  float *max_hae_m_out)
 {
-    int32_t lat_e7, lon_e7;
-    if (!terrain_float_to_e7(lat_deg, lon_deg, &lat_e7, &lon_e7)) {
-        return false;
+    int32_t lat_e7;
+    int32_t lon_e7;
+    bool ok = terrain_float_to_e7(lat_deg, lon_deg, &lat_e7, &lon_e7);
+    if (ok) {
+        ok = mcu_geo_terrain_block_max_e7_m(tile, lat_e7, lon_e7, max_hae_m_out);
     }
-    return mcu_geo_terrain_block_max_e7_m(tile, lat_e7, lon_e7, max_hae_m_out);
+    return ok;
 }
 
 /* @implements REQ-TER-LLR-017 */
@@ -2185,26 +2275,28 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
                                   int32_t lat_n_e7, int32_t lon_w_e7, int32_t lon_e_e7,
                                   float *max_hae_m_out)
 {
-    if (tile == NULL || max_hae_m_out == NULL) {
+    if ((tile == NULL) || (max_hae_m_out == NULL)) {
         return false;
     }
-    if (lat_s_e7 > lat_n_e7 || lat_n_e7 < tile->lat_south_e7 || lat_s_e7 > tile->lat_north_e7) {
+    if ((lat_s_e7 > lat_n_e7) || (lat_n_e7 < tile->lat_south_e7) ||
+        (lat_s_e7 > tile->lat_north_e7)) {
         return false;
     }
 
     uint32_t bw = terrain_norm_lon_e7(lon_w_e7);
     uint32_t be = terrain_norm_lon_e7(lon_e_e7);
-    uint32_t box_span = (be >= bw) ? (be - bw) : (MCU_GEO_DEG360_E7 - bw + be);
+    uint32_t box_span = (be >= bw) ? (be - bw) : ((MCU_GEO_DEG360_E7 - bw) + be);
     if (box_span > MCU_GEO_DEG180_E7) {
         return false;
     }
 
     uint32_t tw = tile->lon_west_u;
-    uint32_t rel_w = (bw >= tw) ? (bw - tw) : (MCU_GEO_DEG360_E7 - tw + bw);
-    uint32_t clip_w, clip_e;
+    uint32_t rel_w = (bw >= tw) ? (bw - tw) : ((MCU_GEO_DEG360_E7 - tw) + bw);
+    uint32_t clip_w;
+    uint32_t clip_e;
     if (rel_w <= tile->span_e7) {
         clip_w = rel_w;
-        clip_e = (box_span >= tile->span_e7 - rel_w) ? tile->span_e7 : (rel_w + box_span);
+        clip_e = (box_span >= (tile->span_e7 - rel_w)) ? tile->span_e7 : (rel_w + box_span);
     } else {
         uint32_t wrap_dist = MCU_GEO_DEG360_E7 - rel_w;
         if (box_span < wrap_dist) {
@@ -2218,8 +2310,10 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
     int32_t clip_s = (lat_s_e7 < tile->lat_south_e7) ? tile->lat_south_e7 : lat_s_e7;
     int32_t clip_n = (lat_n_e7 > tile->lat_north_e7) ? tile->lat_north_e7 : lat_n_e7;
 
-    uint32_t dlat_n0 = (uint32_t)(tile->lat_north_e7 - clip_n);
-    uint32_t dlat_n1 = (uint32_t)(tile->lat_north_e7 - clip_s);
+    int32_t dlat_i0 = tile->lat_north_e7 - clip_n;
+    int32_t dlat_i1 = tile->lat_north_e7 - clip_s;
+    uint32_t dlat_n0 = (uint32_t)dlat_i0;
+    uint32_t dlat_n1 = (uint32_t)dlat_i1;
     unsigned r0 = (unsigned)((dlat_n0 >= tile->span_e7)
                                  ? ((uint32_t)tile->rows - 1U)
                                  : terrain_scale_index(dlat_n0, tile->row_num, tile->row_den,
@@ -2243,7 +2337,7 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
     unsigned tc0 = c0 / b;
     unsigned tc1 = c1 / b;
 
-    if (tr0 == 0U && tr1 + 1U == tile->nt_r && tc0 == 0U && tc1 + 1U == tile->nt_c) {
+    if ((tr0 == 0U) && ((tr1 + 1U) == tile->nt_r) && (tc0 == 0U) && ((tc1 + 1U) == tile->nt_c)) {
         *max_hae_m_out = (float)tile->tile_max_q * tile->q_step_m;
         return true;
     }
@@ -2255,8 +2349,8 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
     for (unsigned tr = tr0; tr <= tr1; ++tr) {
         unsigned sub = tc0 / tile->sub_stride;
         uint32_t pos;
-        if (!terrain_read_chk(tile, (size_t)tr * tile->sub_count + sub, &pos) ||
-            pos >= tile->max_bits) {
+        if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
+            (pos >= tile->max_bits)) {
             return false;
         }
         int32_t run = 0;
@@ -2272,8 +2366,8 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
         for (unsigned tc = tc0; tc <= tc1; ++tc) {
             if (tc == next_chk_tc) {
                 ++sub;
-                if (!terrain_read_chk(tile, (size_t)tr * tile->sub_count + sub, &pos) ||
-                    pos >= tile->max_bits) {
+                if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
+                    (pos >= tile->max_bits)) {
                     return false;
                 }
                 run = 0;
@@ -2287,8 +2381,10 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
                 bmax_m = (float)hdr.bmax_q * tile->q_step_m;
             } else if (!terrain_decode_block_max_m(tile, &hdr, tr, tc, &bmax_m)) {
                 return false;
+            } else {
+                /* bmax_m populated by terrain_decode_block_max_m. */
             }
-            if (!have_best || bmax_m > best_m) {
+            if ((!have_best) || (bmax_m > best_m)) {
                 best_m = bmax_m;
                 have_best = true;
             }
@@ -2304,8 +2400,8 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
 bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                   int16_t *out_q)
 {
-    if (tile == NULL || out_q == NULL || tr >= tile->nt_r || tc >= tile->nt_c ||
-        (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
+    if ((tile == NULL) || (out_q == NULL) || (tr >= tile->nt_r) || (tc >= tile->nt_c) ||
+        ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
         return false;
     }
 
@@ -2335,7 +2431,7 @@ bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, un
 bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                     float *out_hae_m)
 {
-    if (tile == NULL || out_hae_m == NULL || tr >= tile->nt_r || tc >= tile->nt_c) {
+    if ((tile == NULL) || (out_hae_m == NULL) || (tr >= tile->nt_r) || (tc >= tile->nt_c)) {
         return false;
     }
 
@@ -2348,14 +2444,14 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
     unsigned total = b * b;
     bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
 
-    if (hdr.ac_bits == 0U && !has_base) {
+    if ((hdr.ac_bits == 0U) && (!has_base)) {
         float cval = (float)hdr.dc * tile->q_step_m;
         for (unsigned i = 0U; i < total; ++i) {
             out_hae_m[i] = cval;
         }
         return true;
     }
-    if (hdr.ac_bits > 0U && hdr.ac_bits < 2U) {
+    if ((hdr.ac_bits > 0U) && (hdr.ac_bits < 2U)) {
         return false;
     }
 
@@ -2369,10 +2465,11 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
     if (hdr.ac_bits == 0U) {
         unsigned idx = 0U;
         for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x, ++idx) {
+            for (unsigned x = 0U; x < b; ++x) {
                 if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &out_hae_m[idx])) {
                     return false;
                 }
+                idx += 1U;
             }
         }
         return true;
@@ -2402,12 +2499,12 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
         float gstep = 0.5f * tile->q_step_m;
         unsigned idx = 0U;
         for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x, ++idx) {
+            for (unsigned x = 0U; x < b; ++x) {
                 float pred_m;
                 if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &pred_m)) {
                     return false;
                 }
-                if (idx + 1U == nz_slot) {
+                if ((idx + 1U) == nz_slot) {
                     pred_m += (float)nz_err * gstep;
                     if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot,
                                                 &nz_err)) {
@@ -2415,6 +2512,7 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
                     }
                 }
                 out_hae_m[idx] = pred_m;
+                idx += 1U;
             }
         }
         return true;
@@ -2426,7 +2524,8 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
 /* @implements REQ-TER-LLR-018 */
 bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
 {
-    if (tile == NULL || out_q == NULL || (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
+    if ((tile == NULL) || (out_q == NULL) ||
+        ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
         return false;
     }
 
@@ -2435,7 +2534,8 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
     for (unsigned tr = 0U; tr < tile->nt_r; ++tr) {
         unsigned sub = 0U;
         uint32_t pos;
-        if (!terrain_read_chk(tile, (size_t)tr * tile->sub_count, &pos) || pos >= tile->max_bits) {
+        if ((!terrain_read_chk(tile, (size_t)tr * tile->sub_count, &pos)) ||
+            (pos >= tile->max_bits)) {
             return false;
         }
         int32_t run = 0;
@@ -2443,8 +2543,8 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
         for (unsigned tc = 0U; tc < tile->nt_c; ++tc) {
             if (tc == next_chk_tc) {
                 ++sub;
-                if (!terrain_read_chk(tile, (size_t)tr * tile->sub_count + sub, &pos) ||
-                    pos >= tile->max_bits) {
+                if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
+                    (pos >= tile->max_bits)) {
                     return false;
                 }
                 run = 0;
@@ -2468,7 +2568,7 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
                     return false;
                 }
             }
-            int16_t *dst = out_q + (size_t)(tr * b) * stride + (size_t)(tc * b);
+            int16_t *dst = &out_q[((size_t)(tr * b) * stride) + (size_t)(tc * b)];
             if (!terrain_decode_dpcm_q(tile, &hdr, mode, 0U, 0U, 0U, 0U, true, dst, stride, NULL)) {
                 return false;
             }
