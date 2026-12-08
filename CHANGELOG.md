@@ -12,7 +12,11 @@ deltas, regression evidence, and re-validation advice).
 
 ## [Unreleased]
 
-Work toward `1.0.0`, the first numbered release of mcu-geo.
+Nothing yet.
+
+## [1.0.0-rc.1] - 2026-12-08
+
+The first candidate for `1.0.0`, the first numbered release of mcu-geo.
 
 ### Added
 
