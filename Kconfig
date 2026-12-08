@@ -1,0 +1,92 @@
+menu "sfwa/mcu-geo"
+
+config MCU_GEO_NO_LIBM
+    bool "Build without libm/libc math dependencies"
+    default y
+    help
+      Use built-in minimax sin/cos/atan2 and IEEE-754 float32 sqrt instead of
+      <math.h> (zero libm calls).
+
+config MCU_GEO_NO_HW_SQRT
+    bool "Use software Newton-Raphson sqrtf instead of hardware sqrt"
+    depends on MCU_GEO_NO_LIBM
+    default n
+    help
+      Force portable 4-iteration Newton-Raphson float32 sqrtf when
+      MCU_GEO_NO_LIBM is enabled.
+
+config MCU_GEO_FAST_UNALIGNED_LE
+    bool "Allow unaligned 32-bit bitstream loads on little-endian targets"
+    default n
+    help
+      Enable unaligned 4-byte little-endian bitstream reads. Leave disabled on
+      targets that trap unaligned accesses.
+
+config MCU_GEO_WMM_NORM_LUT
+    bool "Precompute WMM2025 Schmidt normalization sqrt LUT in flash"
+    default n
+    help
+      Precompute WMM2025 Schmidt normalization square roots in flash (+256 B
+      for sweet, +356 B for lossless) to speed up FPU-less cores.
+
+config MCU_GEO_NO_BUILTIN_CTZ
+    bool "Use portable software bit-loop ctz32 instead of __builtin_ctz"
+    default n
+    help
+      Force portable bit-loop trailing-zero counter instead of __builtin_ctz.
+
+menu "Modules"
+
+config MCU_GEO_MOD_WMM2025_COARSE
+    bool "WMM2025 coarse evaluator (src/wmm2025_coarse.c)"
+    default y
+
+config MCU_GEO_MOD_WMM2025_SWEET
+    bool "WMM2025 sweet-spot evaluator (src/wmm2025_sweet.c)"
+    default y
+
+config MCU_GEO_MOD_WMM2025_LOSSLESS
+    bool "WMM2025 lossless evaluator (src/wmm2025_lossless.c)"
+    default y
+
+config MCU_GEO_MOD_MAG_ELEMENTS
+    bool "Derived geomagnetic elements and validity helpers (src/mcu_geo_mag_elements.c)"
+    default y
+
+config MCU_GEO_MOD_EGM2008_TINY
+    bool "EGM2008 tiny 15 deg grid evaluator (src/egm2008_tiny.c)"
+    default y
+
+config MCU_GEO_MOD_EGM2008_SH
+    bool "EGM2008 spherical harmonic evaluator (src/egm2008_sh.c)"
+    default y
+
+config MCU_GEO_MOD_EGM2008_DCT15
+    bool "EGM2008 30 arcmin DCT-15 evaluator (src/egm2008_dct15.c)"
+    default y
+
+config MCU_GEO_MOD_EGM2008_DCT32
+    bool "EGM2008 5 arcmin DCT-32 evaluator (src/egm2008_dct32.c)"
+    default y
+    help
+      Includes the ~162 KiB compressed 5 arcmin EGM2008 geoid table when linked.
+
+config MCU_GEO_MOD_TERRAIN
+    bool "MGT1 compressed WGS84 HAE terrain decoder (src/terrain.c)"
+    default y
+
+config MCU_GEO_MOD_WGS84
+    bool "WGS84 ellipsoid, ECEF/NED, gravity and geodesics (src/wgs84.c)"
+    default y
+
+config MCU_GEO_MOD_ISA
+    bool "ISA atmosphere, barometric altitude and airspeed (src/isa.c)"
+    default y
+
+config MCU_GEO_MOD_GNSS_TIME
+    bool "Pure-integer GNSS/UTC/TAI/GPS time conversions (src/gnss_time.c)"
+    default y
+
+endmenu
+
+endmenu

@@ -1,0 +1,4 @@
+name: sfwa_mcu_geo
+build:
+  cmake: zephyr
+  kconfig: zephyr/Kconfig

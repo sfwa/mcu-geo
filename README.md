@@ -1,11 +1,51 @@
 # sfwa/mcu-geo
 
-Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, **compressed WGS84 HAE terrain elevation tiles (MGT1)**, **WGS84 ellipsoid / ECEF / NED / gravity / geodesic math**, **ISA atmosphere & compressible airspeed**, and **pure-integer GNSS/UTC time conversions**, written for Cortex-M microcontrollers. MIT licence.
+[![sfwa/qa](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/qa.svg)](https://github.com/sfwa/qa)
+[![MC/DC](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/mcdc.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
+[![Traceability](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/trace.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
+[![RAM](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/ram.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
+[![Stack](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/stack.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
+
+Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, **compressed WGS84 HAE terrain elevation tiles (MGT1)**, **WGS84 ellipsoid / ECEF / NED / gravity / geodesic math**, **ISA atmosphere & compressible airspeed**, and **pure-integer GNSS/UTC time conversions**, written for Cortex-M and ESP32 microcontrollers. MIT licence.
 
 Every implementation lives in its own translation unit (`src/*.c`) with zero static RAM, zero heap allocation, and bounded stack usage. It needs only `<stdbool.h>`, `<stddef.h>` and `<stdint.h>`, plus `<math.h>` by default — or **zero `libm` and zero libc calls** when built with `-DMCU_GEO_NO_LIBM=1` (tested with `arm-none-eabi-nm -u` returning no undefined symbols on Cortex-M4F and Cortex-M7).
 
+## Integration
+
+**CMake `FetchContent`** (or [`CPM.cmake`](https://github.com/cpm-cmake/CPM.cmake): `CPMAddPackage("gh:sfwa/mcu-geo@1.0.0")`):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(mcu_geo GIT_REPOSITORY https://github.com/sfwa/mcu-geo.git GIT_TAG v1.0.0)
+FetchContent_MakeAvailable(mcu_geo)
+target_link_libraries(my_firmware PRIVATE mcu_geo::mcu_geo) # or mcu_geo::nav, mcu_geo::terrain, ...
+```
+
+**ESP-IDF** (`idf_component.yml` / `Kconfig` included):
+
+```sh
+idf.py add-dependency "sfwa/mcu-geo"
+```
+
+**PlatformIO** (`library.json` included):
+
+```ini
+lib_deps = sfwa/mcu-geo
+```
+
+**Zephyr** (`zephyr/module.yml` + `Kconfig` included — add to `west.yml` and enable `CONFIG_SFWA_MCU_GEO=y`):
+
+```yaml
+- name: sfwa_mcu_geo
+  url: https://github.com/sfwa/mcu-geo.git
+  revision: v1.0.0
+```
+
+**Zero-dependency file copy** (e.g. lossless WMM2025 only): copy `include/mcu_geo.h`, `src/mcu_geo_internal.h`, `src/wmm2025_bitpack_impl.h`, `src/wmm2025_lossless.c`, and `src/data/wmm2025_lossless_data.h` into your project and compile as C11 (see [Usage](#usage) for every model's exact file list).
+
 ## Contents
 
+- [Integration](#integration)
 - [Releases](#releases)
 - [Models](#models)
 - [Usage](#usage)
@@ -294,16 +334,16 @@ make COVERAGE=1 NO_LIBM=1 CC=clang config-lib   # isolated coverage-instrumented
 
 CMake (`CMakeLists.txt`, defaulting to `MCU_GEO_NO_LIBM=ON`) provides `mcu_geo::mcu_geo` (all 12 modules), `mcu_geo::nav` (lossless WMM2025 + derived elements + EGM2008 DCT-15), `mcu_geo::terrain` (standalone MGT1 terrain decoder), `mcu_geo::wgs84` (WGS84 ellipsoid, coordinates, ECEF/NED, gravity & geodesics), `mcu_geo::isa` (ISA atmosphere, barometric altitude & compressible airspeed), and `mcu_geo::gnss_time` (pure-integer GNSS/UTC/civil/WMM-year time conversions), plus opt-in Clang source-based code coverage (including MC/DC) via `MCU_GEO_COVERAGE=ON` (`MCU_GEO_COVERAGE_MCDC=ON` by default, `-O0 -g`, propagating `-fprofile-instr-generate` link flags to consumers) and a native CMake `coverage` target matching `sfwa/protocol`.
 
-### Verification, QA & MC/DC coverage (`sfwa/qa` v0.2.0)
+### Verification, QA & MC/DC coverage (`sfwa/qa` v0.3.0)
 
-`sfwa/mcu-geo` uses the centralized [`sfwa/qa`](https://github.com/sfwa/qa) `v0.2.0` verification and DO-178C / FAA AC 20-148 pre-qualification workflow declared in [`.sfwa-qa.toml`](.sfwa-qa.toml) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+`sfwa/mcu-geo` uses the centralized [`sfwa/qa`](https://github.com/sfwa/qa) `v0.3.0` verification and DO-178C / FAA AC 20-148 pre-qualification workflow declared in [`.sfwa-qa.toml`](.sfwa-qa.toml) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 - **Requirements & bidirectional traceability:** 88 requirements (15 HLRs, 70 LLRs, 3 CONs) under [`spec/reqs/`](spec/reqs/) traced to all source/header files via `@implements` and verified against passing CTest cases via `@verifies` (`sfwa-qa trace --svr-dir`).
 - **Pre-qualification documentation:** [`docs/safety_manual.md`](docs/safety_manual.md) (AC 20-148 integration & safety manual), [`docs/deactivated_code.toml`](docs/deactivated_code.toml) (DO-178C §6.4.4.3.d compile-switch registry), and [`docs/misra_deviations.toml`](docs/misra_deviations.toml) (strict MISRA-C:2012 compliance with 0 undeviated findings and 10 audited deviations).
-- **100% structural coverage (`per-instantiation-v2`):** Clang `-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` across all 6 compile-time switch configurations (`no-libm`, `libm`, `no-libm-fast-le`, `no-libm-soft-sqrt`, `no-libm-wmm-lut`, `no-libm-soft-ctz`), plus static resource/call-graph stack bounds (`resources`), bare-metal Cortex-M7 QEMU execution with `DIV_0_TRP=1` and `UNALIGN_TRP=1` (`target-test`), LLVM IR Data & Control Coupling (`coupling`), DO-332 / deactivated-code audit (`do332`), MISRA-C:2012 (`misra`), 71-objective DAL A `scorecard`, and hashed QDP assembly (`release-pack`).
+- **100% structural coverage (`per-instantiation-v2`):** Clang `-fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc` across all 6 compile-time switch configurations (`no-libm`, `libm`, `no-libm-fast-le`, `no-libm-soft-sqrt`, `no-libm-wmm-lut`, `no-libm-soft-ctz`), plus static resource/call-graph stack bounds (`resources`), bare-metal Cortex-M7 QEMU execution with `DIV_0_TRP=1` and `UNALIGN_TRP=1` (`target-test`), LLVM IR Data & Control Coupling (`coupling`), DO-332 / deactivated-code audit (`do332`), MISRA-C:2012 (`misra`), 71-objective DAL A `scorecard`, live OIDC status badges (`publish-badges.yml`), and hashed QDP assembly (`release-pack`).
 
 ```bash
-# Run sfwa-qa gates locally (or via ghcr.io/sfwa/qa-toolchain:0.2.0):
+# Run sfwa-qa gates locally (or via ghcr.io/sfwa/qa-toolchain:0.3.0):
 sfwa-qa validate && sfwa-qa check-sync
 sfwa-qa coverage --no-html                                             # all 6 configs at 100.00% MC/DC
 sfwa-qa test-report --out-dir build-svr/svr

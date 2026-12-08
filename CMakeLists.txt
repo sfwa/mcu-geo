@@ -1,5 +1,77 @@
 cmake_minimum_required(VERSION 3.16)
 
+# When included as an ESP-IDF component (via idf_component.yml, components/, or
+# EXTRA_COMPONENT_DIRS), register with idf_component_register() and return before
+# defining standalone CMake project/install targets. Guard on COMPONENT_DIR matching
+# this directory so add_subdirectory() from another ESP-IDF component still gets the
+# standard CMake library targets below.
+if(ESP_PLATFORM AND DEFINED COMPONENT_DIR)
+    get_filename_component(_mcu_geo_comp_dir "${COMPONENT_DIR}" REALPATH)
+    get_filename_component(_mcu_geo_cur_dir "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+    if(_mcu_geo_comp_dir STREQUAL _mcu_geo_cur_dir)
+        set(_mcu_geo_idf_srcs "")
+        if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+            if(CONFIG_MCU_GEO_MOD_WMM2025_COARSE)
+                list(APPEND _mcu_geo_idf_srcs "src/wmm2025_coarse.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_WMM2025_SWEET)
+                list(APPEND _mcu_geo_idf_srcs "src/wmm2025_sweet.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_WMM2025_LOSSLESS)
+                list(APPEND _mcu_geo_idf_srcs "src/wmm2025_lossless.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_MAG_ELEMENTS)
+                list(APPEND _mcu_geo_idf_srcs "src/mcu_geo_mag_elements.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_EGM2008_TINY)
+                list(APPEND _mcu_geo_idf_srcs "src/egm2008_tiny.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_EGM2008_SH)
+                list(APPEND _mcu_geo_idf_srcs "src/egm2008_sh.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_EGM2008_DCT15)
+                list(APPEND _mcu_geo_idf_srcs "src/egm2008_dct15.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_EGM2008_DCT32)
+                list(APPEND _mcu_geo_idf_srcs "src/egm2008_dct32.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_TERRAIN)
+                list(APPEND _mcu_geo_idf_srcs "src/terrain.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_WGS84)
+                list(APPEND _mcu_geo_idf_srcs "src/wgs84.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_ISA)
+                list(APPEND _mcu_geo_idf_srcs "src/isa.c")
+            endif()
+            if(CONFIG_MCU_GEO_MOD_GNSS_TIME)
+                list(APPEND _mcu_geo_idf_srcs "src/gnss_time.c")
+            endif()
+        endif()
+        idf_component_register(
+            SRCS ${_mcu_geo_idf_srcs}
+            INCLUDE_DIRS "include"
+            PRIV_INCLUDE_DIRS "src"
+        )
+        if(NOT CMAKE_BUILD_EARLY_EXPANSION AND _mcu_geo_idf_srcs)
+            target_compile_features(${COMPONENT_LIB} PRIVATE c_std_11)
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                MCU_GEO_NO_LIBM=$<IF:$<BOOL:${CONFIG_MCU_GEO_NO_LIBM}>,1,0>
+                MCU_GEO_NO_HW_SQRT=$<IF:$<BOOL:${CONFIG_MCU_GEO_NO_HW_SQRT}>,1,0>
+                MCU_GEO_FAST_UNALIGNED_LE=$<IF:$<BOOL:${CONFIG_MCU_GEO_FAST_UNALIGNED_LE}>,1,0>
+                MCU_GEO_WMM_NORM_LUT=$<IF:$<BOOL:${CONFIG_MCU_GEO_WMM_NORM_LUT}>,1,0>
+                MCU_GEO_NO_BUILTIN_CTZ=$<IF:$<BOOL:${CONFIG_MCU_GEO_NO_BUILTIN_CTZ}>,1,0>
+            )
+            target_compile_options(${COMPONENT_LIB} PRIVATE
+                -Wall -Wextra -Wshadow -Wundef
+                -Wconversion -Wno-sign-conversion -Wdouble-promotion
+                -fno-math-errno -fno-trapping-math
+            )
+        endif()
+        return()
+    endif()
+endif()
+
 # The version is written once, in include/mcu_geo.h.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/ReadVersion.cmake)
 read_version(${CMAKE_CURRENT_LIST_DIR}/include/mcu_geo.h MCU_GEO mcu_geo_version mcu_geo_version_prerelease)

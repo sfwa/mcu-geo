@@ -1,0 +1,39 @@
+version: "1.0.0-dev"
+description: >-
+  Compact, dependency-free C11 evaluators for WMM2025, EGM2008 geoid undulation,
+  MGT1 compressed WGS84 HAE terrain tiles, WGS84 ellipsoid/geodesic math, ISA
+  atmosphere/airspeed, and pure-integer GNSS/UTC time conversions.
+license: "MIT"
+url: "https://github.com/sfwa/mcu-geo"
+repository: "https://github.com/sfwa/mcu-geo.git"
+issues: "https://github.com/sfwa/mcu-geo/issues"
+maintainers:
+  - "Ben Dyer"
+tags:
+  - "wmm2025"
+  - "egm2008"
+  - "geoid"
+  - "terrain"
+  - "wgs84"
+  - "gnss"
+  - "isa"
+  - "navigation"
+  - "embedded"
+dependencies:
+  idf:
+    version: ">=5.0.0"
+files:
+  exclude:
+    - ".github/**"
+    - ".sfwa-qa.toml"
+    - "CHANGELOG.md"
+    - "CONTRIBUTING.md"
+    - "Makefile"
+    - "RELEASING.md"
+    - "cmake/**"
+    - "docs/**"
+    - "library.json"
+    - "spec/**"
+    - "tests/**"
+    - "tools/**"
+    - "zephyr/**"
