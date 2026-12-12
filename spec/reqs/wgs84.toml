@@ -15,7 +15,7 @@ spec_ref = "NGA.STND.0036_1.0.0_WGS84"
 id = "REQ-WGS-HLR-002"
 level = "HLR"
 title = "WGS84 LLA <-> ECEF (Q10/mm) and local NED coordinate transforms"
-text = "The library shall convert between WGS84 geodetic LLA (e7/e8, mm HAE) and fixed-point ECEF (Q10 and mm) with <= 10 mm (e7) / <= 3 mm (e8) global accuracy, compute local NED rotation matrices, Down vectors, NED displacements/offsets, and rigid NED-to-NED frame transforms using pure int64 Q30 + float32 Bowring math with zero double precision and zero 64-bit integer division."
+text = "The library shall convert between WGS84 geodetic LLA (e7/e8, mm HAE) and fixed-point ECEF (Q10 and mm) with <= 10 mm (e7) / <= 3 mm (e8) global accuracy, support direct height queries, compute local NED rotation matrices, Down vectors, NED displacements/offsets, and rigid NED-to-NED frame transforms using pure int64 Q30 + float32 Bowring math with zero double precision and zero 64-bit integer division."
 rationale = "Replaces double-precision ECEF/LLA/NED math in flight navigation and GNSS receiver firmware with millimetre-accurate MCU arithmetic."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -25,7 +25,7 @@ spec_ref = "NGA.STND.0036_1.0.0_WGS84"
 id = "REQ-WGS-HLR-003"
 level = "HLR"
 title = "WGS84 curvature radii, normal gravity, great-circle interpolation, and geodesics"
-text = "The library shall compute WGS84 meridional and prime-vertical radii of curvature, Somigliana normal gravity with free-air altitude correction, ellipsoidal great-circle ECEF Q10 interpolation, Andoyer-Lambert surface distance and initial bearing, and geodesic destination points."
+text = "The library shall compute WGS84 meridional and prime-vertical radii of curvature, the local second-order tangent-plane height correction and its upper bound, Somigliana normal gravity with free-air altitude correction, ellipsoidal great-circle ECEF Q10 interpolation, Andoyer-Lambert surface distance and initial bearing, and geodesic destination points."
 rationale = "Provides consistent Earth geometry, gravity compensation, route leg interpolation, and waypoint navigation across flight software."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -76,7 +76,7 @@ id = "REQ-WGS-LLR-005"
 level = "LLR"
 parent = "REQ-WGS-HLR-002"
 title = "Earth ECEF shell validity predicate (mcu_geo_wgs84_is_ecef_q10)"
-text = "mcu_geo_wgs84_is_ecef_q10(p) shall reject coordinates with any axis exceeding +/-16,384 * 1,024 m (preventing squaring overflow) and return true if and only if squared radius lies inside Earth's WGS84 ECEF shell (~6,250 km to ~6,600 km)."
+text = "mcu_geo_wgs84_is_ecef_q10(p) shall floor each signed Q10 component to 1,024 m units by arithmetic right shift of 20 bits, reject any resulting component outside [-16384, 16384] before squaring, and accept exactly the squared radii in [37250000, 41545000] in those units."
 rationale = "Guards ECEF-to-LLA, NED rotation, and great-circle routines against zero/uninitialized or out-of-Earth ECEF vectors."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -95,8 +95,8 @@ test_types = ["normal", "robustness"]
 id = "REQ-WGS-LLR-007"
 level = "LLR"
 parent = "REQ-WGS-HLR-002"
-title = "Inverse ECEF (Q10/mm) to WGS84 LLA (e8/e7) conversion (mcu_geo_wgs84_ecef_q10_to_lla_e8, mcu_geo_wgs84_ecef_q10_to_lla_e7, mcu_geo_wgs84_ecef_mm_to_lla_e7)"
-text = "The inverse ECEF-to-LLA functions shall reject points outside Earth's ECEF shell (zeroing *out and returning false), initialize via Bowring, and execute 2-pass integer residual refinement using exact WGS84 curvature radii (clamping latitude to +/-90 deg and skipping longitude update at the poles) to achieve <= 3 mm (e8) / <= 10 mm (e7) accuracy."
+title = "Inverse ECEF (Q10/mm) to WGS84 LLA and height (wgs84_inverse_q10, mcu_geo_wgs84_ecef_q10_to_lla_e8, mcu_geo_wgs84_ecef_q10_to_lla_e7, mcu_geo_wgs84_ecef_mm_to_lla_e7, mcu_geo_wgs84_ecef_q10_to_hae_mm)"
+text = "The inverse ECEF-to-LLA functions shall reject points outside Earth's ECEF shell (zeroing *out and returning false), initialize via Bowring, and execute 2-pass integer residual refinement using exact WGS84 curvature radii (clamping latitude to +/-90 deg and skipping longitude update at the poles) to achieve <= 3 mm (e8) / <= 10 mm (e7) accuracy. Direct Q10 height queries shall match the full Q10 inverse status and millimetre height exactly, including zero on rejection."
 rationale = "Eliminates float32 coordinate quantization loss in inverse ECEF-to-geodetic conversion."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -136,7 +136,7 @@ id = "REQ-WGS-LLR-011"
 level = "LLR"
 parent = "REQ-WGS-HLR-003"
 title = "Ellipsoidal great-circle ECEF Q10 interpolation (mcu_geo_wgs84_great_circle_interp_q10)"
-text = "mcu_geo_wgs84_great_circle_interp_q10 shall clamp num <= 0 or den <= 0 to *p0 and num >= den to *p1, fall back to linear int64 chord interpolation if either endpoint is non-ECEF or separated by sin(omega) < 1e-4 with positive dot product (returning *p0 for antipodes with dot < 0), otherwise perform cancellation-free orthonormal great-circle SLERP onto the WGS84 ellipsoid, and set HAE linearly between hae0_mm and hae1_mm."
+text = "mcu_geo_wgs84_great_circle_interp_q10 shall clamp num <= 0 or den <= 0 to *p0 and num >= den to *p1, fall back to linear int64 chord interpolation if either endpoint is non-ECEF or separated by sin(omega) < 1e-4 with positive dot product (returning *p0 for antipodes with dot < 0), otherwise perform cancellation-free orthonormal great-circle SLERP, project the resulting ray to the WGS84 ellipsoid at the interpolated height before geodetic refinement, and set HAE linearly between hae0_mm and hae1_mm."
 rationale = "Produces smooth constant-altitude great-circle trajectory points between distant waypoints."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -148,5 +148,15 @@ parent = "REQ-WGS-HLR-003"
 title = "Surface distance, initial bearing, and geodesic destination (mcu_geo_wgs84_distance_bearing_e7, mcu_geo_wgs84_destination_e7)"
 text = "mcu_geo_wgs84_distance_bearing_e7 shall return 0 for coincident points, use cancellation-free ECEF chord + arc correction for <= 50 km and Lambert (1942) ellipsoidal formula (with near-antipodal guard c_term <= 1e-6) for > 50 km, writing optional bearing in [0, 360) deg; mcu_geo_wgs84_destination_e7 shall normalize negative distances, project tangent-plane WGS84 steps for <= 50 km and 4-iteration Vincenty (1975) direct geodesics on WGS84 for > 50 km, and preserve origin on zero or non-finite inputs."
 rationale = "Delivers millimetre-accurate short-range and accurate global navigation leg calculations without float32 cancellation."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-WGS-LLR-013"
+level = "LLR"
+parent = "REQ-WGS-HLR-003"
+title = "Local tangent-plane height correction and surface bound (mcu_geo_wgs84_tangent_correction_m, mcu_geo_wgs84_tangent_bound_m)"
+text = "For local NED displacements in metres, the mean-radius correction shall be (north^2 + east^2) / (2 * 6371008.8). For absolute component maxima N and E the upper bound shall cover the WGS84 surface second-order term north^2 / (2 * R_M) + east^2 / (2 * R_N) at every latitude using R_min = a * (1 - e^2) and an outward float32 margin. Both functions shall return zero at the origin."
+rationale = "Allows a navigation caller to estimate height above a tangent plane and enclose the curvature term across a local region without evaluating the geodetic inverse for every point."
 verification = ["test"]
 test_types = ["normal", "robustness"]

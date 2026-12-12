@@ -375,6 +375,8 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q);
 #define MCU_GEO_WGS84_B_OVER_A   0.99664718934f
 #define MCU_GEO_EARTH_MEAN_R_M   6371008.8f
 #define MCU_GEO_STD_GRAVITY_MPS2 9.80665f
+/* Equatorial meridional radius, the smallest principal radius on the ellipsoid. */
+#define MCU_GEO_WGS84_MIN_CURVATURE_RADIUS_M (MCU_GEO_WGS84_A_M * (1.0f - MCU_GEO_WGS84_E2))
 
 #define MCU_GEO_LAT_MAX_E7 900000000L
 #define MCU_GEO_LON_MAX_E7 1800000000L
@@ -438,7 +440,8 @@ int32_t mcu_geo_deg_to_e7(float deg);
 float mcu_geo_wrap_lon_180(float lon_deg);
 float mcu_geo_wrap_bearing_360(float deg);
 
-/* Return true iff `p` lies inside Earth's WGS84 ECEF shell (~6,250 km to ~6,600 km radius). */
+/* Coarse ECEF shell check (~6,250 km to ~6,600 km radius). Each signed axis is rounded
+ * down to a multiple of 1,024 m by arithmetic shift before the squared-radius test. */
 bool mcu_geo_wgs84_is_ecef_q10(const mcu_geo_ecef_q10_t *p);
 
 /* Pure int64 Q30 + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit division,
@@ -450,6 +453,10 @@ bool mcu_geo_wgs84_ecef_q10_to_lla_e8(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e
 void mcu_geo_wgs84_lla_e7_to_ecef_mm(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_mm_t *out);
 void mcu_geo_wgs84_lla_e8_to_ecef_mm(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_mm_t *out);
 bool mcu_geo_wgs84_ecef_mm_to_lla_e7(const mcu_geo_ecef_mm_t *p, mcu_geo_lla_e7_t *out);
+
+/* Same millimetre height as the e7/e8 inverse, skipping the final latitude/longitude
+ * refinement and conversion. Outside the ECEF shell, write zero and return false. */
+bool mcu_geo_wgs84_ecef_q10_to_hae_mm(const mcu_geo_ecef_q10_t *p, int32_t *out);
 
 /* Deterministic 2-iteration unit-sphere Bowring R_ned_from_ecef (<= 0.06 arcsec) and local Down
  * unit vector in ECEF axes.  Return identity / (0, 0, 1) when outside the ECEF shell. */
@@ -473,6 +480,15 @@ void mcu_geo_wgs84_ned_transform(const mcu_geo_lla_e7_t *from_origin,
 
 /* WGS84 meridional (rm_out) and prime-vertical (rn_out) radii of curvature in metres. */
 void mcu_geo_wgs84_radii_m(float lat_deg, float *rm_out, float *rn_out);
+
+/* Local second-order height correction for NED offsets in metres. Add this term to
+ * origin HAE minus Down. The nominal approximation uses the mean Earth radius. */
+float mcu_geo_wgs84_tangent_correction_m(float north_m, float east_m);
+
+/* Upper bound on the second-order term at the WGS84 surface for a rectangle of local
+ * offsets. Supply finite absolute component maxima in metres. This bounds curvature
+ * only, excluding higher-order terms, datum uncertainty and coordinate quantisation. */
+float mcu_geo_wgs84_tangent_bound_m(float max_abs_north_m, float max_abs_east_m);
 
 /* WGS84 Somigliana normal gravity with free-air altitude correction (m/s^2). */
 float mcu_geo_wgs84_gravity_mps2(float lat_deg, float hae_m);
@@ -514,6 +530,50 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 float mcu_geo_isa_temperature_k(float alt_m);
 float mcu_geo_isa_pressure_pa(float alt_m);
 float mcu_geo_isa_density_ratio(float alt_m);
+
+/* @implements REQ-ISA-HLR-003 */
+/* Three-layer US Standard Atmosphere 1976. Altitudes are geometric metres.
+ * This profile is separate from the two-layer ISA functions above. */
+#define MCU_GEO_ISA76_MIN_ALT_M      (-2000.0f)
+#define MCU_GEO_ISA76_MAX_ALT_M      32000.0f
+#define MCU_GEO_ISA76_EARTH_R_M      6356766.0f
+#define MCU_GEO_ISA76_STRAT_M        20000.0f
+#define MCU_GEO_ISA76_TROP_PA        22632.064f
+#define MCU_GEO_ISA76_STRAT_PA       5474.8887f
+#define MCU_GEO_ISA76_GAMMA_R        401.87402f
+
+typedef struct {
+    float temperature_k;
+    float pressure_pa;
+    float density_kg_m3;
+    float speed_of_sound_mps;
+} mcu_geo_isa_state_t;
+
+typedef struct {
+    float temperature_offset_k;
+    float pressure_offset_pa;
+} mcu_geo_isa_offsets_t;
+
+/* Clamp altitude to [-2000, 32000] m, temperature offset to +/-50 K and
+ * adjusted sea-level pressure to [50000, 120000] Pa. NULL offsets select the
+ * standard day. Each nonfinite input defaults to zero. All outputs required. */
+void mcu_geo_isa76_at(float geometric_alt_m, const mcu_geo_isa_offsets_t *offsets,
+                      mcu_geo_isa_state_t *out);
+
+/* Componentwise enclosures over a closed interval in either order. Nonfinite
+ * endpoints are individually replaced by zero. Use distinct output objects. */
+void mcu_geo_isa76_bounds(float alt_lo_m, float alt_hi_m, const mcu_geo_isa_offsets_t *offsets,
+                          mcu_geo_isa_state_t *minimum, mcu_geo_isa_state_t *maximum);
+
+/* Natural log density derivatives in 1/m and 1/m^2. At a layer boundary use
+ * the lower layer. Outside the domain or for nonfinite altitude return zeros. */
+void mcu_geo_isa76_density_gradient(float geometric_alt_m, float temperature_offset_k,
+                                    float *dln_rho_dh, float *d2ln_rho_dh2);
+
+/* Enclose d(ln rho)/dh including both sides of transitions and clamped tails.
+ * Either nonfinite endpoint selects the whole domain including the tails. */
+void mcu_geo_isa76_gradient_bounds(float alt_lo_m, float alt_hi_m, float temperature_offset_k,
+                                   float *minimum, float *maximum);
 
 /* ISA troposphere barometric altitude (m) for `static_pa` referenced to datum `ref_pa`
  * (< 3 mm worst-case error over 15..125 kPa, zero powf/double), and QNH height offset. */

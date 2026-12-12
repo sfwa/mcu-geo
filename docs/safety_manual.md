@@ -31,7 +31,7 @@ translation units under `src/`:
 - **WGS84 ellipsoid, ECEF/LLA/NED transforms, radii, gravity, and geodesics:**
   - `src/wgs84.c` (`mcu_geo_lla_*`, `mcu_geo_dlon_*`, `mcu_geo_e7/e8/deg*`, `mcu_geo_wrap_*`, `mcu_geo_wgs84_*`)
 - **ISA standard atmosphere, barometric altitude / QNH, air density, and compressible airspeed:**
-  - `src/isa.c` (`mcu_geo_isa_*`, `mcu_geo_air_density_kg_m3`, `mcu_geo_pow_two_sevenths_m1`, `mcu_geo_airspeed_*`, `mcu_geo_eas_to_tas_mps`, `mcu_geo_tas_to_eas_mps`, `mcu_geo_speed_of_sound_mps`)
+  - `src/isa.c` (`mcu_geo_isa_*`, `mcu_geo_isa76_*`, `mcu_geo_air_density_kg_m3`, `mcu_geo_pow_two_sevenths_m1`, `mcu_geo_airspeed_*`, `mcu_geo_eas_to_tas_mps`, `mcu_geo_tas_to_eas_mps`, `mcu_geo_speed_of_sound_mps`)
 - **Pure-integer GNSS / UTC / TAI / GPS-week / civil-date and WMM2025 decimal-year time:**
   - `src/gnss_time.c` (`mcu_geo_days_from_civil`, `mcu_geo_civil_from_days`, `mcu_geo_civil_to_utc_us`, `mcu_geo_gps_to_*`, `mcu_geo_ubx_leap_to_dronecan`, `mcu_geo_gnss_to_utc_us`, `mcu_geo_wmm2025_utc_us_to_decimal_year`)
 
@@ -119,6 +119,8 @@ translation units under `src/`:
   - Terrain public APIs (`mcu_geo_terrain_*`) explicitly check for `NULL` pointers, misaligned
     buffers (`((uintptr_t)buf & 3U) != 0U`), undersized buffers/windows, invalid header fields,
     and corrupted bitstreams, returning `false` on any violation.
+  - The ISA-76 functions require non-NULL, distinct output objects. The optional
+    offsets pointer may be NULL for standard conditions.
   - Pointer output parameters on WMM2025 (`out`), magnetic elements (`field`, `out`), WGS84
     (`p`, `lla`, `origin`, `out`, `rm_out`, `rn_out`, `lat2_e7_out`, `lon2_e7_out`, `out_xyz`),
     and GNSS time (`year_out`, `month_out`, `day_out`, `utc_us_out`) **MUST** be non-NULL
@@ -156,6 +158,27 @@ translation units under `src/`:
     in `docs/deactivated_code.toml` per DO-178C §6.4.4.3.d.
 - **Model validity & numerical bounds:**
   - WMM2025 tables are valid strictly for epoch **2025.0–2030.0** and HAE **-1 km to +850 km**.
+  - The three-layer `mcu_geo_isa76_*` model clamps geometric altitude to
+    **−2,000 to 32,000 m**, temperature offset to **±50 K** and adjusted
+    sea-level pressure to **50–120 kPa**. It uses a 6,356,766 m geopotential
+    radius. The caller supplies altitude in the intended vertical datum.
+    A WGS84 ellipsoid height may require a geoid correction first.
+  - State evaluation and state bounds replace each nonfinite input with zero
+    before clamping. Log-density derivatives use the lower layer at each
+    transition and return zero outside the altitude domain or for nonfinite
+    altitude. Gradient bounds include both sides of a transition and all
+    clamped tails in the interval. A nonfinite endpoint requests the full
+    gradient range including zero. Offsets are constant over each interval.
+  - Bounds include float32 margins of 2 ppm for temperature and sound speed,
+    20 ppm for pressure and density, and 10 ppm for nonzero gradient limits.
+    They enclose model outputs. Account separately for atmospheric variability,
+    altitude errors and uncertainty in the day offsets.
+  - For the local WGS84 tangent approximation, supply finite metre offsets
+    within the local frame. The nominal correction uses the mean Earth radius.
+    The upper bound uses the minimum surface curvature radius `a(1−e²)`.
+    It bounds only the quadratic term at the ellipsoid surface. Bound
+    higher-order terms, height dependence and quantisation separately or use
+    the direct inverse when actual ellipsoid height is required.
   - ISA pressure-to-altitude (`mcu_geo_isa_pressure_to_alt_m`) models the ISA troposphere
     (`5 kPa < static_pa < 150 kPa`, `50 kPa < ref_pa < 120 kPa`); above 11 km use
     `mcu_geo_isa_pressure_pa` / `mcu_geo_isa_density_ratio`.
