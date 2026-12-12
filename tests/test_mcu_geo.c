@@ -2839,9 +2839,25 @@ static void test_wgs84(void)
     check_true("is_ecef kz_lo", !mcu_geo_wgs84_is_ecef_q10(&p_kz_lo));
     check_true("is_ecef far", !mcu_geo_wgs84_is_ecef_q10(&p_far));
 
+    /* Exact squared radii 37250000 and 41545000 in 1024 m bins. A negative
+     * axis one tick above a bin edge stays in that bin, one tick below drops. */
+    mcu_geo_ecef_q10_t inner = {-(6100LL << 20), 192LL << 20, 56LL << 20};
+    mcu_geo_ecef_q10_t outer = {-(6434LL << 20), 360LL << 20, 138LL << 20};
+    check_true("is_ecef inner boundary", mcu_geo_wgs84_is_ecef_q10(&inner));
+    check_true("is_ecef outer boundary", mcu_geo_wgs84_is_ecef_q10(&outer));
+    inner.x_q10++;
+    check_true("is_ecef signed floor", mcu_geo_wgs84_is_ecef_q10(&inner));
+    inner.z_q10--;
+    outer.x_q10--;
+    check_true("is_ecef below inner boundary", !mcu_geo_wgs84_is_ecef_q10(&inner));
+    check_true("is_ecef beyond outer boundary", !mcu_geo_wgs84_is_ecef_q10(&outer));
+
     /* Non-ECEF fallbacks */
     mcu_geo_lla_e7_t lla7_bad;
     mcu_geo_lla_e8_t lla8_bad;
+    int32_t bad_height = 123;
+    check_true("q10->hae invalid", !mcu_geo_wgs84_ecef_q10_to_hae_mm(&p_zero, &bad_height));
+    check_true("q10->hae resets output", bad_height == 0);
     check_true("ecef_to_lla7 non-ecef", !mcu_geo_wgs84_ecef_q10_to_lla_e7(&p_zero, &lla7_bad));
     check_true("ecef_to_lla8 non-ecef", !mcu_geo_wgs84_ecef_q10_to_lla_e8(&p_zero, &lla8_bad));
     mcu_geo_mat3_t r_id;
@@ -2878,6 +2894,9 @@ static void test_wgs84(void)
         mcu_geo_wgs84_lla_e7_to_ecef_q10(&pts[i], &q);
         check_true("is_ecef valid", mcu_geo_wgs84_is_ecef_q10(&q));
         check_true("q10->lla7 ok", mcu_geo_wgs84_ecef_q10_to_lla_e7(&q, &rt7));
+        int32_t height_mm = 0;
+        check_true("q10->hae ok", mcu_geo_wgs84_ecef_q10_to_hae_mm(&q, &height_mm));
+        check_true("q10->hae matches lla7", height_mm == rt7.hae_mm);
         int32_t dlat = rt7.lat_e7 - pts[i].lat_e7;
         if (dlat < 0) dlat = -dlat;
         check_true("rt7 lat <= 2e-7 deg", dlat <= 2);
@@ -2969,8 +2988,29 @@ static void test_wgs84(void)
     check_true("np_clamp lat", pole_out.lat_e8 == MCU_GEO_LAT_MAX_E8);
     check_true("sp_clamp lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&sp_clamp_q, &pole_out));
     check_true("sp_clamp lat", pole_out.lat_e8 == -MCU_GEO_LAT_MAX_E8);
+    static const mcu_geo_ecef_q10_t axis_cases[] = {
+        {0, -1, 6356752LL * 1024LL},
+        {-1, 0, -6356752LL * 1024LL},
+        {-(6378137LL * 1024LL), 1, -1},
+        {0, 0, -6356752LL * 1024LL},
+    };
+    for (size_t i = 0; i < sizeof(axis_cases) / sizeof(axis_cases[0]); ++i) {
+        int32_t axis_height = 0;
+        check_true("axis lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&axis_cases[i], &pole_out));
+        check_true("axis hae", mcu_geo_wgs84_ecef_q10_to_hae_mm(&axis_cases[i], &axis_height));
+        check_true("axis height parity", axis_height == pole_out.hae_mm);
+    }
 
     /* @verifies REQ-WGS-LLR-008, REQ-WGS-LLR-009 [normal, robustness] (test_wgs84) */
+    /* At (0 deg, 0 deg), N/E/D map to +Z/+Y/-X. Half ticks round away from zero. */
+    static const mcu_geo_ecef_q10_t eq_origin = {6378137LL * 1024LL, 0, 0};
+    static const mcu_geo_ned_t tick_step = {0.5f / 1024.0f, -0.5f / 1024.0f, 0.25f / 1024.0f};
+    mcu_geo_ecef_q10_t tick_q;
+    mcu_geo_wgs84_ecef_q10_offset_ned_m(&eq_origin, &tick_step, &tick_q);
+    check_true("offset +half tick", tick_q.z_q10 == 1);
+    check_true("offset -half tick", tick_q.y_q10 == -1);
+    check_true("offset sub-half tick", tick_q.x_q10 == eq_origin.x_q10);
+
     /* 4. LLA e8 delta NED & offset NED round-trip + antimeridian */
     static const mcu_geo_lla_e8_t orig8 = {-3780000000LL, 14490000000LL, 50000};
     static const mcu_geo_ned_t step_ned = {1200.0f, -850.0f, -120.0f};
@@ -3008,6 +3048,25 @@ static void test_wgs84(void)
     check_near("radii pole M", rm, 6399593.6f, 2.0f);
     check_near("radii pole N", rn, 6399593.6f, 2.0f);
 
+    /* @verifies REQ-WGS-LLR-013 [normal, robustness] (test_wgs84) */
+    check_near("tangent origin", mcu_geo_wgs84_tangent_correction_m(0.0f, 0.0f), 0.0f, 0.0f);
+    check_near("tangent bound origin", mcu_geo_wgs84_tangent_bound_m(0.0f, 0.0f), 0.0f, 0.0f);
+    check_true("tangent tiny north", mcu_geo_wgs84_tangent_bound_m(1e-24f, 0.0f) > 0.0f);
+    check_true("tangent tiny east", mcu_geo_wgs84_tangent_bound_m(0.0f, 1e-24f) > 0.0f);
+    check_near("tangent signed 3-4-5 km", mcu_geo_wgs84_tangent_correction_m(-3000.0f, 4000.0f),
+               1.96201267f, 3e-7f);
+    const float box_bound = mcu_geo_wgs84_tangent_bound_m(3000.0f, 4000.0f);
+    check_near("tangent 3-4-5 km bound", box_bound, 1.97302813f, 4e-6f);
+    /* Due north on the equator attains the smallest principal radius. */
+    check_true("tangent equator enclosure",
+               mcu_geo_wgs84_tangent_bound_m(5000.0f, 0.0f) >= 1.97302813f);
+    for (int deg = -90; deg <= 90; deg += 15) {
+        mcu_geo_wgs84_radii_m((float)deg, &rm, &rn);
+        float local = 4500000.0f / rm + 8000000.0f / rn;
+        check_true("tangent box covers corner", box_bound >= local);
+        check_true("tangent box covers east edge", box_bound >= 8000000.0f / rn);
+    }
+
     check_near("grav eq", mcu_geo_wgs84_gravity_mps2(0.0f, 0.0f), 9.780325f, 1e-4f);
     check_near("grav 45", mcu_geo_wgs84_gravity_mps2(45.0f, 0.0f), 9.806199f, 1e-4f);
     check_near("grav pole", mcu_geo_wgs84_gravity_mps2(90.0f, 0.0f), 9.832185f, 1e-4f);
@@ -3030,6 +3089,30 @@ static void test_wgs84(void)
     mcu_geo_lla_e7_t mid_lla;
     check_true("gc mid lla", mcu_geo_wgs84_ecef_q10_to_lla_e7(&mid_q, &mid_lla));
     check_true("gc mid hae", mid_lla.hae_mm >= 99985 && mid_lla.hae_mm <= 100015);
+    /* Equal-latitude endpoints. Compute the reference midpoint in binary64
+     * by dividing tan(geocentric latitude) by cos(half longitude span) and
+     * solving for geodetic latitude at the specified ellipsoid height.
+     * Projection from a sphere of radius a used to miss by 17 m and 3.6 m. */
+    static const struct {
+        mcu_geo_lla_e7_t start;
+        mcu_geo_lla_e7_t end;
+        int32_t mid_lat_e7;
+    } arcs[] = {
+        {{-320000000, 1480000000, 300000}, {-320000000, 1485300000, 300000}, -320002754},
+        {{-180000000, 1799000000, 200000}, {-180000000, -1799000000, 200000}, -180000256},
+    };
+    for (size_t i = 0U; i < sizeof(arcs) / sizeof(arcs[0]); ++i) {
+        mcu_geo_ecef_q10_t start_q, end_q;
+        mcu_geo_wgs84_lla_e7_to_ecef_q10(&arcs[i].start, &start_q);
+        mcu_geo_wgs84_lla_e7_to_ecef_q10(&arcs[i].end, &end_q);
+        mcu_geo_wgs84_great_circle_interp_q10(&start_q, &end_q, arcs[i].start.hae_mm,
+                                             arcs[i].end.hae_mm, 1, 2, &mid_q);
+        check_true("gc off-equator midpoint", mcu_geo_wgs84_ecef_q10_to_lla_e7(&mid_q, &mid_lla));
+        int32_t lat_error = mid_lla.lat_e7 - arcs[i].mid_lat_e7;
+        int32_t h_error = mid_lla.hae_mm - arcs[i].start.hae_mm;
+        check_true("gc stays in plane", lat_error >= -10 && lat_error <= 10);
+        check_true("gc preserves height", h_error >= -15 && h_error <= 15);
+    }
     /* Non-ECEF fallback (both p0 non-ECEF and p1 non-ECEF) */
     static const mcu_geo_ecef_q10_t flat0 = {0, 0, 0};
     static const mcu_geo_ecef_q10_t flat1 = {10000, -10000, 5000};
@@ -3161,6 +3244,175 @@ static void test_wgs84(void)
     check_true("dest south pole", dlat2 < -899000000);
 }
 
+/* @verifies REQ-ISA-HLR-003, REQ-ISA-LLR-008, REQ-ISA-LLR-010 [normal, robustness] (test_isa) */
+static void test_isa76_profile(void)
+{
+    /* Independent binary64 hydrostatic reference, with g = 9.80665 m/s^2,
+     * R = 287.05287 J/(kg K) and geometric heights in metres. The two
+     * nominal 11 and 20 km rows still lie BELOW the geopotential seams. */
+    static const struct {
+        float h;
+        mcu_geo_isa_offsets_t offsets;
+        mcu_geo_isa_state_t state;
+    } cases[] = {
+        {-2000.0f, {0.0f, 0.0f}, {301.154091f, 127782.854f, 1.47816163f, 347.887920f}},
+        {0.0f, {0.0f, 0.0f}, {288.15f, 101325.0f, 1.225f, 340.293988f}},
+        {5000.0f, {0.0f, 0.0f}, {255.675543f, 54048.2622f, 0.736428613f, 320.545407f}},
+        {11000.0f, {0.0f, 0.0f}, {216.773513f, 22699.9368f, 0.364801437f, 295.153591f}},
+        {15000.0f, {0.0f, 0.0f}, {216.65f, 12111.8076f, 0.194754892f, 295.069494f}},
+        {20000.0f, {0.0f, 0.0f}, {216.65f, 5529.30057f, 0.088909796f, 295.069494f}},
+        {25000.0f, {0.0f, 0.0f}, {221.552065f, 2549.21638f, 0.040083811f, 298.389039f}},
+        {32000.0f, {0.0f, 0.0f}, {228.489719f, 889.061454f, 0.013555116f, 303.024886f}},
+        {5000.0f, {20.0f, 1500.0f}, {275.675543f, 57266.9032f, 0.723674994f, 332.846569f}},
+        {15000.0f, {-20.0f, -1800.0f}, {196.65f, 9793.12517f, 0.173486410f, 281.120127f}},
+        {25000.0f, {20.0f, 1500.0f}, {241.552065f, 3475.56067f, 0.050124751f, 311.566203f}},
+        /* All three inputs saturated at opposite extremes. */
+        {40000.0f, {-60.0f, -90000.0f}, {178.489719f, 116.001808f, 0.002264069f, 267.825280f}},
+        {-3000.0f, {70.0f, 30000.0f}, {351.154091f, 146324.281f, 1.45163279f, 375.659028f}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const mcu_geo_isa_state_t *ref = &cases[i].state;
+        const float h = cases[i].h;
+        mcu_geo_isa_state_t s;
+        mcu_geo_isa76_at(h, &cases[i].offsets, &s);
+        check_near("isa76 T", s.temperature_k, ref->temperature_k, 0.001f);
+        check_near("isa76 P", s.pressure_pa, ref->pressure_pa, 2e-5f * ref->pressure_pa);
+        check_near("isa76 density", s.density_kg_m3, ref->density_kg_m3, 2e-5f * ref->density_kg_m3);
+        check_near("isa76 sound", s.speed_of_sound_mps, ref->speed_of_sound_mps, 0.001f);
+
+        float k, kh;
+        const float dt = cases[i].offsets.temperature_offset_k;
+        mcu_geo_isa76_density_gradient(h, dt, &k, &kh);
+        if (h < -2000.0f || h > 32000.0f) {
+            check_near("isa76 clamped k", k, 0.0f, 0.0f);
+            check_near("isa76 clamped kh", kh, 0.0f, 0.0f);
+        } else {
+            check_true("isa76 k at in-domain heights", k < 0.0f);
+            /* Central differences for d(ln rho)/dh = (d rho/dh)/rho and
+             * d k/dh. Keep both stencils within one atmospheric layer. */
+            if (h > -2000.0f && h < 32000.0f && h != 11000.0f && h != 20000.0f) {
+                mcu_geo_isa_state_t minus, plus;
+                mcu_geo_isa76_at(h - 32.0f, &cases[i].offsets, &minus);
+                mcu_geo_isa76_at(h + 32.0f, &cases[i].offsets, &plus);
+                const float fd = (plus.density_kg_m3 - minus.density_kg_m3) / (64.0f * s.density_kg_m3);
+                check_near("isa76 k vs density", k, fd, 1.5e-7f);
+                float km, kp, unused;
+                mcu_geo_isa76_density_gradient(h - 128.0f, dt, &km, &unused);
+                mcu_geo_isa76_density_gradient(h + 128.0f, dt, &kp, &unused);
+                check_near("isa76 kh vs k", kh, (kp - km) / 256.0f, 1.0e-12f);
+            }
+        }
+    }
+
+    const float qnan = test_u32_to_f32(0x7fc00000U);
+    const float pinf = test_u32_to_f32(0x7f800000U);
+    const mcu_geo_isa_offsets_t invalid_temp = {qnan, 1000.0f};
+    const mcu_geo_isa_offsets_t invalid_press = {-10.0f, pinf};
+    mcu_geo_isa_state_t s;
+    mcu_geo_isa76_at(qnan, &invalid_temp, &s);
+    check_near("isa76 bad T", s.temperature_k, 288.15f, 0.001f);
+    check_near("isa76 valid P", s.pressure_pa, 102325.0f, 0.05f);
+    mcu_geo_isa76_at(-pinf, &invalid_press, &s);
+    check_near("isa76 valid T", s.temperature_k, 278.15f, 0.001f);
+    check_near("isa76 bad P", s.pressure_pa, 101325.0f, 0.05f);
+    float k, kh;
+    mcu_geo_isa76_density_gradient(qnan, 0.0f, &k, &kh);
+    check_near("isa76 nonfinite k", k, 0.0f, 0.0f);
+    check_near("isa76 nonfinite kh", kh, 0.0f, 0.0f);
+    mcu_geo_isa76_density_gradient(15000.0f, pinf, &k, &kh);
+    check_near("isa76 default k", k, -1.56946958e-4f, 1e-9f);
+    check_near("isa76 default kh", kh, 4.92632523e-11f, 1e-15f);
+    mcu_geo_isa76_density_gradient(32000.0f, -60.0f, &k, &kh);
+    check_near("isa76 cold limit k", k, -1.95035606e-4f, 1e-9f);
+    check_near("isa76 cold limit kh", kh, 1.14283639e-9f, 1e-14f);
+    mcu_geo_isa76_density_gradient(-2000.0f, 60.0f, &k, &kh);
+    check_near("isa76 hot limit k", k, -7.88275996e-5f, 1e-9f);
+    check_near("isa76 hot limit kh", kh, -1.43523942e-9f, 1e-14f);
+
+    /* Bracket each geopotential transition in geometric metres. The
+     * state is continuous while the lapse-rate change makes k jump. */
+    static const float seams[] = {11019.06836f, 20063.12305f};
+    const mcu_geo_isa_offsets_t warm = {20.0f, 1500.0f};
+    for (size_t i = 0U; i < sizeof(seams) / sizeof(seams[0]); ++i) {
+        const float a = seams[i] - 0.125f;
+        const float b = seams[i] + 0.125f;
+        mcu_geo_isa_state_t left, right;
+        mcu_geo_isa76_at(a, &warm, &left);
+        mcu_geo_isa76_at(b, &warm, &right);
+        check_near("isa76 seam T", left.temperature_k, right.temperature_k, 0.001f);
+        check_near("isa76 seam P", left.pressure_pa, right.pressure_pa, 5e-5f * left.pressure_pa);
+        check_near("isa76 seam rho", left.density_kg_m3, right.density_kg_m3, 5e-5f * left.density_kg_m3);
+        float before, after;
+        mcu_geo_isa76_density_gradient(a, warm.temperature_offset_k, &before, &kh);
+        mcu_geo_isa76_density_gradient(b, warm.temperature_offset_k, &after, &kh);
+        check_true("isa76 seam k jump", before - after > 4.0e-6f);
+    }
+}
+
+/* @verifies REQ-ISA-LLR-009, REQ-ISA-LLR-011 [normal, robustness] (test_isa) */
+static void test_isa76_bounds(void)
+{
+    /* The first two three-float intervals catch density under-enclosures
+     * near the two layer boundaries. The next two catch reversals from
+     * rounded geopotential height in temperature and sound speed. */
+    static const float ranges[][2] = {
+        {11019.007812500f, 11019.009765625f}, {20063.121093750f, 20063.125000000f},
+        {10959.2490234375f, 10959.2509765625f}, {31997.248046875f, 31997.251953125f},
+        {11018.0f, 11020.0f}, {20062.0f, 20064.0f}, {0.0f, 25000.0f},
+        {32000.0f, -2000.0f}, {0.0f, 0.0f}, {12000.0f, 18000.0f},
+        {-4000.0f, -3000.0f}, {-3000.0f, 1000.0f}, {31000.0f, 33000.0f},
+        {35000.0f, 34000.0f}, {-2500.0f, 36000.0f}
+    };
+    static const mcu_geo_isa_offsets_t offsets[] = {{-60.0f, -52000.0f}, {60.0f, 19000.0f}};
+    mcu_geo_isa_state_t lo, hi, s;
+    float k_lo, k_hi, k, kh;
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); ++i) {
+        const float a = ranges[i][0];
+        const float b = ranges[i][1];
+        for (size_t j = 0; j <= sizeof(offsets) / sizeof(offsets[0]); ++j) {
+            const mcu_geo_isa_offsets_t *day = (j == 0U) ? NULL : &offsets[j - 1U];
+            const float dt = (day == NULL) ? 0.0f : day->temperature_offset_k;
+            mcu_geo_isa76_bounds(a, b, day, &lo, &hi);
+            mcu_geo_isa76_gradient_bounds(a, b, dt, &k_lo, &k_hi);
+            for (unsigned n = 0U; n <= 32U; ++n) {
+                const float h = a + ((b - a) * ((float)n / 32.0f));
+                mcu_geo_isa76_at(h, day, &s);
+                mcu_geo_isa76_density_gradient(h, dt, &k, &kh);
+                /* No test epsilon. The bounds themselves must enclose every sample. */
+                check_true("isa76 T bounds", lo.temperature_k <= s.temperature_k && s.temperature_k <= hi.temperature_k);
+                check_true("isa76 P bounds", lo.pressure_pa <= s.pressure_pa && s.pressure_pa <= hi.pressure_pa);
+                check_true("isa76 rho bounds", lo.density_kg_m3 <= s.density_kg_m3 && s.density_kg_m3 <= hi.density_kg_m3);
+                check_true("isa76 sound bounds", lo.speed_of_sound_mps <= s.speed_of_sound_mps &&
+                           s.speed_of_sound_mps <= hi.speed_of_sound_mps);
+                check_true("isa76 k bounds", k_lo <= k && k <= k_hi);
+            }
+        }
+    }
+
+    /* Check the interior minimum and reject vacuously wide bounds. */
+    mcu_geo_isa76_bounds(25000.0f, 0.0f, NULL, &lo, &hi);
+    check_near("isa76 plateau T", lo.temperature_k, 216.65f, 0.001f);
+    check_near("isa76 plateau sound", lo.speed_of_sound_mps, 295.0695f, 0.001f);
+    check_near("isa76 max P", hi.pressure_pa, 101325.0f, 4.0f);
+    check_near("isa76 min rho", lo.density_kg_m3, 0.040083811f, 2e-6f);
+    mcu_geo_isa76_gradient_bounds(15000.0f, 15000.0f, 0.0f, &k_lo, &k_hi);
+    check_near("isa76 lower k point", k_lo, -1.56946958e-4f, 5e-9f);
+    check_near("isa76 upper k point", k_hi, -1.56946958e-4f, 5e-9f);
+
+    const float qnan = test_u32_to_f32(0x7fc00000U);
+    const float pinf = test_u32_to_f32(0x7f800000U);
+    mcu_geo_isa76_bounds(qnan, 5000.0f, NULL, &lo, &hi);
+    check_near("isa76 first endpoint fallback", hi.temperature_k, 288.15f, 0.001f);
+    check_near("isa76 second endpoint retained", lo.temperature_k, 255.675543f, 0.001f);
+    mcu_geo_isa76_bounds(-2000.0f, pinf, NULL, &lo, &hi);
+    check_near("isa76 first endpoint retained", hi.temperature_k, 301.154091f, 0.001f);
+    check_near("isa76 second endpoint fallback", lo.temperature_k, 288.15f, 0.001f);
+    mcu_geo_isa76_gradient_bounds(qnan, 0.0f, 0.0f, &k_lo, &k_hi);
+    check_true("isa76 first endpoint full k range", k_lo < -1.6e-4f && k_hi >= 0.0f);
+    mcu_geo_isa76_gradient_bounds(0.0f, pinf, qnan, &k_lo, &k_hi);
+    check_true("isa76 second endpoint full k range", k_lo < -1.6e-4f && k_hi >= 0.0f);
+}
+
 /* @verifies REQ-ISA-HLR-001, REQ-ISA-HLR-002 [normal, robustness] (test_isa) */
 static void test_isa(void)
 {
@@ -3268,6 +3520,9 @@ static void test_isa(void)
     check_near("sos SL", mcu_geo_speed_of_sound_mps(288.15f), 340.294f, 0.05f);
     check_near("sos nan", mcu_geo_speed_of_sound_mps(qnan), 340.294f, 0.05f);
     check_near("sos <=0", mcu_geo_speed_of_sound_mps(0.0f), 340.294f, 0.05f);
+
+    test_isa76_profile();
+    test_isa76_bounds();
 }
 
 /* @verifies REQ-TIME-HLR-001 [normal, robustness] (test_gnss_time) */

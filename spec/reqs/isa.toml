@@ -22,6 +22,16 @@ test_types = ["normal", "robustness"]
 spec_ref = "Saint-Venant Isentropic Pitot-Static Equation (gamma = 1.4)"
 
 [[requirement]]
+id = "REQ-ISA-HLR-003"
+level = "HLR"
+title = "Three-layer atmosphere at geometric altitude"
+text = "The library shall provide atmospheric state, log-density derivatives, and conservative interval bounds at geometric altitudes from -2000 to 32000 m, for standard and offset conditions, using single-precision arithmetic."
+rationale = "Trajectory sampling and interval checks need the same altitude convention and physical model."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+spec_ref = "U.S. Standard Atmosphere, 1976, lower atmosphere"
+
+[[requirement]]
 id = "REQ-ISA-LLR-001"
 level = "LLR"
 parent = "REQ-ISA-HLR-001"
@@ -88,5 +98,45 @@ parent = "REQ-ISA-HLR-002"
 title = "EAS <-> TAS scaling and dry-air speed of sound (mcu_geo_eas_to_tas_mps, mcu_geo_tas_to_eas_mps, mcu_geo_speed_of_sound_mps)"
 text = "mcu_geo_eas_to_tas_mps and mcu_geo_tas_to_eas_mps shall return 0.0f for non-finite speed, substitute ISA sea-level density for non-finite or non-positive density, and scale by sqrt(rho0/rho) or sqrt(rho/rho0); mcu_geo_speed_of_sound_mps shall substitute 288.15 K for invalid temperature and return sqrt(gamma * R * T)."
 rationale = "Standardizes airspeed density conversions and Mach/sound-speed calculation with zero NaN risk."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-008"
+level = "LLR"
+parent = "REQ-ISA-HLR-003"
+title = "Geometric altitude, offsets and hydrostatic state"
+text = "mcu_geo_isa76_at shall clamp finite geometric altitude to [-2000, 32000] m, convert it to geopotential height using a 6356766 m radius, and compute temperature, hydrostatic pressure, dry-air density and sound speed across the 11000 and 20000 m geopotential layer boundaries. The lapse rates shall be -0.0065, 0 and +0.001 K/m. Missing offsets and individual nonfinite inputs shall default to zero. Temperature offset shall be limited to [-50, 50] K and adjusted sea-level pressure to [50000, 120000] Pa."
+rationale = "The geometric model must preserve the hydrostatic effect of a temperature offset through all three layers."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-009"
+level = "LLR"
+parent = "REQ-ISA-HLR-003"
+title = "Atmospheric state interval bounds"
+text = "mcu_geo_isa76_bounds shall replace each nonfinite endpoint with zero and accept endpoints in either order. The returned minima and maxima shall enclose each component of mcu_geo_isa76_at at every altitude in the closed interval, including the isothermal minimum, layer transitions, clamped tails and float32 rounding effects."
+rationale = "Rounding can put an interior sample outside the range formed by the endpoint values."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-010"
+level = "LLR"
+parent = "REQ-ISA-HLR-003"
+title = "Geometric derivatives of log density"
+text = "mcu_geo_isa76_density_gradient shall return the first and second derivatives of natural log density with respect to geometric altitude in 1/m and 1/m^2, including the geopotential conversion and the temperature offset rules of the state model. For nonfinite altitudes and altitudes outside [-2000, 32000] m both derivatives shall be zero."
+rationale = "The density rate and its change along a trajectory depend on geometric altitude."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-ISA-LLR-011"
+level = "LLR"
+parent = "REQ-ISA-HLR-003"
+title = "Log-density gradient interval bounds"
+text = "mcu_geo_isa76_gradient_bounds shall enclose the first derivative returned by mcu_geo_isa76_density_gradient over a closed interval in either endpoint order, accounting for layer changes and zero-gradient clamped tails. If either endpoint is nonfinite the bounds shall include the full altitude domain and zero."
+rationale = "A single derivative sample can miss the change in lapse rate across a layer boundary."
 verification = ["test"]
 test_types = ["normal", "robustness"]

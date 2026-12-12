@@ -2,7 +2,8 @@
  * ISA standard atmosphere, barometric altitude / QNH, dry-air density, and compressible
  * subsonic Saint-Venant airspeed evaluators.
  * Pure IEEE-754 float32, zero powf/logf/expf libm calls, zero double promotion, zero heap.
- * MIT licence.
+ * ISA-76 model adapted from work copyright (C) 2026 Thiemar Pty Ltd.
+ * MIT licence. See LICENSE for permission and warranty terms.
  */
 #include "mcu_geo_internal.h"
 
@@ -344,4 +345,213 @@ float mcu_geo_speed_of_sound_mps(float static_temp_k)
         tk = MCU_GEO_ISA_TEMP_K;
     }
     return mcu_geo_sqrtf((MCU_GEO_ISA_GAMMA_AIR * MCU_GEO_ISA_R_AIR) * tk);
+}
+
+/* Three-layer profile in geopotential metres. These constants retain the
+ * rounded standard-day base pressures and exponents of the 1976 model. */
+#define ISA76_L0    (-MCU_GEO_ISA_LAPSE_K_PER_M)
+#define ISA76_L2    0.001f
+#define ISA76_EXP0  5.2558797f    /* -g0/(R L0) */
+#define ISA76_EXP2  (-34.163219f) /* -g0/(R L2) */
+#define ISA76_K1    (-1.5768852e-4f)
+#define ISA76_H11   MCU_GEO_ISA_TROPOPAUSE_M
+#define ISA76_H20   MCU_GEO_ISA76_STRAT_M
+#define ISA76_R     MCU_GEO_ISA76_EARTH_R_M
+
+/* @implements REQ-ISA-LLR-008 */
+static float isa76_min(float a, float b)
+{
+    return (a < b) ? a : b;
+}
+
+/* @implements REQ-ISA-LLR-008 */
+static float isa76_max(float a, float b)
+{
+    return (a > b) ? a : b;
+}
+
+/* @implements REQ-ISA-LLR-008 */
+static float isa76_sanitise(float x, float lo, float hi)
+{
+    const float v = mcu_geo_isfinite(x) ? x : 0.0f;
+    return isa76_min(hi, isa76_max(lo, v));
+}
+
+/* @implements REQ-ISA-LLR-008 */
+static float isa76_geopotential(float h)
+{
+    return (h * ISA76_R) / (ISA76_R + h);
+}
+
+/* @implements REQ-ISA-LLR-008 */
+static float isa76_isothermal_k(float dt)
+{
+    return (dt == 0.0f) ? ISA76_K1 :
+           ((-MCU_GEO_STD_GRAVITY_MPS2) / (MCU_GEO_ISA_R_AIR * (MCU_GEO_ISA_TROPOPAUSE_K + dt)));
+}
+
+/* @implements REQ-ISA-LLR-008 */
+void mcu_geo_isa76_at(float geometric_alt_m, const mcu_geo_isa_offsets_t *offsets,
+                      mcu_geo_isa_state_t *out)
+{
+    const float h = isa76_sanitise(geometric_alt_m, MCU_GEO_ISA76_MIN_ALT_M, MCU_GEO_ISA76_MAX_ALT_M);
+    const float gp = isa76_geopotential(h);
+    float dt = 0.0f;
+    float p0 = MCU_GEO_ISA_PRESSURE_PA;
+    if (offsets != NULL) {
+        dt = isa76_sanitise(offsets->temperature_offset_k, -50.0f, 50.0f);
+        p0 += isa76_sanitise(offsets->pressure_offset_pa, 50000.0f - MCU_GEO_ISA_PRESSURE_PA,
+                             120000.0f - MCU_GEO_ISA_PRESSURE_PA);
+    }
+    const float t0 = MCU_GEO_ISA_TEMP_K + dt;
+    const float t11 = MCU_GEO_ISA_TROPOPAUSE_K + dt;
+    const float scale = p0 * (1.0f / MCU_GEO_ISA_PRESSURE_PA);
+    float t;
+    float p;
+    if (gp <= ISA76_H11) {
+        t = t0 + (ISA76_L0 * gp);
+        const float theta = (dt == 0.0f) ? (t * (1.0f / MCU_GEO_ISA_TEMP_K)) : (t / t0);
+        p = p0 * isa_expf(ISA76_EXP0 * isa_logf_pos(theta));
+    } else {
+        const float k1 = isa76_isothermal_k(dt);
+        const float p11 = (dt == 0.0f) ? (MCU_GEO_ISA76_TROP_PA * scale) :
+                          (p0 * isa_expf(ISA76_EXP0 * isa_logf_pos(t11 / t0)));
+        if (gp <= ISA76_H20) {
+            t = t11;
+            p = p11 * isa_expf(k1 * (gp - ISA76_H11));
+        } else {
+            const float p20 = (dt == 0.0f) ? (MCU_GEO_ISA76_STRAT_PA * scale) :
+                              (p11 * isa_expf(k1 * (ISA76_H20 - ISA76_H11)));
+            t = t11 + (ISA76_L2 * (gp - ISA76_H20));
+            const float theta = (dt == 0.0f) ? (t * (1.0f / MCU_GEO_ISA_TROPOPAUSE_K)) : (t / t11);
+            p = p20 * isa_expf(ISA76_EXP2 * isa_logf_pos(theta));
+        }
+    }
+    out->temperature_k = t;
+    out->pressure_pa = p;
+    out->density_kg_m3 = p / (MCU_GEO_ISA_R_AIR * t);
+    out->speed_of_sound_mps = mcu_geo_sqrtf(MCU_GEO_ISA76_GAMMA_R * t);
+}
+
+/* @implements REQ-ISA-LLR-009 */
+void mcu_geo_isa76_bounds(float alt_lo_m, float alt_hi_m, const mcu_geo_isa_offsets_t *offsets,
+                          mcu_geo_isa_state_t *minimum, mcu_geo_isa_state_t *maximum)
+{
+    const float a = isa76_sanitise(alt_lo_m, MCU_GEO_ISA76_MIN_ALT_M, MCU_GEO_ISA76_MAX_ALT_M);
+    const float b = isa76_sanitise(alt_hi_m, MCU_GEO_ISA76_MIN_ALT_M, MCU_GEO_ISA76_MAX_ALT_M);
+    mcu_geo_isa_state_t low;
+    mcu_geo_isa_state_t high;
+    mcu_geo_isa76_at(isa76_min(a, b), offsets, &low);
+    mcu_geo_isa76_at(isa76_max(a, b), offsets, &high);
+
+    /* T and sound speed reach an interior minimum only when both transitions
+     * are crossed. Pressure and density decrease throughout all three layers.
+     * Widen for float32 geopotential rounding, log/exp and rounded layer bases,
+     * including very short intervals where adjacent samples can reverse. */
+    float t = isa76_min(low.temperature_k, high.temperature_k);
+    float sound = isa76_min(low.speed_of_sound_mps, high.speed_of_sound_mps);
+    if ((isa76_geopotential(isa76_min(a, b)) < ISA76_H11) &&
+        (isa76_geopotential(isa76_max(a, b)) > ISA76_H20)) {
+        const float dt = (offsets == NULL) ? 0.0f :
+                         isa76_sanitise(offsets->temperature_offset_k, -50.0f, 50.0f);
+        t = MCU_GEO_ISA_TROPOPAUSE_K + dt;
+        sound = mcu_geo_sqrtf(MCU_GEO_ISA76_GAMMA_R * t);
+    }
+    minimum->temperature_k = t * (1.0f - 2e-6f);
+    maximum->temperature_k = isa76_max(low.temperature_k, high.temperature_k) * (1.0f + 2e-6f);
+    minimum->speed_of_sound_mps = sound * (1.0f - 2e-6f);
+    maximum->speed_of_sound_mps = isa76_max(low.speed_of_sound_mps, high.speed_of_sound_mps) *
+                                  (1.0f + 2e-6f);
+    minimum->pressure_pa = high.pressure_pa * (1.0f - 2e-5f);
+    maximum->pressure_pa = low.pressure_pa * (1.0f + 2e-5f);
+    minimum->density_kg_m3 = high.density_kg_m3 * (1.0f - 2e-5f);
+    maximum->density_kg_m3 = low.density_kg_m3 * (1.0f + 2e-5f);
+}
+
+/* @implements REQ-ISA-LLR-010 */
+void mcu_geo_isa76_density_gradient(float geometric_alt_m, float temperature_offset_k,
+                                    float *dln_rho_dh, float *d2ln_rho_dh2)
+{
+    float k = 0.0f;
+    float kh = 0.0f;
+    if (mcu_geo_isfinite(geometric_alt_m) && (geometric_alt_m >= MCU_GEO_ISA76_MIN_ALT_M) &&
+        (geometric_alt_m <= MCU_GEO_ISA76_MAX_ALT_M)) {
+        const float dt = isa76_sanitise(temperature_offset_k, -50.0f, 50.0f);
+        const float gp = isa76_geopotential(geometric_alt_m);
+        const float denom = ISA76_R + geometric_alt_m;
+        const float ratio = ISA76_R / denom;
+        const float scale = ratio * ratio;
+        float g;
+        float dg;
+        if (gp <= ISA76_H11) {
+            const float t = (MCU_GEO_ISA_TEMP_K + dt) + (ISA76_L0 * gp);
+            g = ((ISA76_EXP0 - 1.0f) * ISA76_L0) / t;
+            dg = (-(g * g)) / (ISA76_EXP0 - 1.0f);
+        } else if (gp <= ISA76_H20) {
+            g = isa76_isothermal_k(dt);
+            dg = 0.0f;
+        } else {
+            const float t = (MCU_GEO_ISA_TROPOPAUSE_K + dt) + (ISA76_L2 * (gp - ISA76_H20));
+            g = ((ISA76_EXP2 - 1.0f) * ISA76_L2) / t;
+            dg = (-(g * g)) / (ISA76_EXP2 - 1.0f);
+        }
+        /* dH/dh = scale, d²H/dh² = -2 scale / (R + h). */
+        k = g * scale;
+        kh = (dg * (scale * scale)) - ((2.0f * k) / denom);
+    }
+    *dln_rho_dh = k;
+    *d2ln_rho_dh2 = kh;
+}
+
+/* @implements REQ-ISA-LLR-011 */
+void mcu_geo_isa76_gradient_bounds(float alt_lo_m, float alt_hi_m, float temperature_offset_k,
+                                   float *minimum, float *maximum)
+{
+    float a = MCU_GEO_ISA76_MIN_ALT_M - 1.0f;
+    float b = MCU_GEO_ISA76_MAX_ALT_M + 1.0f;
+    if (mcu_geo_isfinite(alt_lo_m) && mcu_geo_isfinite(alt_hi_m)) {
+        a = isa76_min(alt_lo_m, alt_hi_m);
+        b = isa76_max(alt_lo_m, alt_hi_m);
+    }
+
+    float lo = 0.0f;
+    float hi = 0.0f;
+    if ((b >= MCU_GEO_ISA76_MIN_ALT_M) && (a <= MCU_GEO_ISA76_MAX_ALT_M)) {
+        const float h0 = isa76_max(a, MCU_GEO_ISA76_MIN_ALT_M);
+        const float h1 = isa76_min(b, MCU_GEO_ISA76_MAX_ALT_M);
+        const float dt = isa76_sanitise(temperature_offset_k, -50.0f, 50.0f);
+        float first;
+        float last;
+        float unused;
+        mcu_geo_isa76_density_gradient(h0, dt, &first, &unused);
+        mcu_geo_isa76_density_gradient(h1, dt, &last, &unused);
+        lo = isa76_min(first, last);
+        hi = isa76_max(first, last);
+
+        /* Within a layer the gradient decreases below 11 km and increases
+         * above it. Include both one-sided limits at each jump. The 1 cm
+         * guard covers float32 height conversion near the transitions. */
+        const float gp0 = isa76_geopotential(h0);
+        const float gp1 = isa76_geopotential(h1);
+        const float t11 = MCU_GEO_ISA_TROPOPAUSE_K + dt;
+        if ((gp0 <= (ISA76_H11 + 0.01f)) && (gp1 >= (ISA76_H11 - 0.01f))) {
+            const float r = 1.0f - (ISA76_H11 / ISA76_R);
+            const float g = ((ISA76_EXP0 - 1.0f) * ISA76_L0) / t11;
+            lo = isa76_min(lo, isa76_isothermal_k(dt) * (r * r));
+            hi = isa76_max(hi, g * (r * r));
+        }
+        if ((gp0 <= (ISA76_H20 + 0.01f)) && (gp1 >= (ISA76_H20 - 0.01f))) {
+            const float r = 1.0f - (ISA76_H20 / ISA76_R);
+            const float g = ((ISA76_EXP2 - 1.0f) * ISA76_L2) / t11;
+            lo = isa76_min(lo, g * (r * r));
+            hi = isa76_max(hi, isa76_isothermal_k(dt) * (r * r));
+        }
+        lo *= 1.0f + 1e-5f;
+        hi *= 1.0f - 1e-5f;
+        if ((a < MCU_GEO_ISA76_MIN_ALT_M) || (b > MCU_GEO_ISA76_MAX_ALT_M)) {
+            hi = 0.0f;
+        }
+    }
+    *minimum = lo;
+    *maximum = hi;
 }

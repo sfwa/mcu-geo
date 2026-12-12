@@ -95,7 +95,7 @@ and [pin it by its tag](RELEASING.md#using-a-release).
 | `mcu_geo_egm2008_dct32` | `src/egm2008_dct32.c` | EGM2008 random-access 32×32 2D-DCT tiles on a 5′ grid ($q=1.45\text{ m}$, sparse v2) |
 | `mcu_geo_terrain_*` | `src/terrain.c` | Random-access compressed WGS84 HAE terrain decoder (MGT1: `300 m` area-max TAWS base + `30 m` `B=30` residual/standalone, `q=2/8 m`, O(1) TAWS block/box max) |
 | `mcu_geo_wgs84_*` | `src/wgs84.c` | Zero-double WGS84 `e7`/`e8` coords, Q30/Bowring LLA↔ECEF↔NED, curvature radii, Somigliana gravity, great-circle SLERP & Lambert/Vincenty geodesics |
-| `mcu_geo_isa_*` / `mcu_geo_airspeed_*` | `src/isa.c` | Zero-`powf` ISA atmosphere, barometric altitude / QNH offset, dry-air density, compressible Saint-Venant IAS/TAS, variance & EAS/Mach helpers |
+| `mcu_geo_isa_*` / `mcu_geo_isa76_*` / `mcu_geo_airspeed_*` | `src/isa.c` | Zero-`powf` ISA atmosphere, barometric altitude / QNH offset, dry-air density, compressible Saint-Venant IAS/TAS, variance & EAS/Mach helpers |
 | `mcu_geo_civil_*` / `mcu_geo_gps_*` / `mcu_geo_gnss_*` | `src/gnss_time.c` | Pure-integer proleptic Gregorian, GPS week/iTOW/fTOW, DroneCAN TAI/GPS/UTC leap-second normalization & WMM2025 decimal-year conversion |
 
 ## Usage
@@ -256,16 +256,52 @@ Each archive includes a `README.md` with usage examples and full upstream attrib
 
 ### WGS84, ISA atmosphere & GNSS time
 
+Use `mcu_geo::isa` for the existing two-layer ISA functions or the three-layer
+`mcu_geo_isa76_*` profile. The latter converts **geometric** altitude to
+geopotential height before applying the 11 km and 20 km layer boundaries.
+At 30 km geometric altitude the third layer gives about 226.51 K. The
+two-layer `mcu_geo_isa_temperature_k` still gives 216.65 K.
+
+```c
+const mcu_geo_isa_offsets_t day = {5.0f, -400.0f}; /* K, Pa relative to standard */
+mcu_geo_isa_state_t sample, lo, hi;
+mcu_geo_isa76_at(12000.0f, &day, &sample);
+mcu_geo_isa76_bounds(10000.0f, 23000.0f, &day, &lo, &hi);
+float k, dk, k_min, k_max;
+mcu_geo_isa76_density_gradient(12000.0f, day.temperature_offset_k, &k, &dk);
+mcu_geo_isa76_gradient_bounds(10000.0f, 23000.0f, day.temperature_offset_k, &k_min, &k_max);
+```
+
+Pass `NULL` for the standard day. The pressure offset scales density uniformly,
+so it drops out of the derivatives of log density. See the
+[safety manual](docs/safety_manual.md) for input limits and interval semantics.
+
+In `mcu_geo::wgs84`, `mcu_geo_wgs84_ecef_q10_to_hae_mm` returns the same
+ellipsoid height as the full inverse while skipping the final angular refinement.
+For short local offsets, estimate height in metres as origin HAE minus Down
+plus `mcu_geo_wgs84_tangent_correction_m(north, east)`. Use
+`mcu_geo_wgs84_tangent_bound_m` with absolute component maxima to bound the
+second-order curvature term. Great-circle interpolation projects the
+interpolated ray onto the ellipsoid at the requested height before geodetic
+refinement. This keeps off-equator legs in the plane of the two endpoints
+and the Earth's centre to within the numerical accuracy of the projection.
+
 Measured on bare-metal Cortex-M7 (`arm-none-eabi-gcc 15.2.1`, `MCU_GEO_NO_LIBM=1`, QEMU `mps2-an500 -icount shift=0`, zero `libm`, zero double soft-float, zero static RAM):
 
 | Function | Module | Cortex-M7 Inst `-Oz` avg / max | Cortex-M7 Inst `-O2` avg / max | Stack (`-Oz` / `-O2` dyn) |
 | --- | --- | ---: | ---: | ---: |
 | `mcu_geo_wgs84_lla_e8_to_ecef_q10` | `src/wgs84.c` | **658** / 720 | **650** / 720 | 148 B / 120 B |
-| `mcu_geo_wgs84_ecef_q10_to_lla_e8` | `src/wgs84.c` | **2,280** / 2,360 | **2,207** / 2,320 | 292 B / 272 B |
+| `mcu_geo_wgs84_ecef_q10_to_lla_e8` | `src/wgs84.c` | **2,256** / 2,360 | **2,170** / 2,280 | 300 B / 304 B |
+| `mcu_geo_wgs84_ecef_q10_to_hae_mm` | `src/wgs84.c` | **2,141** / 2,240 | **2,092** / 2,200 | 324 B / 320 B |
 | `mcu_geo_wgs84_rot_ned_from_ecef_q10` | `src/wgs84.c` | **598** / 640 | **606** / 640 | 104 B / 96 B |
-| `mcu_geo_wgs84_great_circle_interp_q10` | `src/wgs84.c` | **3,497** / 3,600 | **3,440** / 3,560 | 460 B / 416 B |
+| `mcu_geo_wgs84_great_circle_interp_q10` (0.2° leg) | `src/wgs84.c` | **3,493** / 3,640 | **3,445** / 3,600 | 476 B / 464 B |
 | `mcu_geo_wgs84_distance_bearing_e7` (10 km / global) | `src/wgs84.c` | **3,119** / **3,042** avg | **2,999** / **2,833** avg | 396 B / 384 B |
 | `mcu_geo_wgs84_destination_e7` (10 km / 714 km Vincenty) | `src/wgs84.c` | **5,168** / **2,308** avg | **4,942** / **2,019** avg | 484 B / 220 B |
+| `mcu_geo_isa76_at` (standard day) | `src/isa.c` | **167** / 200 | **173** / 200 | 12 B / 20 B |
+| `mcu_geo_isa76_at` (with offsets) | `src/isa.c` | **275** / 400 | **308** / 440 | 12 B / 20 B |
+| `mcu_geo_isa76_bounds` | `src/isa.c` | **632** / 800 | **703** / 920 | 76 B / 92 B |
+| `mcu_geo_isa76_density_gradient` | `src/isa.c` | **85** / 120 | **93** / 120 | 8 B / 8 B |
+| `mcu_geo_isa76_gradient_bounds` | `src/isa.c` | **250** / 280 | **299** / 320 | 32 B / 28 B |
 | `mcu_geo_isa_pressure_to_alt_m` | `src/isa.c` | **123** / 160 | **133** / 160 | 16 B / 12 B |
 | `mcu_geo_airspeed_tas_mps` | `src/isa.c` | **105** / 120 | **115** / 120 | 8 B / 8 B |
 | `mcu_geo_gnss_to_utc_us` | `src/gnss_time.c` | **55** / 80 | **60** / 80 | 12 B / 8 B |
@@ -296,8 +332,8 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `egm2008_dct15` | 14,892 B | 14,896 B | 15,860 B | 15,408 B |
 | `egm2008_dct32` | 166,300 B | 166,300 B | 167,222 B | 166,776 B |
 | `terrain` (all 14 API fns) | 11,810 B | 11,832 B | 19,204 B | 16,352 B |
-| `wgs84` (all 29 API fns) | 8,942 B | 8,962 B | 12,013 B | 9,760 B |
-| `isa` (all 13 API fns) | 2,144 B | 2,156 B | 2,779 B | 2,788 B |
+| `wgs84` (original 29 API fns, before height and tangent helpers) | 8,942 B | 8,962 B | 12,013 B | 9,760 B |
+| `isa` (original 13 API fns, before ISA-76) | 2,144 B | 2,156 B | 2,779 B | 2,788 B |
 | `gnss_time` (all 8 API fns) | 1,052 B | 1,060 B | 1,310 B | 1,140 B |
 
 *\*With `--gc-sections`, linking only `mcu_geo_mag_elements()` (without `_valid` / `params_valid`) uses **320 B** on Cortex-M7 (`369 B` WASM32).*
