@@ -28,13 +28,14 @@ extern "C" {
  * mcu_geo package version (find_package(mcu_geo 1.0)), and a configure fails
  * if MCU_GEO_VERSION_STRING disagrees with the numbers. MCU_GEO_VERSION_PRERELEASE
  * is empty in a release and otherwise names the pre-release, such as "rc.1".
- * Between releases main carries the next planned version with "dev".
+ * Once post-release changes land on main, it carries the next planned version
+ * with "dev".
  */
 #define MCU_GEO_VERSION_MAJOR 1
 #define MCU_GEO_VERSION_MINOR 0
 #define MCU_GEO_VERSION_PATCH 0
-#define MCU_GEO_VERSION_PRERELEASE "dev"
-#define MCU_GEO_VERSION_STRING "1.0.0-dev"
+#define MCU_GEO_VERSION_PRERELEASE ""
+#define MCU_GEO_VERSION_STRING "1.0.0"
 
 /* One number for comparisons in the preprocessor: 10000 for 1.0.0, 10203 for 1.2.3. */
 #define MCU_GEO_VERSION \
