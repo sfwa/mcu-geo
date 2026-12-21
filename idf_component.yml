@@ -1,4 +1,4 @@
-version: "1.0.0-dev"
+version: "1.0.0"
 description: >-
   Compact, dependency-free C11 evaluators for WMM2025, EGM2008 geoid undulation,
   MGT1 compressed WGS84 HAE terrain tiles, WGS84 ellipsoid/geodesic math, ISA

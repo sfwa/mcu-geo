@@ -61,19 +61,14 @@ lib_deps = sfwa/mcu-geo
 
 ## Releases
 
-[![Latest release](https://img.shields.io/github/v/release/sfwa/mcu-geo?include_prereleases&sort=semver)](https://github.com/sfwa/mcu-geo/releases)
+[![Latest release](https://img.shields.io/github/v/release/sfwa/mcu-geo)](https://github.com/sfwa/mcu-geo/releases/latest)
 
 `mcu-geo` uses [Semantic Versioning](https://semver.org), sharing the same
 release process as [UKF](https://github.com/sfwa/ukf) and
-[NMPC](https://github.com/sfwa/nmpc). `1.0.0-rc.1` is the first candidate for
-the first release, `1.0.0`. A candidate is for trying against your own project
-before the release: pin it by its tag, `v1.0.0-rc.1`, and report anything that
-breaks. Blockers found are fixed in a further candidate, and `1.0.0` is made
-from the last candidate without one
-([the path to 1.0.0](RELEASING.md#the-path-to-100)). `main` is `1.0.0-dev`,
-the work towards that release, and is not a version to pin. Once there is a
-release, use the [latest release](https://github.com/sfwa/mcu-geo/releases/latest)
-and [pin it by its tag](RELEASING.md#using-a-release).
+[NMPC](https://github.com/sfwa/nmpc). This is `1.0.0`, the first stable release
+of `mcu-geo`; use the
+[latest release](https://github.com/sfwa/mcu-geo/releases/latest) and
+[pin it by its tag](RELEASING.md#using-a-release).
 
 - [RELEASING.md](RELEASING.md): the compatibility contract (C11 source
   compatibility, MGT1 tile format compatibility, build switches, and

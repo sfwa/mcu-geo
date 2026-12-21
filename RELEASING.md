@@ -36,8 +36,9 @@ promise of bitwise-identical floating-point results (see
     releases within the same major version.
   - WGS84 ellipsoid, `e7`/`e8` coordinate, ECEF/NED, gravity and geodesic
     functions (`mcu_geo_wgs84_*`).
-  - ISA atmosphere, barometric altitude and compressible airspeed functions
-    (`mcu_geo_isa_*`, `mcu_geo_airspeed_*`).
+  - ISA atmosphere, geometric ISA-76 bounds, barometric altitude and
+    compressible airspeed functions (`mcu_geo_isa_*`, `mcu_geo_isa76_*`,
+    `mcu_geo_airspeed_*`).
   - Pure-integer civil date, GPS week/iTOW/fTOW, DroneCAN GNSS/UTC/TAI leap
     second, and WMM decimal-year time functions (`mcu_geo_civil_*`,
     `mcu_geo_gps_*`, `mcu_geo_gnss_*`, `mcu_geo_wmm2025_utc_us_to_decimal_year`).
@@ -138,8 +139,10 @@ announcement there is none.
   when new models or features are ready. A major release follows a
   compatibility change that justifies it, not the calendar.
 - `main` holds the next release. Contributions arrive via pull requests on
-  short-lived branches. Between releases, `MCU_GEO_VERSION_PRERELEASE` on
-  `main` is `"dev"` and the version is the next one planned, so a build of
+  short-lived branches. Immediately after a release, `main` stays at the
+  released commit until the next change lands; the first pull request after a
+  release bumps the version to the next planned version with
+  `MCU_GEO_VERSION_PRERELEASE` set to `"dev"`, so an unreleased build of
   `main` is never mistaken for a release.
 - When a fix must ship without what is on `main`, a maintenance branch
   `release/X.Y` is cut from the tag `vX.Y.Z` and the fix is cherry-picked to
@@ -194,10 +197,15 @@ have passed:
 4. Create a GitHub Release from the tag. Mark a candidate as a pre-release.
    Curate the release notes from the changelog section, adding numerical
    changes, Cortex-M benchmark deltas, known limitations, migration guidance,
-   and contributors.
-5. On `main`, open a PR setting `include/mcu_geo.h`, `library.json`, and
-   `idf_component.yml` to the next planned version with
-   `MCU_GEO_VERSION_PRERELEASE "dev"`.
+   and contributors. Publishing a non-prerelease GitHub Release automatically
+   runs [`.github/workflows/publish.yml`](.github/workflows/publish.yml) to
+   publish `sfwa/mcu-geo` to the ESP-IDF Component Registry (OIDC) and
+   PlatformIO Registry.
+5. Leave `main` at the released commit — do not open a standalone `-dev` bump
+   PR. Instead, include the bump to the next planned version with
+   `MCU_GEO_VERSION_PRERELEASE "dev"` (updating `include/mcu_geo.h`,
+   `library.json`, and `idf_component.yml`) in the first pull request merged
+   after the release.
 
 A published tag is never moved, deleted and re-created, or force-pushed. A
 mistake in a release is fixed by the next release.
@@ -264,11 +272,3 @@ In code, `MCU_GEO_VERSION` is `MAJOR * 10000 + MINOR * 100 + PATCH`, and
 /* Before 1.1.0. */
 #endif
 ```
-
-## The path to 1.0.0
-
-1. **Packaging and release gates:** `MCU_GEO_VERSION_*` macros, CMake install
-   rules and consumer tests, and tag-verified CI.
-2. **`v1.0.0-rc.1`**, tested downstream in `sfwa/airside` and `sfwa/flight-manager`.
-   Blockers found are fixed in a further candidate.
-3. **`v1.0.0`**, from the last candidate with no blockers.
