@@ -177,10 +177,12 @@ have passed:
      `MCU_GEO_VERSION_MAJOR`, `_MINOR`, `_PATCH`, `MCU_GEO_VERSION_PRERELEASE`
      (`"rc.1"` for a candidate, `""` for a release) and
      `MCU_GEO_VERSION_STRING` to match, and update `"version"` in
-     [`library.json`](library.json) and `version:` in
-     [`idf_component.yml`](idf_component.yml) to the same string. CMake reads
-     the version from the header and refuses to configure if the string and
-     numbers disagree, and CI checks that the registry manifests agree;
+     [`library.json`](library.json), `version:` in
+     [`idf_component.yml`](idf_component.yml), and `version:` (plus
+     `date-released:` for a release) in [`CITATION.cff`](CITATION.cff) to the
+     same string. CMake reads the version from the header and refuses to
+     configure if the string and numbers disagree, and CI checks that the
+     registry manifests and citation metadata agree;
    - rename `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) to
      `## [X.Y.Z] - YYYY-MM-DD` (or `X.Y.Z-rc.N`) and start a new empty
      `## [Unreleased]`;
@@ -200,12 +202,14 @@ have passed:
    and contributors. Publishing a non-prerelease GitHub Release automatically
    runs [`.github/workflows/publish.yml`](.github/workflows/publish.yml) to
    publish `sfwa/mcu-geo` to the ESP-IDF Component Registry (OIDC) and
-   PlatformIO Registry.
+   PlatformIO Registry, and triggers Zenodo archiving under the permanent
+   Concept DOI (`10.5281/zenodo.25484924`).
 5. Leave `main` at the released commit — do not open a standalone `-dev` bump
    PR. Instead, include the bump to the next planned version with
    `MCU_GEO_VERSION_PRERELEASE "dev"` (updating `include/mcu_geo.h`,
-   `library.json`, and `idf_component.yml`) in the first pull request merged
-   after the release.
+   `library.json`, `idf_component.yml`, and `CITATION.cff`, and removing
+   `date-released` from `CITATION.cff`) in the first pull request merged after
+   the release.
 
 A published tag is never moved, deleted and re-created, or force-pushed. A
 mistake in a release is fixed by the next release.

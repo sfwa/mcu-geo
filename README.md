@@ -5,6 +5,7 @@
 [![Traceability](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/trace.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
 [![RAM](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/ram.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
 [![Stack](https://sfwa-qa.e76.ch/v1/sfwa/mcu-geo/stack.svg)](https://sfwa-qa.e76.ch/sfwa/mcu-geo)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25484924-007ec6)](https://doi.org/10.5281/zenodo.25484924)
 
 Compact, dependency-free C11 evaluators for the **World Magnetic Model 2025 (WMM2025)**, the **Earth Gravitational Model 2008 (EGM2008)** geoid undulation, **compressed WGS84 HAE terrain elevation tiles (MGT1)**, **WGS84 ellipsoid / ECEF / NED / gravity / geodesic math**, **ISA atmosphere & compressible airspeed**, and **pure-integer GNSS/UTC time conversions**, written for Cortex-M and ESP32 microcontrollers. MIT licence.
 
@@ -65,10 +66,10 @@ lib_deps = sfwa/mcu-geo
 
 `mcu-geo` uses [Semantic Versioning](https://semver.org), sharing the same
 release process as [UKF](https://github.com/sfwa/ukf) and
-[NMPC](https://github.com/sfwa/nmpc). This is `1.0.0`, the first stable release
-of `mcu-geo`; use the
-[latest release](https://github.com/sfwa/mcu-geo/releases/latest) and
-[pin it by its tag](RELEASING.md#using-a-release).
+[NMPC](https://github.com/sfwa/nmpc). Use the
+[latest release](https://github.com/sfwa/mcu-geo/releases/latest) (`1.0.0`) and
+[pin it by its tag](RELEASING.md#using-a-release); `main` carries `1.0.1-dev`
+and is not a version to pin.
 
 - [RELEASING.md](RELEASING.md): the compatibility contract (C11 source
   compatibility, MGT1 tile format compatibility, build switches, and
