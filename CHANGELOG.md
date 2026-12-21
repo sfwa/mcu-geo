@@ -12,7 +12,10 @@ deltas, regression evidence, and re-validation advice).
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- `CITATION.cff` with Zenodo Concept DOI (`10.5281/zenodo.25484924`), CI
+  version sync check, and Shields.io DOI badge in `README.md`.
 
 ## [1.0.0] - 2026-12-21
 

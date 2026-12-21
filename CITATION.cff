@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+type: software
+message: "If you use this software, please cite it using the metadata from this file."
+title: "mcu-geo"
+version: "1.0.1-dev"
+doi: "10.5281/zenodo.25484924"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25484924"
+    description: "Zenodo Concept DOI (all versions)"
+abstract: >-
+  Compact, dependency-free C11 evaluators for WMM2025, EGM2008 geoid
+  undulation, compressed WGS84 HAE terrain elevation tiles (MGT1), WGS84
+  ellipsoid/ECEF/NED/geodesic math, ISA and geometric ISA-76 atmosphere and
+  compressible airspeed, and pure-integer GNSS/UTC time conversions, with zero
+  static RAM, zero heap allocation, and an optional libm-free build.
+authors:
+  - family-names: "Dyer"
+    given-names: "Ben"
+repository-code: "https://github.com/sfwa/mcu-geo"
+url: "https://github.com/sfwa/mcu-geo"
+license: MIT
+keywords:
+  - wmm2025
+  - egm2008
+  - geoid
+  - terrain
+  - wgs84
+  - isa
+  - gnss
+  - navigation
+  - avionics
+  - embedded
+  - c11
