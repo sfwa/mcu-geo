@@ -139,6 +139,103 @@ def run_host_tests(tmp: Path, cc: str) -> None:
         print(f"[PASS] {cc} {name:24s}: {out}")
 
 
+WGS84_ACCURACY_C = r"""
+#include "mcu_geo.h"
+#include <math.h>
+#include <stdio.h>
+
+static double err2(const double a[3], double x, double y, double z)
+{
+    return (a[0] - x) * (a[0] - x) + (a[1] - y) * (a[1] - y) + (a[2] - z) * (a[2] - z);
+}
+
+/* Binary64 forward transform in metres: about 1 nm of rounding. */
+static void exact(int64_t lat_e8, int64_t lon_e8, int32_t hae_mm, double out[3])
+{
+    const double rad = 3.14159265358979323846 / 180.0e8, f = 1.0 / 298.257223563;
+    const double e2 = f * (2.0 - f), h = (double)hae_mm * 1e-3;
+    const double sl = sin((double)lat_e8 * rad), cl = cos((double)lat_e8 * rad);
+    const double n = 6378137.0 / sqrt(1.0 - e2 * sl * sl);
+    out[0] = (n + h) * cl * cos((double)lon_e8 * rad);
+    out[1] = (n + h) * cl * sin((double)lon_e8 * rad);
+    out[2] = (n * (1.0 - e2) + h) * sl;
+}
+
+static uint64_t rng = 88172645463325252ULL;
+
+static uint64_t next(uint64_t span)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return (rng >> 1) % span;
+}
+
+int main(void)
+{
+    double worst[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    for (long i = 0; i < 300000; ++i) {
+        const int32_t top_mm = (i % 2 == 0) ? 12000000 : 200000000;
+        const mcu_geo_lla_e8_t in = {(int64_t)next(18000000001ULL) - 9000000000LL,
+                                     (int64_t)next(36000000001ULL) - 18000000000LL,
+                                     (int32_t)next((uint64_t)top_mm + 500001ULL) - 500000};
+        mcu_geo_ecef_q10_t q;
+        mcu_geo_ecef_mm_t m;
+        mcu_geo_lla_e8_t o8;
+        mcu_geo_lla_e7_t o7, o7m;
+        double want[3], got[3], e[5];
+        exact(in.lat_e8, in.lon_e8, in.hae_mm, want);
+        mcu_geo_wgs84_lla_e8_to_ecef_q10(&in, &q);
+        mcu_geo_wgs84_lla_e8_to_ecef_mm(&in, &m);
+        const double qx = (double)q.x_q10 / 1024.0, qy = (double)q.y_q10 / 1024.0, qz = (double)q.z_q10 / 1024.0;
+        const double mx = (double)m.x_mm / 1000.0, my = (double)m.y_mm / 1000.0, mz = (double)m.z_mm / 1000.0;
+        e[0] = err2(want, qx, qy, qz);
+        e[1] = err2(want, mx, my, mz);
+        if (!mcu_geo_wgs84_ecef_q10_to_lla_e8(&q, &o8) || !mcu_geo_wgs84_ecef_q10_to_lla_e7(&q, &o7) ||
+            !mcu_geo_wgs84_ecef_mm_to_lla_e7(&m, &o7m)) {
+            return 1;
+        }
+        exact(o8.lat_e8, o8.lon_e8, o8.hae_mm, got);
+        e[2] = err2(got, qx, qy, qz);
+        exact((int64_t)o7.lat_e7 * 10LL, (int64_t)o7.lon_e7 * 10LL, o7.hae_mm, got);
+        e[3] = err2(got, qx, qy, qz);
+        exact((int64_t)o7m.lat_e7 * 10LL, (int64_t)o7m.lon_e7 * 10LL, o7m.hae_mm, got);
+        e[4] = err2(got, mx, my, mz);
+        for (int k = 0; k < 5; ++k) {
+            worst[k] = (e[k] > worst[k]) ? e[k] : worst[k];
+        }
+    }
+    for (int k = 0; k < 5; ++k) {
+        printf("%.4f ", 1e3 * sqrt(worst[k]));
+    }
+    return 0;
+}
+"""
+
+
+def run_wgs84_accuracy_tests(tmp: Path, cc: str) -> None:
+    """Sweep the WGS84 transforms over the globe against binary64 at the REQ-WGS-HLR-002 limits."""
+    src = tmp / "wgs84_accuracy.c"
+    src.write_text(WGS84_ACCURACY_C, encoding="ascii")
+    names = ("e8->Q10", "e8->mm", "Q10->e8", "Q10->e7", "mm->e7")
+    limits_mm = (3.0, 3.0, 3.0, 10.0, 10.0)
+    for cfg, flags in (
+        ("libm", ["-DMCU_GEO_NO_LIBM=0"]),
+        ("no-libm", ["-DMCU_GEO_NO_LIBM=1"]),
+        ("no-libm-soft-sqrt", ["-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"]),
+    ):
+        exe = tmp / f"wgs84_accuracy_{cfg}"
+        subprocess.check_call(
+            [cc] + STRICT_FLAGS + ["-O2"] + flags + [str(src), str(ROOT / "src" / "wgs84.c"), "-lm", "-o", str(exe)]
+        )
+        worst = [float(v) for v in subprocess.check_output([str(exe)], text=True).split()]
+        assert len(worst) == len(names), f"WGS84 {cfg}: inverse rejected a valid ECEF point"
+        for name, got, limit in zip(names, worst, limits_mm):
+            assert got <= limit, f"WGS84 {cfg} {name}: worst 3-D error {got} mm exceeds {limit} mm"
+        report = ", ".join(f"{n} {w:.2f}" for n, w in zip(names, worst))
+        print(f"[PASS] {cc} wgs84-{cfg:18s}: worst 3-D error in mm over 300,000 points: {report}")
+
+
 def _check_no_libm_syms(archive: Path) -> None:
     nm_out = subprocess.check_output(["nm", "-u", str(archive)], text=True)
     bad_syms = [
@@ -1550,6 +1647,7 @@ def main() -> int:
         tmp = Path(td)
         if not args.arm_only:
             run_host_tests(tmp, args.cc)
+            run_wgs84_accuracy_tests(tmp, args.cc)
             run_makefile_tests(tmp, args.cc)
             run_generator_tests(tmp, args.cc, require=args.require_generator_tests)
             run_terrain_encoder_tests(tmp, args.cc, require=args.require_generator_tests)

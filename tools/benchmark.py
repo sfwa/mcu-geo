@@ -699,6 +699,7 @@ def run_qemu_benchmarks(
             ROOT / "src" / "egm2008_sh.c",
             ROOT / "src" / "egm2008_dct15.c",
             ROOT / "src" / "egm2008_dct32.c",
+            ROOT / "src" / "wgs84.c",
         ]
     subprocess.check_call([
         ARM_GCC, *cpu_flags,
@@ -1156,7 +1157,7 @@ def main() -> None:
     print("\nQEMU -Oz libm vs. zero-libm comparison (64-pt avg inst):")
     for k, v in q_libm_oz.items():
         if k in q_nolibm_oz:
-            print(f"  {k:22s}: libm={v[0]:8d}, nolibm={q_nolibm_oz[k][0]:8d}")
+            print(f"  {k:29s}: libm={v[0]:8d}, nolibm={q_nolibm_oz[k][0]:8d}")
 
     print("\nCortex-M4F (fpv4-sp-d16, single-precision FPU) vs. Cortex-M7 (fpv5-d16) WMM comparison:")
     for k in ["wmm2025_ref_f64", "wmm2025_ref_f32", "wmm2025_coarse", "wmm2025_sweet", "wmm2025_lossless"]:
@@ -1198,6 +1199,14 @@ def main() -> None:
         f"static stack: {me['static_stack_b']} B, dyn stack: {qm[2]} B, "
         f"QEMU -Oz avg/max: {qm[0]}/{qm[1]} inst, -O2 avg: {qm2[0]} inst"
     )
+
+    print("\nWGS84 conversions and geodesics (Cortex-M7 QEMU, NO_LIBM=1, 64 points):")
+    for key in (k for k in q_nolibm_oz if k.startswith("wgs84_")):
+        qz, q2 = q_nolibm_oz[key], q_nolibm_o2[key]
+        print(
+            f"  {key:29s}: -Oz avg={qz[0]:5d} max={qz[1]:5d} (dyn stack {qz[2]:3d}B) | "
+            f"-O2 avg={q2[0]:5d} max={q2[1]:5d} (dyn stack {q2[2]:3d}B)"
+        )
 
 
 if __name__ == "__main__":

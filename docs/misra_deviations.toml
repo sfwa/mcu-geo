@@ -8,9 +8,9 @@ schema_version = 1
 id = "DEV-MISRA-001"
 rule = "misra-c2012-10.1"
 files = ["src/wgs84.c"]
-lines = [97, 115, 117, 210, 229, 484, 485, 486]
-rationale = "Fixed-point Q10/Q30/Q62 WGS84 coordinate and trigonometric scaling in wgs84_q10_to_m, wgs84_mul_q10_q30, wgs84_sincos_deg_e8_q30, and mcu_geo_wgs84_is_ecef_q10 requires two's-complement signed arithmetic right shifts (int64_t >> k). Portable unsigned/branched replacements regress ARM Cortex-M7 Flash size (up to +688 B in wgs84_sincos_deg_e8_q30) and instruction count; all 20 provably non-negative shifts in src/wgs84.c were converted to unsigned shifts."
-mitigation = "Target architecture and toolchains are constrained to two's-complement arithmetic right shift in docs/safety_manual.md. All shift counts are compile-time constants in [10, 32] < 64; negative and positive operands are verified under ASan/UBSan, bare-metal Cortex-M7 QEMU execution (target-test), and 100.00% MC/DC coverage."
+lines = [29]
+rationale = "Fixed-point Q10/Q30/Q36/Q38 WGS84 coordinate and trigonometric scaling requires a two's-complement signed arithmetic right shift (int64_t >> n). Every signed right shift in src/wgs84.c goes through the single helper wgs84_asr. A portable unsigned/branched body for that helper regresses ARM Cortex-M7 Flash size by +456 B (-Oz) and adds instructions to every fixed-point product."
+mitigation = "Target architecture and toolchains are constrained to two's-complement arithmetic right shift in docs/safety_manual.md. Every shift count passed to wgs84_asr is a compile-time constant in [3, 58] < 64; negative and positive operands are verified under ASan/UBSan, bare-metal Cortex-M7 QEMU execution (target-test), and 100.00% MC/DC coverage."
 approved_by = "Ben Dyer"
 
 [[deviation]]
@@ -76,7 +76,7 @@ approved_by = "Ben Dyer"
 id = "DEV-MISRA-009"
 rule = "misra-c2012-15.5"
 files = ["src/wgs84.c"]
-rationale = "Structured guard-clause early returns in 6 WGS84 functions (mcu_geo_wgs84_is_ecef_q10, mcu_geo_wrap_lon_180, mcu_geo_wgs84_rot_ned_from_ecef_q10, mcu_geo_wgs84_ecef_q10_to_lla_e8, mcu_geo_wgs84_great_circle_interp_q10, mcu_geo_wgs84_destination_e7) avoid GCC tail-duplication and unwanted IPA inlining that regressed Cortex-M7 Flash by +16 B to +750 B per function. All 14 other single-exit candidates in src/wgs84.c were consolidated."
+rationale = "Structured guard-clause early returns in 4 WGS84 functions (mcu_geo_wrap_lon_180, mcu_geo_wgs84_rot_ned_from_ecef_q10, mcu_geo_wgs84_great_circle_interp_q10, mcu_geo_wgs84_destination_e7) keep the guards flat and avoid GCC tail-duplication and unwanted IPA inlining. All other functions in src/wgs84.c have a single exit."
 mitigation = "No function in src/wgs84.c allocates heap memory, acquires locks, or mutates global state, so early exits cannot leak resources. Every guard and normal exit path is traced to spec/reqs/wgs84.toml and verified at 100.00% MC/DC and on bare-metal Cortex-M7 QEMU."
 approved_by = "Ben Dyer"
 

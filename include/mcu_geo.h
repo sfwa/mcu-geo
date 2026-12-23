@@ -446,8 +446,8 @@ float mcu_geo_wrap_bearing_360(float deg);
  * down to a multiple of 1,024 m by arithmetic shift before the squared-radius test. */
 bool mcu_geo_wgs84_is_ecef_q10(const mcu_geo_ecef_q10_t *p);
 
-/* Pure int64 Q30 + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit division,
- * <= 10 mm global accuracy for e7 and <= 3 mm for e8). */
+/* Integer Q36 trigonometry + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit
+ * division, <= 10 mm global accuracy for e7 and <= 3 mm for e8). */
 void mcu_geo_wgs84_lla_e7_to_ecef_q10(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_q10_t *out);
 void mcu_geo_wgs84_lla_e8_to_ecef_q10(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_q10_t *out);
 bool mcu_geo_wgs84_ecef_q10_to_lla_e7(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e7_t *out);
@@ -460,8 +460,8 @@ bool mcu_geo_wgs84_ecef_mm_to_lla_e7(const mcu_geo_ecef_mm_t *p, mcu_geo_lla_e7_
  * refinement and conversion. Outside the ECEF shell, write zero and return false. */
 bool mcu_geo_wgs84_ecef_q10_to_hae_mm(const mcu_geo_ecef_q10_t *p, int32_t *out);
 
-/* Deterministic 2-iteration unit-sphere Bowring R_ned_from_ecef (<= 0.06 arcsec) and local Down
- * unit vector in ECEF axes.  Return identity / (0, 0, 1) when outside the ECEF shell. */
+/* Closed-form Bowring R_ned_from_ecef (<= 0.07 arcsec) and local Down unit vector in ECEF axes.
+ * Return identity / (0, 0, 1) when outside the ECEF shell. */
 void mcu_geo_wgs84_rot_ned_from_ecef_q10(const mcu_geo_ecef_q10_t *anchor, mcu_geo_mat3_t *out);
 void mcu_geo_wgs84_down_ecef_q10(const mcu_geo_ecef_q10_t *p, float out_xyz[3]);
 
