@@ -3446,6 +3446,11 @@ static void test_wgs84(void)
         {-900000000, 450000000, -899000000, 1350000000, 11169.3978f, 90.0f, 0.02f, 1e-4f, 0.1f},
         {900000000, 900000000, 810000000, 1200000000, 1005162.6564f, 150.0f, 3.0f, 1e-4f, 3.0f},
         {899000000, 900000000, 900000000, 0, 11169.3978f, 0.0f, 0.02f, 0.0f, 0.1f},
+        /* 149, 77 and 22 km from the antipode, where distance and bearing are rough */
+        {-5000000, 0, 15000000, -1791100000, 19867025.0074f, 329.543141f, 4000.0f, 4.5f, 10.0f},
+        {217000000, 0, -213850000, -1793400000, 19945265.6232f, 318.998882f, 6000.0f, 15.0f, 10.0f},
+        {300000000, 0, -299000000, 1798000000, 19989832.8276f, 18.109475f, 12000.0f, 6.0f, 10.0f},
+        {300000000, 0, -299000000, -1798000000, 19989832.8276f, 341.890525f, 12000.0f, 6.0f, 10.0f},
     };
     for (size_t i = 0; i < sizeof(legs) / sizeof(legs[0]); ++i) {
         check_near("leg dist",
@@ -3458,17 +3463,10 @@ static void test_wgs84(void)
                    0.0f, legs[i].dest_tol);
     }
 
-    /* Antipodal points: the guard, then legs whose turned end point would pass the opposite
-     * meridian (GeographicLib: 18.1 and 341.9 deg), which stop there and start due north */
+    /* Antipodal points: the guard */
     float d_anti = mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 1800000000, &brg);
     check_near("dist antipodal", d_anti, 20003931.0f, 50.0f);
     check_near("brg antipodal", brg, 0.0f, 0.0f);
-    d_anti = mcu_geo_wgs84_distance_bearing_e7(300000000, 0, -299000000, 1798000000, &brg);
-    check_near("dist near-antipodal E", d_anti, 19989832.8f, 20000.0f);
-    check_near("brg near-antipodal E", brg, 0.0f, 0.0f);
-    d_anti = mcu_geo_wgs84_distance_bearing_e7(300000000, 0, -299000000, -1798000000, &brg);
-    check_near("dist near-antipodal W", d_anti, 19989832.8f, 20000.0f);
-    check_near("brg near-antipodal W", brg, 0.0f, 0.0f);
 
     /* Two longitudes at a pole are one point: distance 0, bearing defined as 0 */
     static const int32_t poles[] = {900000000, -900000000};

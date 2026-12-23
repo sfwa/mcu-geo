@@ -1046,8 +1046,8 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
                           (MCU_GEO_WGS84_E2 * (0.5f + ((0.375f * MCU_GEO_WGS84_E2) * (cb1 * cb1))));
             float dx = d[0] - (delta * (d[1] + (0.5f * delta * x2)));
             float dy = d[1] + (delta * (x2 - (0.5f * delta * d[1])));
-            if ((dy * d[1]) < 0.0f) {
-                dy = 0.0f; /* near the antipode: stop at the opposite meridian */
+            if ((dy * d[1]) < (0.25f * (d[1] * d[1]))) {
+                dy = 0.25f * d[1]; /* near the antipode delta overshoots: cut the turn short */
             }
             brg_rad = wgs84_atan2_rad(dy, (cb1 * d[2]) - (sb1 * dx));
         }

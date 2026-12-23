@@ -132,8 +132,9 @@ translation units under `src/`:
     WMM2025 outputs for heading/navigation solutions (especially inside the polar blackout zone
     `H < 2000 nT` or caution zone `H < 6000 nT`).
   - `mcu_geo_wgs84_distance_bearing_e7` loses accuracy near the antipode of the first point: the
-    bearing error reaches about 4 deg 150 km from it and tens of degrees inside 100 km, and the
-    distance error 22 km. Callers should not steer by that bearing within 200 km of the antipode.
+    bearing error reaches about 4 deg 150 km from it, 15 deg 75 km from it and 90 deg close in, and
+    the distance error 23 km. Callers should not steer by that bearing within 200 km of the
+    antipode.
   - Untrusted or removable-storage MGT1 terrain tiles **MUST** be verified with
     `mcu_geo_terrain_verify_crc()` or `mcu_geo_terrain_verify_crc_reader()` at mount/provisioning
     time before trusting O(1) point or TAWS block-max queries.
