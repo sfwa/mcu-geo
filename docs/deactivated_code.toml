@@ -38,8 +38,8 @@ verification = "Both 0 (aligned 32-bit peek) and 1 (unaligned 25-bit peek) branc
 id = "DEACT-005"
 kind = "compile_option"
 symbol = "MCU_GEO_WMM_NORM_LUT"
-files = ["include/mcu_geo.h", "src/wmm2025_sweet.c", "src/wmm2025_lossless.c", "src/wmm2025_bitpack_impl.h"]
-rationale = "Selects flash-precomputed Schmidt normalization sqrt LUTs for FPU-less MCUs vs. on-the-fly hardware sqrt on FPU cores."
+files = ["include/mcu_geo.h", "src/wmm2025_bitpack_impl.h"]
+rationale = "Selects a 24-entry flash 1/sqrt(k) table in place of the square root and division in every (n, m) step, for FPU-less MCUs and for the fewest cycles on FPU cores."
 verification = "Both branches verified at 100% region/line/branch/MC/DC in coverage configs 'no-libm' and 'no-libm-wmm-lut'."
 
 [[entry]]
@@ -147,73 +147,17 @@ rationale = "Forwards generated EGM2008 DCT-32 maximum sparse entry bit-width bo
 verification = "Defined as 19U in src/data/egm2008_dct32_data.h and verified by dct32 unit tests."
 
 [[entry]]
-id = "DEACT-019"
-kind = "compile_option"
-symbol = "WMM2025_SWEET_MAX_PAIR_BITS"
-files = ["src/wmm2025_sweet.c"]
-rationale = "Forwards generated WMM2025 sweet-spot maximum (main, SV) bit-width bound (17U) into wmm2025_bitpack_impl.h."
-verification = "Defined as 17U in src/data/wmm2025_sweet_data.h and verified by WMM2025 tests."
-
-[[entry]]
-id = "DEACT-020"
-kind = "compile_option"
-symbol = "WMM2025_SWEET_NMAX"
-files = ["src/wmm2025_sweet.c"]
-rationale = "Guards flash-precomputed N=10 Schmidt normalization LUT against table degree mismatch."
-verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
-
-[[entry]]
-id = "DEACT-021"
-kind = "compile_option"
-symbol = "WMM2025_LOSSLESS_MAX_PAIR_BITS"
-files = ["src/wmm2025_lossless.c"]
-rationale = "Forwards generated WMM2025 lossless maximum (main, SV) bit-width bound (29U) into wmm2025_bitpack_impl.h."
-verification = "Defined as 29U in src/data/wmm2025_lossless_data.h and verified by WMM2025 tests."
-
-[[entry]]
-id = "DEACT-022"
-kind = "compile_option"
-symbol = "WMM2025_LOSSLESS_NMAX"
-files = ["src/wmm2025_lossless.c"]
-rationale = "Guards flash-precomputed N=12 Schmidt normalization LUT against table degree mismatch."
-verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
-
-[[entry]]
-id = "DEACT-023"
-kind = "compile_option"
-symbol = "WMM_MAX_PAIR_BITS"
-files = ["src/wmm2025_bitpack_impl.h"]
-rationale = "Enables single-peek aligned 32-bit (main, SV) coefficient decode when max pair width <= 32 bits."
-verification = "Active path verified at 100% MC/DC in 'no-libm'; wider custom-table fallback audited as deactivated code."
-
-[[entry]]
-id = "DEACT-024"
-kind = "compile_option"
-symbol = "WMM_DIAG_LUT"
-files = ["src/wmm2025_bitpack_impl.h"]
-rationale = "Enables flash-precomputed diagonal Schmidt normalization LUT when MCU_GEO_WMM_NORM_LUT=1."
-verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
-
-[[entry]]
-id = "DEACT-025"
-kind = "compile_option"
-symbol = "WMM_SNM_LUT"
-files = ["src/wmm2025_bitpack_impl.h"]
-rationale = "Enables flash-precomputed recurrence s_{n,m} normalization LUT when MCU_GEO_WMM_NORM_LUT=1."
-verification = "Verified at 100% MC/DC in coverage config 'no-libm-wmm-lut'."
-
-[[entry]]
-id = "DEACT-026"
-kind = "compile_option"
-symbol = "WMM_ALWAYS_HAS_SV"
-files = ["src/wmm2025_bitpack_impl.h"]
-rationale = "Eliminates dead ws == 0 branch in wmm2025_lossless (where every degree 1..12 has nonzero secular variation) while keeping ws == 0 handling in wmm2025_sweet."
-verification = "Both 0 (wmm2025_sweet) and 1 (wmm2025_lossless) paths verified at 100% per-instantiation branch coverage across all 6 coverage configs."
-
-[[entry]]
 id = "DEACT-027"
 kind = "compile_option"
 symbol = "DCT_UPPER_TRI_ONLY"
 files = ["src/egm2008_dct_impl.h"]
 rationale = "Eliminates dead lower-triangle (d >= 32) branch in egm2008_dct32 (exhaustive table proof: max_d == 24 < 32 across all 9,045 tiles) while preserving full triangle support in egm2008_dct15 (where tile (3,28) has d >= 15)."
 verification = "Both 0 (egm2008_dct15) and 1 (egm2008_dct32) paths verified at 100% per-instantiation region/line/branch/MC/DC coverage across all 6 coverage configs."
+
+[[entry]]
+id = "DEACT-028"
+kind = "compile_option"
+symbol = "WMM_SINGLE_PEEK"
+files = ["src/wmm2025_bitpack_impl.h"]
+rationale = "Omits the second bitstream peek of an order m >= 1 (g, h) quad when the generator proves that every quad decodes from one 32-bit peek (wmm2025_sweet), and keeps it for wider tables (wmm2025_lossless)."
+verification = "Both 0 (wmm2025_lossless) and 1 (wmm2025_sweet) paths verified at 100% per-instantiation coverage across all 6 coverage configs."

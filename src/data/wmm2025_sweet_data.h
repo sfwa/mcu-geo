@@ -7,22 +7,24 @@
 
 #include <stdint.h>
 
-#define WMM2025_SWEET_NMAX          10U
-#define WMM2025_SWEET_BASE_M        0U
-#define WMM2025_SWEET_MAX_PAIR_BITS 17U
-#define WMM2025_SWEET_Q_MAIN        (8.000000000e+00f)
-#define WMM2025_SWEET_REF_YEAR      (2027.5f)
-#define WMM2025_SWEET_SV_RATIO      (3.750000000e-01f)
+#define WMM2025_SWEET_NMAX        10U
+#define WMM2025_SWEET_BASE_M      0U
+/* 1 if every order m >= 1 (g, h) quad decodes from one 32-bit peek. */
+#define WMM2025_SWEET_SINGLE_PEEK 1
+#define WMM2025_SWEET_Q_MAIN      (8.000000000e+00f)
+#define WMM2025_SWEET_REF_YEAR    (2027.5f)
+#define WMM2025_SWEET_SV_RATIO    (3.750000000e-01f)
 
 /* 690 packed bits (22 u32 words + 1 zero guard word). */
 static const uint32_t wmm2025_sweet_data[23] = {
-    0xe57a91afU, 0xc7dbc0aaU, 0xfd4c2d48U, 0x96f91189U, 0xfb4af387U, 0x45d8c7faU, 0x6f2032f0U, 0x330e9275U,
-    0x09ce72ddU, 0x8e050078U, 0xc4a385cfU, 0x34043ef7U, 0xadffeeacU, 0xd2e3bc8dU, 0xf0208020U, 0x0dbfe86fU,
-    0x03d18b3bU, 0x01087034U, 0x4e73e2beU, 0x08080bbeU, 0x1c8c07e0U, 0x000300ecU, 0x00000000U,
+    0x617b81afU, 0x46fbe2aaU, 0xbd4ebf58U, 0xb6f1918dU, 0x7348e383U, 0x44f8e5faU, 0x676236f9U, 0xb324db54U,
+    0x29c632cdU, 0x8a85887aU, 0xe5ab95ebU, 0x34ad1a73U, 0xe5f76e8eU, 0xc262becdU, 0xfab2c862U, 0x8cbda827U,
+    0x9199c92bU, 0x094a743eU, 0xca59ab9fU, 0x4aac99aeU, 0x8ec695a8U, 0x0001aaa6U, 0x00000000U,
 };
 
-static const uint8_t wmm2025_sweet_meta[10] = {
-    0xd4U, 0xa5U, 0xa4U, 0x83U, 0x70U, 0x50U, 0x50U, 0x30U, 0x30U, 0x20U,
+/* Degrees 0..10: (main width - BASE_M) << 4 | secular-variation width. */
+static const uint8_t wmm2025_sweet_meta[11] = {
+    0x00U, 0xd4U, 0xa5U, 0xa4U, 0x83U, 0x70U, 0x50U, 0x50U, 0x30U, 0x30U, 0x20U,
 };
 
 #endif /* MCU_GEO_WMM2025_SWEET_DATA_H */

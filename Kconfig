@@ -26,8 +26,8 @@ config MCU_GEO_WMM_NORM_LUT
     bool "Precompute WMM2025 Schmidt normalization sqrt LUT in flash"
     default n
     help
-      Precompute WMM2025 Schmidt normalization square roots in flash (+256 B
-      for sweet, +356 B for lossless) to speed up FPU-less cores.
+      Take the WMM2025 Schmidt normalization square roots from a 96 B flash
+      table (110-140 B more flash in total) to speed up FPU-less cores.
 
 config MCU_GEO_NO_BUILTIN_CTZ
     bool "Use portable software bit-loop ctz32 instead of __builtin_ctz"

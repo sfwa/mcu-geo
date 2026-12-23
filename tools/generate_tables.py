@@ -206,6 +206,13 @@ class BitWriter:
         u = val & ((1 << w) - 1)
         self.push_ubits(u, w)
 
+    def push_offset_bits(self, val: int, w: int) -> None:
+        """Push val as a w-bit offset-binary field (val + 2^(w-1)); w == 0 encodes only 0."""
+        bias = (1 << w) >> 1
+        if not (0 <= val + bias < (1 << w)):
+            raise ValueError(f"Value {val} does not fit in a {w}-bit offset-binary field")
+        self.push_ubits(val + bias, w)
+
     def push_urice(self, uval: int, k: int) -> None:
         if uval < 0 or uval > 0xFFFFFFFF:
             raise ValueError(f"Unsigned Rice value {uval} out of uint32_t range")
@@ -508,9 +515,6 @@ def generate_wmm_bitpack(
     validate_f32_positive(qm, f"{filename} qm")
     validate_f32_positive(qs, f"{filename} qs")
     validate_f32_positive(qs / qm, f"{filename} qs/qm")
-    validate_f32_positive(qm, f"{filename} qm")
-    validate_f32_positive(qs, f"{filename} qs")
-    validate_f32_positive(qs / qm, f"{filename} qs/qm")
     gm0 = g if ref_yr == 2025.0 else g + 2.5 * gd
     hm0 = h if ref_yr == 2025.0 else h + 2.5 * hd
 
@@ -530,37 +534,44 @@ def generate_wmm_bitpack(
 
     if any(b < 1 or b > 24 for b in bm) or any(b < 0 or b > 15 for b in bs):
         raise ValueError(f"{filename}: bit widths out of reader range (bm={bm}, bs={bs})")
+    if any(a + b > 32 for a, b in zip(bm, bs)):
+        raise ValueError(f"{filename}: (main, SV) pair exceeds the 32-bit peek (bm={bm}, bs={bs})")
+    base_m = max(0, max(bm) - 15)
+    if not all(0 <= b - base_m <= 15 for b in bm):
+        raise ValueError(f"{filename}: bit widths exceed 4-bit nibble metadata (bm={bm}, bs={bs})")
+    # Degree 0 is a zero coefficient of the minimum width, so the evaluator needs no n == 0 case.
+    bm = [base_m] + bm
+    bs = [0] + bs
 
+    # Order-major (g_main, g_sv, h_main, h_sv) offset-binary fields; h only for m >= 1.
     bw = BitWriter()
+    single_peek = True
     for m in range(N + 1):
-        for n in range(max(m, 1), N + 1):
-            wm, ws = bm[n - 1], bs[n - 1]
-            bw.push_sbits(int(round(gm0[n, m] / qm)), wm)
-            if ws > 0:
-                bw.push_sbits(int(round(gd[n, m] / qs)), ws)
-            if m > 0:
-                bw.push_sbits(int(round(hm0[n, m] / qm)), wm)
-                if ws > 0:
-                    bw.push_sbits(int(round(hd[n, m] / qs)), ws)
+        for n in range(m, N + 1):
+            wm, ws = bm[n], bs[n]
+            start = len(bw)
+            for main, sv in ((gm0, gd), (hm0, hd))[: 2 if m > 0 else 1]:
+                bw.push_offset_bits(int(round(main[n, m] / qm)) if n > 0 else 0, wm)
+                bw.push_offset_bits(int(round(sv[n, m] / qs)) if ws > 0 else 0, ws)
+            if any(bw.bits[start + 32 :]):
+                single_peek = False
 
     words = bw.to_u32_words_padded(guard_words=1)
-    base_m = max(0, max(bm) - 15)
-    if not all(0 <= b - base_m <= 15 for b in bm) or not all(0 <= b <= 15 for b in bs):
-        raise ValueError(f"{filename}: bit widths exceed 4-bit nibble metadata (bm={bm}, bs={bs})")
-    meta = [((bm[i] - base_m) << 4) | bs[i] for i in range(N)]
+    meta = [((bm[n] - base_m) << 4) | bs[n] for n in range(N + 1)]
 
     P = prefix.upper()
     p = prefix.lower()
-    max_pair_bits = max(bm[i] + bs[i] for i in range(N))
     body = (
-        f"#define {P}_NMAX          {N}U\n"
-        f"#define {P}_BASE_M        {base_m}U\n"
-        f"#define {P}_MAX_PAIR_BITS {max_pair_bits}U\n"
-        f"#define {P}_Q_MAIN        ({qm:.9e}f)\n"
-        f"#define {P}_REF_YEAR      ({ref_yr:.1f}f)\n"
-        f"#define {P}_SV_RATIO      ({qs / qm:.9e}f)\n\n"
+        f"#define {P}_NMAX        {N}U\n"
+        f"#define {P}_BASE_M      {base_m}U\n"
+        f"/* 1 if every order m >= 1 (g, h) quad decodes from one 32-bit peek. */\n"
+        f"#define {P}_SINGLE_PEEK {int(single_peek)}\n"
+        f"#define {P}_Q_MAIN      ({qm:.9e}f)\n"
+        f"#define {P}_REF_YEAR    ({ref_yr:.1f}f)\n"
+        f"#define {P}_SV_RATIO    ({qs / qm:.9e}f)\n\n"
         f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word). */\n"
         f"static const uint32_t {p}_data[{len(words)}] = {{\n{fmt_u32_array(words, 8)}\n}};\n\n"
+        f"/* Degrees 0..{N}: (main width - BASE_M) << 4 | secular-variation width. */\n"
         f"static const uint8_t {p}_meta[{len(meta)}] = {{\n{fmt_c_array(meta, 16, hex_fmt=True)}\n}};\n"
     )
     content = render_header(guard, comment, body)

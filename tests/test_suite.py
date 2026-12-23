@@ -600,13 +600,15 @@ else:
             got = float(fn(la, lo))
             assert got == ref_v, f"DCT format mismatch ({tag}) at ({la}, {lo}): {got} != {ref_v}"
 
-    # 10. Verify combined aligned WMM read matches unaligned path bit-for-bit on shipped tables
-    #     AND on a synthetic wide custom table (MAX_PAIR_BITS > 32).
+    # 10. Verify WMM output is identical for aligned and fast-LE builds and agrees with the
+    #     normalization LUT build, reject coefficient pairs beyond the 32-bit peek, and check a
+    #     table at exactly 32 bits per pair against the double-precision reference.
     class Mag(ctypes.Structure):
         _fields_ = [("n", ctypes.c_float), ("e", ctypes.c_float), ("d", ctypes.c_float)]
 
     lib_wmm_aln = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
     lib_wmm_fle = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
+    lib_wmm_lut = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_WMM_NORM_LUT=1"])
     for fn_name in ("mcu_geo_wmm2025_sweet", "mcu_geo_wmm2025_lossless"):
         f0 = getattr(lib_wmm_aln, fn_name)
         f1 = getattr(lib_wmm_fle, fn_name)
@@ -623,6 +625,12 @@ else:
             f0(float(la), float(lo), float(alt), float(yr), ctypes.byref(m0))
             f1(float(la), float(lo), float(alt), float(yr), ctypes.byref(m1))
             assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"{fn_name} aligned/fast-LE mismatch"
+            f2 = getattr(lib_wmm_lut, fn_name)
+            f2.argtypes = f0.argtypes
+            f2.restype = None
+            f2(float(la), float(lo), float(alt), float(yr), ctypes.byref(m1))
+            lut_err = max(abs(m0.n - m1.n), abs(m0.e - m1.e), abs(m0.d - m1.d))
+            assert lut_err < 0.12, f"{fn_name} NORM_LUT differs by {lut_err} nT"
 
     wide_dir = tmp / "wide_wmm"
     wide_dir.mkdir()
@@ -640,12 +648,20 @@ else:
             hw[n, m] = -8.0 / n
             gdw[n, m] = 1.0 / n
             hdw[n, m] = -0.5 / n
-    fn_w, hdr_w = mod.generate_wmm_bitpack(
-        "wmm2025_lossless_data.h", "MCU_GEO_WMM2025_LOSSLESS_DATA_H", "wmm2025_lossless",
-        "Wide >32-bit pair test.", gw, hw, gdw, hdw, N=12, Nsv=12, qm=0.01, qs=0.01, ref_yr=2025.0,
-    )
-    assert "WMM2025_LOSSLESS_MAX_PAIR_BITS 3" in hdr_w, "Expected MAX_PAIR_BITS > 32 in wide test"
+    def wide_wmm(qm: float, qs: float) -> tuple[str, str]:
+        return mod.generate_wmm_bitpack(
+            "wmm2025_lossless_data.h", "MCU_GEO_WMM2025_LOSSLESS_DATA_H", "wmm2025_lossless",
+            "Wide pair test.", gw, hw, gdw, hdw, N=12, Nsv=12, qm=qm, qs=qs, ref_yr=2025.0,
+        )
+
+    try:
+        wide_wmm(0.02, 0.05)
+        raise AssertionError("WMM pairs beyond the 32-bit peek must be rejected")
+    except ValueError as exc:
+        assert "32-bit peek" in str(exc), exc
+    fn_w, hdr_w = wide_wmm(0.05, 0.05)  # 21-bit g(1,0) + 11-bit secular variation
     (wide_dir / fn_w).write_text(hdr_w, encoding="ascii")
+    wide_q = [np.rint(c / 0.05) * 0.05 for c in (gw, hw, gdw, hdw)]
     lw0 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
     lw1 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
     fw0, fw1 = lw0.mcu_geo_wmm2025_lossless, lw1.mcu_geo_wmm2025_lossless
@@ -656,7 +672,14 @@ else:
     for la, lo, yr in ((-37.8, 144.9, 2026.5), (80.0, 0.0, 2025.0), (90.0, 45.0, 2029.0)):
         fw0(la, lo, 0.0, yr, ctypes.byref(m0))
         fw1(la, lo, 0.0, yr, ctypes.byref(m1))
-        assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"Wide WMM >32b pair mismatch: {m0} != {m1}"
+        assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"Wide WMM pair mismatch: {m0} != {m1}"
+        # The reference uses the quantized coefficients, so only float32 rounding is left.
+        la_ref = min(la, 89.9999)  # the reference divides by cos(latitude)
+        ref = bench_mod.eval_wmm_ref_batch(
+            np.array([la_ref]), np.array([lo]), np.array([0.0]), np.array([yr]), *wide_q
+        )
+        wide_err = max(abs(got - float(want[0])) for got, want in zip((m0.n, m0.e, m0.d), ref))
+        assert wide_err < 0.25, f"Wide WMM table differs from the reference by {wide_err} nT at ({la}, {lo}, {yr})"
 
     print(f"[PASS] {'generate_tables':28s}: WMM parser, -O bounds, caller guard, atomic/fallback, DCT v1/v2 & WMM wide verified")
 
