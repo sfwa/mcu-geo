@@ -388,16 +388,16 @@ cmake -S . -B build-coverage -DCMAKE_C_COMPILER=clang -DMCU_GEO_COVERAGE=ON
 cmake --build build-coverage --target coverage
 ```
 
-Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Apple Clang 21.0.0; full per-file and MC/DC decision breakdown tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
+Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Ubuntu Clang 18.1.3; full per-file and MC/DC decision breakdown tables in [`docs/coverage_baseline.md`](docs/coverage_baseline.md) and [`docs/coverage_baseline.json`](docs/coverage_baseline.json)):
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,407 / 4,407 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
-| `unit` / `libm` | 3,082 / 3,082 (**100.00%**) | 167 / 167 (**100.00%**) | 4,334 / 4,334 (**100.00%**) | 1,700 / 1,700 (**100.00%**) | 314 / 314 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,402 / 4,402 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 3,153 / 3,153 (**100.00%**) | 170 / 170 (**100.00%**) | 4,411 / 4,411 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 3,157 / 3,157 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,746 / 1,746 (**100.00%**) | 316 / 316 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 3,155 / 3,155 (**100.00%**) | 170 / 170 (**100.00%**) | 4,413 / 4,413 (**100.00%**) | 1,748 / 1,748 (**100.00%**) | 316 / 316 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 2,278 / 2,278 (**100.00%**) | 196 / 196 (**100.00%**) | 3,617 / 3,617 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `libm` | 2,227 / 2,227 (**100.00%**) | 195 / 195 (**100.00%**) | 3,552 / 3,552 (**100.00%**) | 1,326 / 1,326 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 2,275 / 2,275 (**100.00%**) | 196 / 196 (**100.00%**) | 3,612 / 3,612 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 2,278 / 2,278 (**100.00%**) | 196 / 196 (**100.00%**) | 3,621 / 3,621 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 2,286 / 2,286 (**100.00%**) | 196 / 196 (**100.00%**) | 3,617 / 3,617 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 2,280 / 2,280 (**100.00%**) | 196 / 196 (**100.00%**) | 3,623 / 3,623 (**100.00%**) | 1,364 / 1,364 (**100.00%**) | 297 / 297 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 
