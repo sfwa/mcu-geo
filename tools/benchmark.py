@@ -700,6 +700,8 @@ def run_qemu_benchmarks(
             ROOT / "src" / "egm2008_dct15.c",
             ROOT / "src" / "egm2008_dct32.c",
             ROOT / "src" / "wgs84.c",
+            ROOT / "src" / "isa.c",
+            ROOT / "src" / "gnss_time.c",
         ]
     subprocess.check_call([
         ARM_GCC, *cpu_flags,
@@ -1200,11 +1202,12 @@ def main() -> None:
         f"QEMU -Oz avg/max: {qm[0]}/{qm[1]} inst, -O2 avg: {qm2[0]} inst"
     )
 
-    print("\nWGS84 conversions and geodesics (Cortex-M7 QEMU, NO_LIBM=1, 64 points):")
-    for key in (k for k in q_nolibm_oz if k.startswith("wgs84_")):
+    print("\nWGS84, ISA and time functions (Cortex-M7 QEMU, NO_LIBM=1, 64 points):")
+    names = ("wgs84_", "isa", "airspeed_", "gnss_", "wmm2025_utc_")
+    for key in (k for k in q_nolibm_oz if k.startswith(names)):
         qz, q2 = q_nolibm_oz[key], q_nolibm_o2[key]
         print(
-            f"  {key:29s}: -Oz avg={qz[0]:5d} max={qz[1]:5d} (dyn stack {qz[2]:3d}B) | "
+            f"  {key:30s}: -Oz avg={qz[0]:5d} max={qz[1]:5d} (dyn stack {qz[2]:3d}B) | "
             f"-O2 avg={q2[0]:5d} max={q2[1]:5d} (dyn stack {q2[2]:3d}B)"
         )
 
