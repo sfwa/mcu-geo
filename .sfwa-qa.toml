@@ -119,7 +119,7 @@ mcu_geo_terrain_read_fn = 256
 
 [resources.indirect_call_targets]
 terrain_read_chk = ["mcu_geo_terrain_read_fn"]
-terrain_seek_block = ["mcu_geo_terrain_read_fn"]
+terrain_next_block = ["mcu_geo_terrain_read_fn"]
 terrain_win_peek25 = ["mcu_geo_terrain_read_fn"]
 terrain_open_reader_common = ["mcu_geo_terrain_read_fn"]
 mcu_geo_terrain_verify_crc_reader = ["mcu_geo_terrain_read_fn"]

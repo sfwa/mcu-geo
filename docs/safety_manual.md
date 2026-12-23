@@ -103,8 +103,8 @@ translation units under `src/`:
   - Exact per-function frame sizes, worst-case static call-path stack depth, and allocatable
     ELF Flash/RAM totals are captured in `resources.json` / `resources.md` on every build.
   - **External callback stack contract (`[resources.external_stack_bounds]` & `[resources.indirect_call_targets]`):**
-    In windowed MGT1 reader mode, `terrain_read_chk` (and its inlined callers
-    `terrain_seek_block`, `mcu_geo_terrain_box_max_e7_m`, `mcu_geo_terrain_decode_tile`),
+    In windowed MGT1 reader mode, `terrain_read_chk` (and its inlined caller
+    `terrain_next_block`),
     `terrain_win_peek25`, `terrain_open_reader_common`, and `mcu_geo_terrain_verify_crc_reader`
     invoke the caller-supplied `mcu_geo_terrain_read_fn` callback. The integrator **MUST** ensure that
     any registered `mcu_geo_terrain_read_fn` implementation uses at most **256 bytes** of

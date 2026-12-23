@@ -62,6 +62,7 @@ static uint32_t terrain_crc32_update(uint32_t crc, const uint8_t *data, size_t l
 #define MCU_GEO_MODE_DPCM_SLOPE 1U
 #define MCU_GEO_MODE_SPARSE_FIX 2U
 #define MCU_GEO_MODE_DCT_GUARD  3U
+#define MCU_GEO_MODE_FLAT       4U /* no payload: constant DC, or base surface only */
 
 /* @implements REQ-TER-LLR-002 */
 static uint32_t terrain_gcd(uint32_t a, uint32_t b)
@@ -87,29 +88,23 @@ static inline uint32_t terrain_norm_lon_e7(int32_t lon_e7)
 /* @implements REQ-TER-LLR-006 */
 static uint32_t terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den, uint32_t limit)
 {
-    uint32_t res;
-    if (delta == 0U) {
-        res = 0U;
+    uint64_t prod = (uint64_t)delta * (uint64_t)num;
+    uint32_t q;
+    if (prod <= 0xffffffffULL) {
+        q = (uint32_t)prod / den;
     } else {
-        uint64_t prod = (uint64_t)delta * (uint64_t)num;
-        uint32_t q;
-        if (prod <= 0xffffffffULL) {
-            q = (uint32_t)prod / den;
-        } else {
-            /* Exact 16-bit restoring division (quotient < limit <= 65535); avoids __aeabi_uldivmod. */
-            q = 0U;
-            for (unsigned sh = 16U; sh > 0U; --sh) {
-                unsigned bit = sh - 1U;
-                uint64_t sub = (uint64_t)den << bit;
-                if (prod >= sub) {
-                    prod -= sub;
-                    q |= ((uint32_t)1U) << bit;
-                }
+        /* Exact 16-bit restoring division (quotient <= limit <= 65535); avoids __aeabi_uldivmod. */
+        q = 0U;
+        for (unsigned sh = 16U; sh > 0U; --sh) {
+            unsigned bit = sh - 1U;
+            uint64_t sub = (uint64_t)den << bit;
+            if (prod >= sub) {
+                prod -= sub;
+                q |= ((uint32_t)1U) << bit;
             }
         }
-        res = (q >= limit) ? (limit - 1U) : q;
     }
-    return res;
+    return (q >= limit) ? (limit - 1U) : q;
 }
 
 /* Reject NaN / Inf and convert float32 degrees to 1e-7 deg without losing precision on
@@ -163,15 +158,10 @@ static bool terrain_locate_cell(const mcu_geo_terrain_t *tile, int32_t lat_e7, i
         return false;
     }
     int32_t dlat_i = tile->lat_north_e7 - lat_e7;
-    uint32_t dlat_n = (uint32_t)dlat_i;
-    uint32_t r = (dlat_n >= tile->span_e7)
-                     ? ((uint32_t)tile->rows - 1U)
-                     : terrain_scale_index(dlat_n, tile->row_num, tile->row_den, tile->rows);
-    uint32_t c = (dlon >= tile->span_e7)
-                     ? ((uint32_t)tile->cols - 1U)
-                     : terrain_scale_index(dlon, tile->col_num, tile->col_den, tile->cols);
-    *r_out = (unsigned)r;
-    *c_out = (unsigned)c;
+    /* The far edges (delta == span) land on index rows / cols, which terrain_scale_index clamps. */
+    *r_out = (unsigned)terrain_scale_index((uint32_t)dlat_i, tile->row_num, tile->row_den,
+                                           tile->rows);
+    *c_out = (unsigned)terrain_scale_index(dlon, tile->col_num, tile->col_den, tile->cols);
     return true;
 }
 
@@ -192,115 +182,32 @@ static inline int32_t terrain_med(int32_t w, int32_t n, int32_t nw)
     return res;
 }
 
-/* Symmetric round-to-nearest division by 4 (matches encoder slope predictor). */
+/* Symmetric round-to-nearest division by 4 (matches encoder slope predictor), |num| < 2^20.
+ * The bias keeps the shifted operand positive; ties round away from zero. */
 /* @implements REQ-TER-LLR-007 */
 static inline int32_t terrain_round_div4(int32_t num)
 {
-    int32_t res;
-    if (num >= 0) {
-        uint32_t u = ((uint32_t)num + 2U) >> 2U;
-        res = (int32_t)u;
-    } else {
-        int32_t neg_num = -num;
-        uint32_t u = ((uint32_t)neg_num + 2U) >> 2U;
-        res = -(int32_t)u;
-    }
-    return res;
+    uint32_t u = (uint32_t)num;
+    uint32_t biased = ((u + 0x00100002U) - (u >> 31U)) >> 2U;
+    return (int32_t)biased - 0x00040000;
 }
 
-/* 6-neighbor causal slope predictor W + round((2*N - NW - NN - WW + NE) / 4). */
+/* cos(3 deg * p) for a phase p in [0, 120), from an exact quarter-wave table.  The DCT-II basis
+ * cos(pi * k * (2 * i + 1) / (2 * B)) has phase k * (2 * i + 1) * (30 / B) modulo 120. */
 /* @implements REQ-TER-LLR-007 */
-static inline int32_t terrain_slope_pred(const int16_t *r_p2, const int16_t *r_p1,
-                                         const int16_t *r_cur, unsigned y, unsigned x, unsigned b)
+static float terrain_cos_3deg(unsigned p)
 {
-    if (y == 0U) {
-        return (x == 1U) ? (int32_t)r_cur[0]
-                         : ((2 * (int32_t)r_cur[x - 1U]) - (int32_t)r_cur[x - 2U]);
-    }
-    if (x == 0U) {
-        return (y == 1U) ? (int32_t)r_p1[0] : ((2 * (int32_t)r_p1[0]) - (int32_t)r_p2[0]);
-    }
-    int32_t w = r_cur[x - 1U];
-    int32_t n = r_p1[x];
-    int32_t nw = r_p1[x - 1U];
-    int32_t nn = (y >= 2U) ? (int32_t)r_p2[x] : ((n + nw) - w);
-    int32_t ww;
-    int32_t ne;
-    if ((x >= 2U) && ((x + 1U) < b)) {
-        ww = r_cur[x - 2U];
-        ne = r_p1[x + 1U];
-    } else if ((x == 1U) && ((x + 1U) < b)) {
-        ne = r_p1[x + 1U];
-        ww = w - (ne - n);
-    } else if (x >= 2U) {
-        ww = r_cur[x - 2U];
-        ne = n + (w - ww);
-    } else {
-        return (w + n) - nw;
-    }
-    return w + terrain_round_div4((((((2 * n) - nw) - nn) - ww) + ne));
-}
-
-/* Compute causal DPCM prediction at (y, x) for either MED or Slope mode. */
-/* @implements REQ-TER-LLR-007 */
-static inline int32_t terrain_dpcm_pred(const int16_t *r_p2, const int16_t *r_p1,
-                                        const int16_t *r_cur, unsigned y, unsigned x, unsigned b,
-                                        bool is_slope)
-{
-    int32_t res;
-    if ((y == 0U) && (x == 0U)) {
-        res = 0;
-    } else if (is_slope) {
-        res = terrain_slope_pred(r_p2, r_p1, r_cur, y, x, b);
-    } else if (y == 0U) {
-        res = (int32_t)r_cur[x - 1U];
-    } else if (x == 0U) {
-        res = (int32_t)r_p1[0];
-    } else {
-        res = terrain_med(r_cur[x - 1U], r_p1[x], r_p1[x - 1U]);
-    }
-    return res;
-}
-
-/* Fill cvec[0..n-1] with orthonormal-scaled DCT-II cosines T_k(idx) via Chebyshev recurrence. */
-/* @implements REQ-TER-LLR-007 */
-static void terrain_fill_cos_n(unsigned b, unsigned idx, unsigned n, float *cvec)
-{
-    /* First half of cos(pi * (i + 0.5) / B) for B=15 and B=30 (second half is antisymmetric). */
-    static const float terrain_cos1_15[7] = {
-        0.994521916f, 0.95105654f,  0.866025388f, 0.74314481f,
-        0.587785244f, 0.406736642f, 0.207911685f,
+    static const float terrain_cos_tab[31] = {
+        1.0f, 0.99862951f, 0.994521916f, 0.987688363f, 0.978147626f,
+        0.965925813f, 0.95105654f, 0.933580399f, 0.91354543f, 0.891006529f,
+        0.866025388f, 0.838670552f, 0.809017003f, 0.777145982f, 0.74314481f,
+        0.707106769f, 0.669130623f, 0.629320383f, 0.587785244f, 0.544639051f,
+        0.5f, 0.453990489f, 0.406736642f, 0.35836795f, 0.309017003f,
+        0.258819044f, 0.207911685f, 0.156434461f, 0.104528464f, 0.0523359552f,
+        0.0f,
     };
-    static const float terrain_cos1_30[15] = {
-        0.99862951f,  0.987688363f, 0.965925813f, 0.933580399f, 0.891006529f,
-        0.838670552f, 0.777145982f, 0.707106769f, 0.629320383f, 0.544639051f,
-        0.453990489f, 0.35836795f,  0.258819044f, 0.156434461f, 0.0523359552f,
-    };
-    float c1;
-    if (b == 30U) {
-        c1 = (idx < 15U) ? terrain_cos1_30[idx] : (-terrain_cos1_30[29U - idx]);
-    } else {
-        if (idx < 7U) {
-            c1 = terrain_cos1_15[idx];
-        } else if (idx == 7U) {
-            c1 = 0.0f;
-        } else {
-            c1 = -terrain_cos1_15[14U - idx];
-        }
-    }
-    cvec[0] = MCU_GEO_INV_SQRT2;
-    if (n > 1U) {
-        float two_c1 = 2.0f * c1;
-        float prev = 1.0f;
-        float cur = c1;
-        cvec[1] = c1;
-        for (unsigned k = 2U; k < n; ++k) {
-            float next = (two_c1 * cur) - prev;
-            prev = cur;
-            cur = next;
-            cvec[k] = cur;
-        }
-    }
+    unsigned q = (p > 60U) ? (120U - p) : p;
+    return (q > 30U) ? (-terrain_cos_tab[60U - q]) : terrain_cos_tab[q];
 }
 
 /* Read one checkpoint word (direct pointer or 1-entry cached windowed storage read). */
@@ -376,13 +283,8 @@ static inline bool terrain_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_po
 static bool terrain_read_urice(const mcu_geo_terrain_t *tile, uint32_t *pos, uint32_t limit,
                                unsigned k, uint32_t *val_out)
 {
-#if MCU_GEO_USE_UNALIGNED_LE
-    const unsigned avail = 25U;
-    const uint32_t valid_mask = 0x01ffffffU;
-#else
-    const unsigned avail = 32U;
-    const uint32_t valid_mask = 0xffffffffU;
-#endif
+    const unsigned avail = MCU_GEO_PEEK_AVAIL;
+    const uint32_t valid_mask = MCU_GEO_PEEK_MASK;
     uint32_t p = *pos;
     uint32_t qv = 0U;
     for (;;) {
@@ -443,114 +345,61 @@ static inline bool terrain_read_rice(const mcu_geo_terrain_t *tile, uint32_t *po
     return ok;
 }
 
-/* Fast inline signed Rice(k) reader for inner pixel loops. */
-/* @implements REQ-TER-LLR-009 */
-static inline bool terrain_read_rice_fast(const mcu_geo_terrain_t *tile, uint32_t *pos,
-                                          uint32_t limit, unsigned k, uint32_t rmask,
-                                          int32_t *val_out)
-{
-#if MCU_GEO_USE_UNALIGNED_LE
-    const unsigned avail = 25U;
-    const uint32_t valid_mask = 0x01ffffffU;
-#else
-    const unsigned avail = 32U;
-    const uint32_t valid_mask = 0xffffffffU;
-#endif
-    uint32_t p = *pos;
-    if (p >= limit) {
-        return false;
-    }
-    uint32_t w;
-    if (!terrain_peek25(tile, p, &w)) {
-        return false;
-    }
-    uint32_t inv = (~w) & valid_mask;
-    if (inv != 0U) {
-        unsigned z = mcu_geo_ctz32(inv);
-        uint32_t total = z + 1U + k;
-        if ((total <= avail) && (total <= (limit - p))) {
-            uint32_t rem = (k != 0U) ? ((w >> (z + 1U)) & rmask) : 0U;
-            *pos = p + total;
-            *val_out = mcu_geo_unzigzag((((uint32_t)z) << k) | rem);
-            return true;
-        }
-    }
-    return terrain_read_rice(tile, pos, limit, k, val_out);
-}
+/* Cursor over a SPARSE (gap, signed value) list occupying bits [pos, end_pos). */
+typedef struct {
+    uint32_t pos;
+    uint32_t end_pos;
+    unsigned slot; /* 1-based slot of the current entry; the caller's slot_limit once exhausted */
+    int32_t val;
+} terrain_sparse_t;
 
-/* Read one (gap, signed residual) entry in SPARSE mode and advance *nz_slot (< slot_limit). */
+/* Read the next (gap, signed value) entry (slot < slot_limit), or set slot = slot_limit at the
+ * end of the list. */
 /* @implements REQ-TER-LLR-009 */
-static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, uint32_t *pos, uint32_t end_pos,
-                                   unsigned slot_limit, unsigned *nz_slot, int32_t *err_out)
+static bool terrain_sparse_advance(const mcu_geo_terrain_t *tile, terrain_sparse_t *sp,
+                                   unsigned slot_limit)
 {
-    uint32_t p = *pos;
+    const unsigned avail = MCU_GEO_PEEK_AVAIL;
+    uint32_t p = sp->pos;
+    uint32_t end_pos = sp->end_pos;
     if (p >= end_pos) {
-        *nz_slot = slot_limit;
+        sp->slot = slot_limit;
         return true;
     }
 
-#if MCU_GEO_USE_UNALIGNED_LE
-    const unsigned avail = 25U;
-#else
-    const unsigned avail = 32U;
-#endif
     uint32_t w;
-    if (!terrain_peek25(tile, p, &w)) {
+    if ((!terrain_peek25(tile, p, &w)) || ((w & 0x00000fffU) == 0U)) {
         return false;
     }
-    unsigned gbits;
-    unsigned step;
-    if ((w & 1U) != 0U) {
-        gbits = 1U;
-        step = 1U;
-    } else {
-        if ((w & 0x00000fffU) == 0U) {
-            return false;
-        }
-        unsigned gz = mcu_geo_ctz32(w);
-        gbits = (2U * gz) + 1U;
-        step = (((uint32_t)1U) << gz) | ((w >> (gz + 1U)) & ((((uint32_t)1U) << gz) - 1U));
-    }
-    if (((gbits + 2U) > (end_pos - p)) || (step >= (slot_limit - *nz_slot))) {
+    unsigned gz = mcu_geo_ctz32(w);
+    unsigned gbits = (2U * gz) + 1U;
+    uint32_t g_one = ((uint32_t)1U) << gz;
+    uint32_t step = g_one | ((w >> (gz + 1U)) & (g_one - 1U));
+    if (((gbits + 2U) > (end_pos - p)) || (step >= (slot_limit - sp->slot))) {
         return false;
     }
     p += gbits;
 
+    /* Magnitude prefix capped at 12 zeros (|val| <= 4095); re-peek when the code may be cut off. */
     uint32_t vw = w >> gbits;
-    int32_t err;
-    if ((vw & 1U) != 0U) {
-        if ((vw & 2U) != 0U) {
-            err = -1;
-        } else {
-            err = 1;
-        }
-        p += 2U;
-    } else {
-        unsigned rem_avail = avail - gbits;
-        unsigned vz = (vw != 0U) ? mcu_geo_ctz32(vw) : 16U;
-        if ((vz >= 12U) || (((2U * vz) + 2U) > rem_avail)) {
-            if (!terrain_peek25(tile, p, &vw)) {
-                return false;
-            }
-            if ((vw & 0x00000fffU) == 0U) {
-                return false;
-            }
-            vz = mcu_geo_ctz32(vw);
-        }
-        unsigned vbits = (2U * vz) + 2U;
-        if (vbits > (end_pos - p)) {
+    unsigned vz = mcu_geo_ctz32(vw | 0x00001000U);
+    if ((gbits + (2U * vz) + 2U) > avail) {
+        if (!terrain_peek25(tile, p, &vw)) {
             return false;
         }
-        uint32_t mag =
-            (((uint32_t)1U) << vz) | ((vw >> (vz + 1U)) & ((((uint32_t)1U) << vz) - 1U));
-        uint32_t neg = (vw >> ((2U * vz) + 1U)) & 1U;
-        p += vbits;
-        err = (neg != 0U) ? (-(int32_t)mag) : (int32_t)mag;
+        vz = mcu_geo_ctz32(vw | 0x00001000U);
     }
+    unsigned vbits = (2U * vz) + 2U;
+    if ((vz >= 12U) || (vbits > (end_pos - p))) {
+        return false;
+    }
+    uint32_t v_one = ((uint32_t)1U) << vz;
+    uint32_t mag = v_one | ((vw >> (vz + 1U)) & (v_one - 1U));
+    bool neg = ((vw >> (vbits - 1U)) & 1U) != 0U;
 
-    *pos = p;
-    *nz_slot += step;
-    *err_out = err;
+    sp->pos = p + vbits;
+    sp->slot += step;
+    sp->val = neg ? (-(int32_t)mag) : (int32_t)mag;
     return true;
 }
 
@@ -619,342 +468,357 @@ static bool terrain_read_block_hdr(const mcu_geo_terrain_t *tile, uint32_t *pos,
     return true;
 }
 
+/* Sequential block-header cursor along one block row. */
+typedef struct {
+    uint32_t pos;
+    int32_t run;
+    unsigned tr;
+    unsigned tc; /* next block to read */
+} terrain_cursor_t;
+
+/* Read the header of block (tr, tc), resynchronising at checkpoints, and step past its payload. */
+/* @implements REQ-TER-LLR-010 */
+static bool terrain_next_block(const mcu_geo_terrain_t *tile, terrain_cursor_t *cur,
+                               terrain_block_hdr_t *hdr)
+{
+    unsigned sub = cur->tc / tile->sub_stride;
+    if ((sub * tile->sub_stride) == cur->tc) {
+        if ((!terrain_read_chk(tile, ((size_t)cur->tr * tile->sub_count) + sub, &cur->pos)) ||
+            (cur->pos >= tile->max_bits)) {
+            return false;
+        }
+        cur->run = 0;
+    }
+    if (!terrain_read_block_hdr(tile, &cur->pos, &cur->run, hdr)) {
+        return false;
+    }
+    cur->pos += hdr->ac_bits;
+    cur->tc += 1U;
+    return true;
+}
+
 /* Seek from the nearest checkpoint in block row tr to block (tr, tc) and parse its header. */
 /* @implements REQ-TER-LLR-010 */
 static bool terrain_seek_block(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
-                               terrain_block_hdr_t *hdr)
+                               terrain_cursor_t *cur, terrain_block_hdr_t *hdr)
 {
-    unsigned sub = tc / tile->sub_stride;
-    uint32_t pos;
-    if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
-        (pos >= tile->max_bits)) {
-        return false;
-    }
-    int32_t run = 0;
-    unsigned start_tc = sub * tile->sub_stride;
-    for (unsigned t = start_tc; t < tc; ++t) {
-        if (!terrain_read_block_hdr(tile, &pos, &run, hdr)) {
-            return false;
-        }
-        pos += hdr->ac_bits;
-    }
-    return terrain_read_block_hdr(tile, &pos, &run, hdr);
+    cur->pos = 0U;
+    cur->run = 0;
+    cur->tr = tr;
+    cur->tc = tc - (tc % tile->sub_stride);
+    bool ok;
+    do {
+        ok = terrain_next_block(tile, cur, hdr);
+    } while (ok && (cur->tc <= tc));
+    return ok;
 }
 
-/* Shared DPCM stream state (modes 0=DPCM_MED and 1=DPCM_SLOPE, SPARSE or RICE). */
+/* DPCM stream state (modes 0=DPCM_MED and 1=DPCM_SLOPE, SPARSE or RICE).  Decoded rows live in
+ * buf[(y & row_mask) * stride]: row_mask == 1 keeps two rolling rows (row y overwrites row y - 2
+ * in place), row_mask == ~0 writes a whole block. */
 typedef struct {
     const mcu_geo_terrain_t *tile;
-    uint32_t pos;
-    uint32_t end_pos;
-    unsigned k;
-    uint32_t rmask;
+    terrain_sparse_t sp; /* RICE uses only pos and end_pos */
+    int16_t *buf;
+    size_t stride;
+    unsigned row_mask;
+    int32_t dc;
+    unsigned first_slot; /* 1 if cell (0, 0) is coded (HAS_BASE), 0 if it is the header DC */
     unsigned slot_limit;
-    unsigned slot;
-    unsigned nz_slot;
-    int32_t nz_err;
+    unsigned k;
     bool is_rice;
     bool is_slope;
-    bool has_base;
 } terrain_dpcm_st_t;
 
+/* Parse the mode, coding and Rice(k) fields of a DPCM payload; rejects non-DPCM modes. */
 /* @implements REQ-TER-LLR-011 */
 static bool terrain_dpcm_init(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
-                              unsigned mode, terrain_dpcm_st_t *st)
+                              int16_t *buf, size_t stride, unsigned row_mask,
+                              terrain_dpcm_st_t *st)
 {
-    unsigned b = tile->block_size;
-    unsigned total = b * b;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-    uint32_t pos = hdr->pos + 2U;
-    uint32_t end_pos = hdr->pos + hdr->ac_bits;
-    if (pos >= end_pos) {
-        return false;
-    }
     uint32_t w;
-    if (!terrain_peek25(tile, pos, &w)) {
+    if ((hdr->ac_bits < 3U) || (!terrain_peek25(tile, hdr->pos, &w)) ||
+        ((w & 3U) > MCU_GEO_MODE_DPCM_SLOPE)) {
         return false;
     }
-    bool is_rice = (w & 1U) != 0U;
-    pos += 1U;
-
     st->tile = tile;
-    st->end_pos = end_pos;
-    st->k = 0U;
-    st->rmask = 0U;
-    st->slot_limit = has_base ? (total + 1U) : total;
-    st->slot = 1U;
-    st->nz_slot = 0U;
-    st->nz_err = 0;
-    st->is_rice = is_rice;
-    st->is_slope = (mode == MCU_GEO_MODE_DPCM_SLOPE);
-    st->has_base = has_base;
-
-    if (is_rice) {
-        if ((end_pos - pos) < 4U) {
-            return false;
-        }
-        uint32_t kw;
-        if (!terrain_peek25(tile, pos, &kw)) {
-            return false;
-        }
-        unsigned k = (unsigned)(kw & 0x0fU);
-        pos += 4U;
-        if (k > MCU_GEO_MAX_K) {
-            return false;
-        }
-        st->k = k;
-        st->rmask = (((uint32_t)1U) << k) - 1U;
-    } else if (!terrain_sparse_advance(tile, &pos, end_pos, st->slot_limit, &st->nz_slot,
-                                       &st->nz_err)) {
-        return false;
-    } else {
-        /* Initial sparse entry loaded. */
+    st->sp.pos = hdr->pos + 3U;
+    st->sp.end_pos = hdr->pos + hdr->ac_bits;
+    st->sp.slot = 0U;
+    st->sp.val = 0;
+    st->buf = buf;
+    st->stride = stride;
+    st->row_mask = row_mask;
+    st->dc = hdr->dc;
+    st->k = (unsigned)((w >> 3U) & 0x0fU);
+    st->is_rice = (w & 4U) != 0U;
+    st->is_slope = (w & 3U) == MCU_GEO_MODE_DPCM_SLOPE;
+    st->first_slot = 0U;
+    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
+        st->first_slot = 1U;
     }
-    st->pos = pos;
-    return true;
-}
-
-/* @implements REQ-TER-LLR-011 */
-static inline bool terrain_dpcm_next_err(terrain_dpcm_st_t *st, int32_t *err_out)
-{
-    int32_t err = 0;
+    st->slot_limit = ((unsigned)tile->block_size * tile->block_size) + st->first_slot;
+    bool ok;
     if (st->is_rice) {
-        if (!terrain_read_rice_fast(st->tile, &st->pos, st->end_pos, st->k, st->rmask, &err)) {
-            return false;
-        }
-    } else if (st->slot == st->nz_slot) {
-        err = st->nz_err;
-        if (!terrain_sparse_advance(st->tile, &st->pos, st->end_pos, st->slot_limit, &st->nz_slot,
-                                    &st->nz_err)) {
-            return false;
-        }
+        st->sp.pos += 4U;
+        ok = (st->sp.pos <= st->sp.end_pos) && (st->k <= MCU_GEO_MAX_K);
     } else {
-        /* Zero residual at current sparse slot. */
-    }
-    ++st->slot;
-    *err_out = err;
-    return true;
-}
-
-/*
- * Core integer DPCM block decoder (modes 0=DPCM_MED and 1=DPCM_SLOPE, SPARSE and RICE).
- *
- * Output selector:
- *   - out_q != NULL : writes full B x B int16_t values with row stride `out_stride`.
- *   - full_block && out_q == NULL : writes block max into q_win[0].
- *   - !full_block : decodes through (ly1, lx1) (with ly1 in [ly0, ly0+1]) and stores the 2x2
- *     window {(ly0,lx0), (ly0,lx1), (ly1,lx0), (ly1,lx1)} into q_win[0..3].
- */
-/* @implements REQ-TER-LLR-011 */
-static bool terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
-                                  unsigned mode, unsigned ly0, unsigned lx0, unsigned ly1,
-                                  unsigned lx1, bool full_block, int16_t *out_q,
-                                  size_t out_stride, int16_t q_win[4])
-{
-    unsigned b = tile->block_size;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-
-    if (hdr->ac_bits == 0U) {
-        int16_t cval = has_base ? 0 : (int16_t)hdr->dc;
-        if (out_q != NULL) {
-            for (unsigned y = 0U; y < b; ++y) {
-                int16_t *dst = &out_q[(size_t)y * out_stride];
-                for (unsigned x = 0U; x < b; ++x) {
-                    dst[x] = cval;
-                }
-            }
-        } else if (q_win != NULL) {
-            q_win[0] = cval;
-            q_win[1] = cval;
-            q_win[2] = cval;
-            q_win[3] = cval;
-        } else {
-            /* No output buffer requested. */
-        }
-        return true;
-    }
-
-    if ((!full_block) && (!has_base) && (ly1 == 0U) && (lx1 == 0U)) {
-        int16_t cval = (int16_t)hdr->dc;
-        q_win[0] = cval;
-        q_win[1] = cval;
-        q_win[2] = cval;
-        q_win[3] = cval;
-        return true;
-    }
-
-    terrain_dpcm_st_t st;
-    if (!terrain_dpcm_init(tile, hdr, mode, &st)) {
-        return false;
-    }
-
-    int16_t rows_buf[3][MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    int16_t *r_p2 = rows_buf[0];
-    int16_t *r_p1 = rows_buf[1];
-    int16_t *r_cur = rows_buf[2];
-
-    unsigned end_y = full_block ? (b - 1U) : ly1;
-    int32_t max_q = -32768;
-
-    for (unsigned y = 0U; y <= end_y; ++y) {
-        unsigned x_lim = ((!full_block) && (y == end_y)) ? (lx1 + 1U) : b;
-        int16_t *dst_row = (out_q != NULL) ? (&out_q[(size_t)y * out_stride]) : NULL;
-
-        for (unsigned x = 0U; x < x_lim; ++x) {
-            int32_t v;
-            if ((y == 0U) && (x == 0U) && (!has_base)) {
-                v = hdr->dc;
-            } else {
-                int32_t err;
-                if (!terrain_dpcm_next_err(&st, &err)) {
-                    return false;
-                }
-                v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, b, st.is_slope) + err;
-                int32_t v_off = v + 32768;
-                if ((uint32_t)v_off > 65535U) {
-                    return false;
-                }
-            }
-
-            r_cur[x] = (int16_t)v;
-            if (dst_row != NULL) {
-                dst_row[x] = (int16_t)v;
-            } else if (v > max_q) {
-                max_q = v;
-            } else {
-                /* max_q unchanged. */
-            }
-        }
-
-        if ((!full_block) && (y == end_y)) {
-            if (ly0 == ly1) {
-                q_win[0] = r_cur[lx0];
-                q_win[1] = r_cur[lx1];
-                q_win[2] = r_cur[lx0];
-                q_win[3] = r_cur[lx1];
-            } else {
-                q_win[0] = r_p1[lx0];
-                q_win[1] = r_p1[lx1];
-                q_win[2] = r_cur[lx0];
-                q_win[3] = r_cur[lx1];
-            }
-            return true;
-        }
-
-        int16_t *rot = r_p2;
-        r_p2 = r_p1;
-        r_p1 = r_cur;
-        r_cur = rot;
-    }
-
-    if (st.pos != st.end_pos) {
-        return false;
-    }
-    if (q_win != NULL) {
-        q_win[0] = (int16_t)max_q;
-    }
-    return true;
-}
-
-/* Decode one cell or 2x2 same-block window from a standalone DPCM base tile. */
-/* @implements REQ-TER-LLR-012 */
-static bool terrain_base_fetch_win(const mcu_geo_terrain_t *base, unsigned tr, unsigned tc,
-                                   unsigned ly0, unsigned lx0, unsigned ly1, unsigned lx1,
-                                   int16_t q_win[4])
-{
-    terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(base, tr, tc, &hdr)) {
-        return false;
-    }
-    unsigned mode = MCU_GEO_MODE_DPCM_MED;
-    if (hdr.ac_bits != 0U) {
-        if (hdr.ac_bits < 2U) {
-            return false;
-        }
-        uint32_t mw;
-        if (!terrain_peek25(base, hdr.pos, &mw)) {
-            return false;
-        }
-        mode = (unsigned)(mw & 3U);
-        if (mode > MCU_GEO_MODE_DPCM_SLOPE) {
-            return false;
-        }
-    }
-    return terrain_decode_dpcm_q(base, &hdr, mode, ly0, lx0, ly1, lx1, false, NULL, 0U, q_win);
-}
-
-/* @implements REQ-TER-LLR-012 */
-static bool terrain_base_fetch_cell(const mcu_geo_terrain_t *base, unsigned r, unsigned c,
-                                    int16_t *q_out)
-{
-    unsigned bb = base->block_size;
-    unsigned tr = r / bb;
-    unsigned tc = c / bb;
-    unsigned ly = r - (tr * bb);
-    unsigned lx = c - (tc * bb);
-    int16_t q_win[4];
-    bool ok = terrain_base_fetch_win(base, tr, tc, ly, lx, ly, lx, q_win);
-    if (ok) {
-        *q_out = q_win[0];
+        ok = terrain_sparse_advance(tile, &st->sp, st->slot_limit);
     }
     return ok;
 }
 
-/* Exact, FMA-invariant fixed-weight bilinear interpolation over four int16_t base corners. */
-/* @implements REQ-TER-LLR-012 */
-static inline float terrain_bilerp_q(int16_t q00, int16_t q01, int16_t q10, int16_t q11, int32_t ui,
-                                     int32_t vi, float q_step_m)
+/* Decode n consecutive Rice(k) residuals into err[]. */
+/* @implements REQ-TER-LLR-009 */
+static bool terrain_read_rice_row(const mcu_geo_terrain_t *tile, terrain_sparse_t *sp, unsigned k,
+                                  unsigned n, int32_t *err)
 {
-    int32_t d01 = (int32_t)q01 - (int32_t)q00;
-    int32_t d10 = (int32_t)q10 - (int32_t)q00;
-    int32_t d11 = (int32_t)q11 - (int32_t)q00;
-    int32_t r0d = d01 * ui;
-    int32_t r1d = (d10 * (128 - ui)) + (d11 * ui);
-    int32_t num = (r0d * (128 - vi)) + (r1d * vi);
-    return ((float)q00 + ((float)num * MCU_GEO_INV_16384)) * q_step_m;
+    const unsigned avail = MCU_GEO_PEEK_GUARD;
+    const uint32_t *bits = tile->bits;
+    uint32_t end_pos = sp->end_pos;
+    uint32_t pos = sp->pos;
+    uint32_t mapped_end = (tile->read_fn == NULL) ? end_pos : 0U; /* 0 with windowed storage */
+    uint32_t rmask = (((uint32_t)1U) << k) - 1U;
+    for (unsigned i = 0U; i < n; ++i) {
+        uint32_t w;
+        if (pos < mapped_end) {
+            w = MCU_GEO_PEEK25(bits, pos);
+        } else {
+            uint32_t win_w;
+            if ((pos >= end_pos) || (!terrain_peek25(tile, pos, &win_w))) {
+                return false;
+            }
+            w = win_w;
+        }
+        /* The guard bit bounds z, so an all-ones window takes the long-code path. */
+        unsigned z = mcu_geo_ctz32((~w) | (((uint32_t)1U) << avail)) + 1U;
+        uint32_t u;
+        if ((z + k) <= avail) {
+            u = ((((uint32_t)z) - 1U) << k) | ((w >> z) & rmask);
+            pos += z + k;
+        } else {
+            uint32_t long_pos = pos;
+            uint32_t long_u;
+            if (!terrain_read_urice(tile, &long_pos, end_pos, k, &long_u)) {
+                return false;
+            }
+            pos = long_pos;
+            u = long_u;
+        }
+        err[i] = mcu_geo_unzigzag(u);
+    }
+    sp->pos = pos;
+    return pos <= end_pos; /* false if the last symbol ran past the block payload */
 }
 
-/* Map residual cell (r, c) to base grid corners (r0..r1, c0..c1) and weights (vi, ui in [0, 128]). */
+/* Store v as int16 at row[x], fold any truncation into the sticky overflow mask, and return the
+ * stored value (bounded, so a corrupt stream cannot overflow the int32 predictors). */
+/* @implements REQ-TER-LLR-011 */
+static inline int32_t terrain_store_q(int16_t *row, unsigned x, int32_t v, uint32_t ovf_in,
+                                      uint32_t *ovf_out)
+{
+    int16_t q = (int16_t)v;
+    row[x] = q;
+    *ovf_out = ovf_in | ((uint32_t)v ^ (uint32_t)(int32_t)q);
+    return q;
+}
+
+/* Decode cells [0, n_x) of row y; rows must be decoded in order from y = 0. */
+/* @implements REQ-TER-LLR-011 */
+static bool terrain_dpcm_row(terrain_dpcm_st_t *st, unsigned y, unsigned n_x)
+{
+    const mcu_geo_terrain_t *tile = st->tile;
+    unsigned b = tile->block_size;
+    unsigned slot = (y * b) + st->first_slot;
+    int32_t err[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
+
+    /* Cell (0, 0) of a standalone block is the header DC and has no residual symbol. */
+    unsigned skip = 0U;
+    if (slot == 0U) {
+        skip = 1U;
+        err[0] = 0;
+    }
+    if (st->is_rice) {
+        if (!terrain_read_rice_row(tile, &st->sp, st->k, n_x - skip, &err[skip])) {
+            return false;
+        }
+    } else {
+        for (unsigned x = skip; x < n_x; ++x) {
+            int32_t e = 0;
+            if ((slot + x) == st->sp.slot) {
+                e = st->sp.val;
+                if (!terrain_sparse_advance(tile, &st->sp, st->slot_limit)) {
+                    return false;
+                }
+            }
+            err[x] = e;
+        }
+    }
+
+    /* up2 aliases cur with two rolling rows, so up2[x] must be read before cur[x] is written. */
+    int16_t *cur = &st->buf[(size_t)(y & st->row_mask) * st->stride];
+    const int16_t *up = &st->buf[(size_t)(((y != 0U) ? (y - 1U) : 0U) & st->row_mask) * st->stride];
+    const int16_t *up2 = &st->buf[(size_t)(((y > 1U) ? (y - 2U) : 0U) & st->row_mask) * st->stride];
+    uint32_t ovf; /* non-zero once any cell leaves the int16 range */
+    int32_t w;
+    if (y == 0U) {
+        w = terrain_store_q(cur, 0U, st->dc + err[0], 0U, &ovf);
+        int32_t ww = w;
+        for (unsigned x = 1U; x < n_x; ++x) {
+            int32_t pred = st->is_slope ? ((2 * w) - ww) : w;
+            ww = w;
+            w = terrain_store_q(cur, x, pred + err[x], ovf, &ovf);
+        }
+    } else if (!st->is_slope) {
+        int32_t nw = up[0];
+        w = terrain_store_q(cur, 0U, nw + err[0], 0U, &ovf);
+        for (unsigned x = 1U; x < n_x; ++x) {
+            int32_t n = up[x];
+            w = terrain_store_q(cur, x, terrain_med(w, n, nw) + err[x], ovf, &ovf);
+            nw = n;
+        }
+    } else {
+        int32_t nw = up[0];
+        int32_t n = up[1]; /* y >= 1 implies B >= 2 */
+        int32_t pred0 = (y == 1U) ? nw : ((2 * nw) - (int32_t)up2[0]);
+        w = terrain_store_q(cur, 0U, pred0 + err[0], 0U, &ovf);
+        int32_t ww = w - ((int32_t)up[(b > 2U) ? 2U : 0U] - n); /* cancels out for B == 2 */
+        for (unsigned x = 1U; x < n_x; ++x) {
+            int32_t nn = (y == 1U) ? ((n + nw) - w) : (int32_t)up2[x];
+            int32_t sum = (((2 * n) - nw) - nn) - ww;
+            int32_t ne;
+            if ((x + 1U) < b) {
+                ne = up[x + 1U];
+            } else if (b > 2U) {
+                ne = n + (w - ww); /* right edge: extrapolate along the row */
+            } else {
+                ne = (4 * (n - nw)) - sum; /* B == 2: reduces to W + N - NW */
+            }
+            int32_t pred = w + terrain_round_div4(sum + ne);
+            nw = n;
+            n = ne;
+            ww = w;
+            w = terrain_store_q(cur, x, pred + err[x], ovf, &ovf);
+        }
+    }
+    return ovf == 0U;
+}
+
+/* Decode the inclusive window [y0, y1] x [x0, x1] of a CONST or DPCM block into the
+ * column-major buffer dst[((x - x0) * MCU_GEO_BASE_PATCH_MAX) + (y - y0)]. */
+/* @implements REQ-TER-LLR-011 */
+static bool terrain_decode_win_q(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                 unsigned y0, unsigned y1, unsigned x0, unsigned x1, int16_t *dst)
+{
+    unsigned b = tile->block_size;
+    int16_t rows[2U * MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
+    terrain_dpcm_st_t st;
+    bool coded = hdr->ac_bits != 0U;
+    if (coded && (!terrain_dpcm_init(tile, hdr, rows, b, 1U, &st))) {
+        return false;
+    }
+    for (unsigned y = coded ? 0U : y0; y <= y1; ++y) {
+        if (coded && (!terrain_dpcm_row(&st, y, (y == y1) ? (x1 + 1U) : b))) {
+            return false;
+        }
+        if (y >= y0) {
+            for (unsigned x = x0; x <= x1; ++x) {
+                dst[((x - x0) * MCU_GEO_BASE_PATCH_MAX) + (y - y0)] =
+                    coded ? rows[((y & 1U) * b) + x] : (int16_t)hdr->dc;
+            }
+        }
+    }
+    return true;
+}
+
+/* Decode a whole standalone CONST or DPCM block into out_q with row stride `stride`. */
+/* @implements REQ-TER-LLR-011 */
+static bool terrain_decode_full_q(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                  int16_t *out_q, size_t stride)
+{
+    unsigned b = tile->block_size;
+    if (hdr->ac_bits == 0U) {
+        for (unsigned y = 0U; y < b; ++y) {
+            for (unsigned x = 0U; x < b; ++x) {
+                out_q[((size_t)y * stride) + x] = (int16_t)hdr->dc;
+            }
+        }
+        return true;
+    }
+    terrain_dpcm_st_t st;
+    if (!terrain_dpcm_init(tile, hdr, out_q, stride, 0xffffffffU, &st)) {
+        return false;
+    }
+    for (unsigned y = 0U; y < b; ++y) {
+        if (!terrain_dpcm_row(&st, y, b)) {
+            return false;
+        }
+    }
+    return st.sp.pos == st.sp.end_pos;
+}
+
+/* Map a residual row/column index onto the base grid: returns the lower base index (clamped to
+ * the grid) and the weight of the next one in exact 1/128 steps [0, 128]. */
 /* @implements REQ-TER-LLR-012 */
-static inline void terrain_base_coords(const mcu_geo_terrain_t *tile, unsigned r, unsigned c,
-                                       unsigned *r0_out, unsigned *r1_out, int32_t *vi_out,
-                                       unsigned *c0_out, unsigned *c1_out, int32_t *ui_out)
+static unsigned terrain_base_axis(unsigned idx, float scale, float off, unsigned limit,
+                                  int32_t *wgt_out)
+{
+    unsigned last = limit - 1U;
+    float f = ((float)idx * scale) + off;
+    float f_max = (float)last;
+    if (f < 0.0f) {
+        f = 0.0f;
+    } else if (f > f_max) {
+        f = f_max;
+    } else {
+        /* f already within [0, limit - 1]. */
+    }
+    /* f <= 65534 < 2^24 => i0 is an exact integer, so (f - i0) < 1 and the weight is <= 128. */
+    unsigned i0 = (unsigned)f;
+    float wgt = ((f - (float)i0) * 128.0f) + 0.5f;
+    *wgt_out = (int32_t)wgt;
+    return i0;
+}
+
+/* Load base cells [r0, r1] x [c0, c1] (at most 8 x 8) into the column-major patch q from the
+ * caller's decoded cache or, with zero RAM, from the 1..4 overlapping base blocks. */
+/* @implements REQ-TER-LLR-012 */
+static bool terrain_base_load(const mcu_geo_terrain_t *tile, unsigned r0, unsigned r1, unsigned c0,
+                              unsigned c1, int16_t *q)
 {
     const mcu_geo_terrain_t *base = tile->base;
-    float fy = ((float)r * tile->base_r_scale) + tile->base_r_off;
-    float fx = ((float)c * tile->base_c_scale) + tile->base_c_off;
-    unsigned max_r = (unsigned)base->rows - 1U;
-    unsigned max_c = (unsigned)base->cols - 1U;
-    float max_y = (float)max_r;
-    float max_x = (float)max_c;
-    if (fy < 0.0f) {
-        fy = 0.0f;
-    } else if (fy > max_y) {
-        fy = max_y;
-    } else {
-        /* fy already within [0, max_y]. */
+    if (tile->base_cache_q != NULL) {
+        for (unsigned y = r0; y <= r1; ++y) {
+            const int16_t *src = &tile->base_cache_q[(size_t)y * base->cols];
+            for (unsigned x = c0; x <= c1; ++x) {
+                q[((x - c0) * MCU_GEO_BASE_PATCH_MAX) + (y - r0)] = src[x];
+            }
+        }
+        return true;
     }
-    if (fx < 0.0f) {
-        fx = 0.0f;
-    } else if (fx > max_x) {
-        fx = max_x;
-    } else {
-        /* fx already within [0, max_x]. */
+    unsigned bb = base->block_size;
+    unsigned r = r0;
+    while (r <= r1) {
+        unsigned btr = r / bb;
+        unsigned r_s = btr * bb;
+        unsigned r_e = (r1 < (r_s + bb)) ? r1 : ((r_s + bb) - 1U);
+        unsigned c = c0;
+        while (c <= c1) {
+            unsigned btc = c / bb;
+            unsigned c_s = btc * bb;
+            unsigned c_e = (c1 < (c_s + bb)) ? c1 : ((c_s + bb) - 1U);
+            terrain_cursor_t cur;
+            terrain_block_hdr_t hdr;
+            if ((!terrain_seek_block(base, btr, btc, &cur, &hdr)) ||
+                (!terrain_decode_win_q(base, &hdr, r - r_s, r_e - r_s, c - c_s, c_e - c_s,
+                                       &q[((c - c0) * MCU_GEO_BASE_PATCH_MAX) + (r - r0)]))) {
+                return false;
+            }
+            c = c_e + 1U;
+        }
+        r = r_e + 1U;
     }
-    unsigned r0 = (unsigned)fy;
-    unsigned c0 = (unsigned)fx;
-    unsigned r1 = ((r0 + 1U) < base->rows) ? (r0 + 1U) : r0;
-    unsigned c1 = ((c0 + 1U) < base->cols) ? (c0 + 1U) : c0;
-    /* fy, fx <= 65534 < 2^24 => r0, c0 are exact integers, so (fy - r0) < 1 and vi, ui <= 128. */
-    float vi_f = ((fy - (float)r0) * 128.0f) + 0.5f;
-    float ui_f = ((fx - (float)c0) * 128.0f) + 0.5f;
-    int32_t vi = (int32_t)vi_f;
-    int32_t ui = (int32_t)ui_f;
-    *r0_out = r0;
-    *r1_out = r1;
-    *vi_out = vi;
-    *c0_out = c0;
-    *c1_out = c1;
-    *ui_out = ui;
+    return true;
 }
 
 /* Compute bilinear base surface prediction (metres HAE) for residual cell (r, c). */
@@ -963,869 +827,397 @@ static bool terrain_base_pred_m(const mcu_geo_terrain_t *tile, unsigned r, unsig
                                 float *pred_out)
 {
     const mcu_geo_terrain_t *base = tile->base;
-    unsigned r0;
-    unsigned r1;
-    unsigned c0;
-    unsigned c1;
     int32_t vi;
     int32_t ui;
-    terrain_base_coords(tile, r, c, &r0, &r1, &vi, &c0, &c1, &ui);
-
-    int16_t q00;
-    int16_t q01;
-    int16_t q10;
-    int16_t q11;
-    if (tile->base_cache_q != NULL) {
-        size_t bcols = base->cols;
-        const int16_t *bc = tile->base_cache_q;
-        q00 = bc[((size_t)r0 * bcols) + c0];
-        q01 = bc[((size_t)r0 * bcols) + c1];
-        q10 = bc[((size_t)r1 * bcols) + c0];
-        q11 = bc[((size_t)r1 * bcols) + c1];
-    } else {
-        unsigned bb = base->block_size;
-        unsigned tr0 = r0 / bb;
-        unsigned tr1 = r1 / bb;
-        unsigned tc0 = c0 / bb;
-        unsigned tc1 = c1 / bb;
-        if ((tr0 == tr1) && (tc0 == tc1)) {
-            int16_t w[4];
-            if (!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
-                                        r1 - (tr0 * bb), c1 - (tc0 * bb), w)) {
-                return false;
-            }
-            q00 = w[0];
-            q01 = w[1];
-            q10 = w[2];
-            q11 = w[3];
-        } else if (tr0 == tr1) {
-            int16_t wl[4];
-            int16_t wr[4];
-            if ((!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
-                                         r1 - (tr0 * bb), c0 - (tc0 * bb), wl)) ||
-                (!terrain_base_fetch_win(base, tr0, tc1, r0 - (tr0 * bb), c1 - (tc1 * bb),
-                                         r1 - (tr0 * bb), c1 - (tc1 * bb), wr))) {
-                return false;
-            }
-            q00 = wl[0];
-            q10 = wl[2];
-            q01 = wr[0];
-            q11 = wr[2];
-        } else if (tc0 == tc1) {
-            int16_t wt[4];
-            int16_t wb[4];
-            if ((!terrain_base_fetch_win(base, tr0, tc0, r0 - (tr0 * bb), c0 - (tc0 * bb),
-                                         r0 - (tr0 * bb), c1 - (tc0 * bb), wt)) ||
-                (!terrain_base_fetch_win(base, tr1, tc0, r1 - (tr1 * bb), c0 - (tc0 * bb),
-                                         r1 - (tr1 * bb), c1 - (tc0 * bb), wb))) {
-                return false;
-            }
-            q00 = wt[0];
-            q01 = wt[1];
-            q10 = wb[0];
-            q11 = wb[1];
-        } else {
-            if ((!terrain_base_fetch_cell(base, r0, c0, &q00)) ||
-                (!terrain_base_fetch_cell(base, r0, c1, &q01)) ||
-                (!terrain_base_fetch_cell(base, r1, c0, &q10)) ||
-                (!terrain_base_fetch_cell(base, r1, c1, &q11))) {
-                return false;
-            }
-        }
+    unsigned r0 = terrain_base_axis(r, tile->base_r_scale, tile->base_r_off, base->rows, &vi);
+    unsigned c0 = terrain_base_axis(c, tile->base_c_scale, tile->base_c_off, base->cols, &ui);
+    unsigned r1 = ((r0 + 1U) < base->rows) ? (r0 + 1U) : r0;
+    unsigned c1 = ((c0 + 1U) < base->cols) ? (c0 + 1U) : c0;
+    int16_t q[MCU_GEO_BASE_PATCH_MAX + 2U];
+    if (!terrain_base_load(tile, r0, r1, c0, c1, q)) {
+        return false;
     }
-
-    *pred_out = terrain_bilerp_q(q00, q01, q10, q11, ui, vi, base->q_step_m);
+    unsigned dr = r1 - r0;
+    unsigned dc = (c1 - c0) * MCU_GEO_BASE_PATCH_MAX;
+    int32_t e0 = ((int32_t)q[0] * (128 - vi)) + ((int32_t)q[dr] * vi);
+    int32_t e1 = ((int32_t)q[dc] * (128 - vi)) + ((int32_t)q[dc + dr] * vi);
+    int32_t e = (e0 * (128 - ui)) + (e1 * ui);
+    *pred_out = (float)e * (base->q_step_m * MCU_GEO_INV_16384);
     return true;
 }
 
 /*
- * Optional 8x8 stack patch of decoded base cells for zero-RAM full-block decoding.
- * For 300 m -> 30 m (B=30), a residual block spans at most 5x5 base cells so every pixel
- * lookup runs in O(1) after decoding only the 1..4 overlapping base blocks once.
+ * Base cells and per-column weights under one residual block.  For 300 m -> 30 m (B=30) a block
+ * spans at most 5x5 base cells, so every row needs only one vertical and B horizontal blends
+ * after decoding the 1..4 overlapping base blocks once.
  */
 typedef struct {
-    const mcu_geo_terrain_t *tile;
-    unsigned r_origin;
-    unsigned c_origin;
-    bool use_patch;
-    int16_t patch[MCU_GEO_BASE_PATCH_MAX][MCU_GEO_BASE_PATCH_MAX];
+    unsigned row0; /* residual row / column of the block's cell (0, 0) */
+    unsigned col0;
+    unsigned r_lo; /* base row of q[0] */
+    unsigned n_cols;
+    bool use_patch;                              /* false: footprint exceeds 8x8 base cells */
+    uint8_t col[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE]; /* left base column (patch-relative) */
+    uint8_t wgt[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE]; /* right base column weight in 1/128 */
+    int16_t q[MCU_GEO_BASE_PATCH_MAX * MCU_GEO_BASE_PATCH_MAX];
 } terrain_base_patch_t;
-
-/* Populate a small sub-window of a standalone base block directly into a patch buffer. */
-/* @implements REQ-TER-LLR-012 */
-static bool terrain_base_fill_subblock(const mcu_geo_terrain_t *base, unsigned btr, unsigned btc,
-                                       unsigned y_lo, unsigned y_hi, unsigned x_lo, unsigned x_hi,
-                                       unsigned r_origin, unsigned c_origin,
-                                       int16_t patch[MCU_GEO_BASE_PATCH_MAX][MCU_GEO_BASE_PATCH_MAX])
-{
-    terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(base, btr, btc, &hdr)) {
-        return false;
-    }
-    unsigned bb = base->block_size;
-    unsigned base_r0 = btr * bb;
-    unsigned base_c0 = btc * bb;
-
-    if (hdr.ac_bits == 0U) {
-        for (unsigned y = y_lo; y <= y_hi; ++y) {
-            for (unsigned x = x_lo; x <= x_hi; ++x) {
-                patch[base_r0 + y - r_origin][base_c0 + x - c_origin] = (int16_t)hdr.dc;
-            }
-        }
-        return true;
-    }
-    if (hdr.ac_bits < 2U) {
-        return false;
-    }
-    uint32_t mw;
-    if (!terrain_peek25(base, hdr.pos, &mw)) {
-        return false;
-    }
-    unsigned mode = (unsigned)(mw & 3U);
-    if (mode > MCU_GEO_MODE_DPCM_SLOPE) {
-        return false;
-    }
-
-    terrain_dpcm_st_t st;
-    if (!terrain_dpcm_init(base, &hdr, mode, &st)) {
-        return false;
-    }
-
-    int16_t rows_buf[3][MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    int16_t *r_p2 = rows_buf[0];
-    int16_t *r_p1 = rows_buf[1];
-    int16_t *r_cur = rows_buf[2];
-
-    for (unsigned y = 0U; y <= y_hi; ++y) {
-        unsigned x_lim = (y == y_hi) ? (x_hi + 1U) : bb;
-        for (unsigned x = 0U; x < x_lim; ++x) {
-            int32_t v;
-            if ((y == 0U) && (x == 0U)) {
-                v = hdr.dc;
-            } else {
-                int32_t err;
-                if (!terrain_dpcm_next_err(&st, &err)) {
-                    return false;
-                }
-                v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, bb, st.is_slope) + err;
-                int32_t v_off = v + 32768;
-                if ((uint32_t)v_off > 65535U) {
-                    return false;
-                }
-            }
-            r_cur[x] = (int16_t)v;
-            if ((y >= y_lo) && (x >= x_lo) && (x <= x_hi)) {
-                patch[(base_r0 + y) - r_origin][(base_c0 + x) - c_origin] = (int16_t)v;
-            }
-        }
-        int16_t *rot = r_p2;
-        r_p2 = r_p1;
-        r_p1 = r_cur;
-        r_cur = rot;
-    }
-    return true;
-}
 
 /* @implements REQ-TER-LLR-012 */
 static bool terrain_base_patch_init(const mcu_geo_terrain_t *tile, unsigned tr, unsigned tc,
                                     terrain_base_patch_t *bp)
 {
-    bp->tile = tile;
-    bp->use_patch = false;
-    if (((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U) || (tile->base_cache_q != NULL)) {
+    const mcu_geo_terrain_t *base = tile->base;
+    unsigned b = tile->block_size;
+    int32_t wgt;
+    bp->row0 = tr * b;
+    bp->col0 = tc * b;
+    unsigned r_lo =
+        terrain_base_axis(bp->row0, tile->base_r_scale, tile->base_r_off, base->rows, &wgt);
+    unsigned r_hi = terrain_base_axis((bp->row0 + b) - 1U, tile->base_r_scale, tile->base_r_off,
+                                      base->rows, &wgt);
+    unsigned c_lo = 0U;
+    unsigned c_hi = 0U;
+    for (unsigned x = 0U; x < b; ++x) {
+        c_hi = terrain_base_axis(bp->col0 + x, tile->base_c_scale, tile->base_c_off, base->cols,
+                                 &wgt);
+        if (x == 0U) {
+            c_lo = c_hi;
+        }
+        bp->col[x] = (uint8_t)((c_hi - c_lo) & 0xffU);
+        bp->wgt[x] = (uint8_t)wgt;
+    }
+    r_hi = ((r_hi + 1U) < base->rows) ? (r_hi + 1U) : r_hi;
+    c_hi = ((c_hi + 1U) < base->cols) ? (c_hi + 1U) : c_hi;
+    bp->r_lo = r_lo;
+    bp->n_cols = (c_hi - c_lo) + 1U;
+    bp->use_patch = ((r_hi - r_lo) < MCU_GEO_BASE_PATCH_MAX) && (bp->n_cols <= MCU_GEO_BASE_PATCH_MAX);
+    /* Larger footprints fall back to per-cell base lookups. */
+    return (!bp->use_patch) || terrain_base_load(tile, r_lo, r_hi, c_lo, c_hi, bp->q);
+}
+
+/* Add the bilinear base surface to residual block row y (metres HAE). */
+/* @implements REQ-TER-LLR-012 */
+static bool terrain_base_add_row(const mcu_geo_terrain_t *tile, const terrain_base_patch_t *bp,
+                                 unsigned y, float *row_m)
+{
+    const mcu_geo_terrain_t *base = tile->base;
+    unsigned b = tile->block_size;
+    if (!bp->use_patch) {
+        for (unsigned x = 0U; x < b; ++x) {
+            float pred_m;
+            if (!terrain_base_pred_m(tile, bp->row0 + y, bp->col0 + x, &pred_m)) {
+                return false;
+            }
+            row_m[x] += pred_m;
+        }
         return true;
     }
-    unsigned b = tile->block_size;
-    unsigned r_lo0;
-    unsigned r_lo1;
-    unsigned c_lo0;
-    unsigned c_lo1;
-    unsigned r_hi0;
-    unsigned r_hi1;
-    unsigned c_hi0;
-    unsigned c_hi1;
-    int32_t dummy;
-    terrain_base_coords(tile, tr * b, tc * b, &r_lo0, &r_lo1, &dummy, &c_lo0, &c_lo1, &dummy);
-    terrain_base_coords(tile, ((tr * b) + b) - 1U, ((tc * b) + b) - 1U, &r_hi0, &r_hi1, &dummy,
-                        &c_hi0, &c_hi1, &dummy);
-
-    if ((((r_hi1 - r_lo0) + 1U) > MCU_GEO_BASE_PATCH_MAX) ||
-        (((c_hi1 - c_lo0) + 1U) > MCU_GEO_BASE_PATCH_MAX)) {
-        return true; /* Fall back to per-cell base lookup. */
+    int32_t vi;
+    unsigned r0 = terrain_base_axis(bp->row0 + y, tile->base_r_scale, tile->base_r_off, base->rows,
+                                    &vi);
+    unsigned i0 = r0 - bp->r_lo;
+    unsigned i1 = ((r0 + 1U) < base->rows) ? (i0 + 1U) : i0;
+    int32_t e[MCU_GEO_BASE_PATCH_MAX + 1U]; /* vertical blends, last column repeated */
+    for (unsigned j = 0U; j < bp->n_cols; ++j) {
+        const int16_t *q = &bp->q[j * MCU_GEO_BASE_PATCH_MAX];
+        e[j] = ((int32_t)q[i0] * (128 - vi)) + ((int32_t)q[i1] * vi);
+        e[j + 1U] = e[j];
     }
+    float scale = base->q_step_m * MCU_GEO_INV_16384;
+    for (unsigned x = 0U; x < b; ++x) {
+        unsigned j = bp->col[x];
+        int32_t ui = bp->wgt[x];
+        int32_t sum = (e[j] * (128 - ui)) + (e[j + 1U] * ui);
+        row_m[x] += (float)sum * scale;
+    }
+    return true;
+}
 
-    const mcu_geo_terrain_t *base = tile->base;
-    unsigned bb = base->block_size;
-    bp->r_origin = r_lo0;
-    bp->c_origin = c_lo0;
-    unsigned btr_end = r_hi1 / bb;
-    unsigned btc_end = c_hi1 / bb;
-    for (unsigned btr = r_lo0 / bb; btr <= btr_end; ++btr) {
-        unsigned br_s = btr * bb;
-        unsigned y_lo = (r_lo0 > br_s) ? (r_lo0 - br_s) : 0U;
-        unsigned y_hi = (r_hi1 < ((br_s + bb) - 1U)) ? (r_hi1 - br_s) : (bb - 1U);
-        for (unsigned btc = c_lo0 / bb; btc <= btc_end; ++btc) {
-            unsigned bc_s = btc * bb;
-            unsigned x_lo = (c_lo0 > bc_s) ? (c_lo0 - bc_s) : 0U;
-            unsigned x_hi = (c_hi1 < ((bc_s + bb) - 1U)) ? (c_hi1 - bc_s) : (bb - 1U);
-            if (!terrain_base_fill_subblock(base, btr, btc, y_lo, y_hi, x_lo, x_hi, r_lo0, c_lo0,
-                                            bp->patch)) {
+/* Parsed payload of any mode: DCT_GUARD coefficients and SPARSE_FIX / DCT_GUARD half-step fixes. */
+typedef struct {
+    unsigned mode;         /* MCU_GEO_MODE_*, or MCU_GEO_MODE_FLAT without payload */
+    terrain_sparse_t coef; /* DCT_GUARD: anti-diagonal DCT-II coefficients */
+    terrain_sparse_t fix;  /* half-step fixes in slot order (empty in the other modes) */
+} terrain_payload_t;
+
+/* Split a block payload into its coefficient and fix lists and load the first fix. */
+/* @implements REQ-TER-LLR-013 */
+static bool terrain_open_payload(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                 terrain_payload_t *pl)
+{
+    unsigned b = tile->block_size;
+    uint32_t end_pos = hdr->pos + hdr->ac_bits;
+    pl->mode = MCU_GEO_MODE_FLAT;
+    pl->fix.pos = end_pos;
+    pl->fix.end_pos = end_pos;
+    pl->fix.slot = 0U;
+    pl->fix.val = 0;
+    pl->coef = pl->fix;
+    if (hdr->ac_bits != 0U) {
+        uint32_t w;
+        if ((hdr->ac_bits < 2U) || (!terrain_peek25(tile, hdr->pos, &w))) {
+            return false;
+        }
+        pl->mode = (unsigned)(w & 3U);
+        if (pl->mode == MCU_GEO_MODE_SPARSE_FIX) {
+            if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U) {
                 return false;
             }
+            pl->fix.pos = hdr->pos + 2U;
+        } else if (pl->mode == MCU_GEO_MODE_DCT_GUARD) {
+            if ((hdr->ac_bits < 3U) || (tile->q_dct_m <= 0.0f) || ((b != 15U) && (b != 30U))) {
+                return false;
+            }
+            pl->coef.pos = hdr->pos + 3U;
+            if ((w & 4U) != 0U) {
+                uint32_t dct_bits;
+                if ((!terrain_read_urice(tile, &pl->coef.pos, end_pos, 8U, &dct_bits)) ||
+                    (dct_bits > (end_pos - pl->coef.pos))) {
+                    return false;
+                }
+                pl->coef.end_pos = pl->coef.pos + dct_bits;
+                pl->fix.pos = pl->coef.end_pos;
+            }
+        } else {
+            /* DPCM payloads are parsed by terrain_dpcm_init(). */
         }
     }
-    bp->use_patch = true;
-    return true;
+    return terrain_sparse_advance(tile, &pl->fix, (b * b) + 1U);
 }
 
-/* @implements REQ-TER-LLR-012 */
-static inline bool terrain_base_patch_pred_m(const terrain_base_patch_t *bp, unsigned r, unsigned c,
-                                             float *pred_out)
-{
-    const mcu_geo_terrain_t *tile = bp->tile;
-    bool ok;
-    if (bp->use_patch) {
-        unsigned r0;
-        unsigned r1;
-        unsigned c0;
-        unsigned c1;
-        int32_t vi;
-        int32_t ui;
-        terrain_base_coords(tile, r, c, &r0, &r1, &vi, &c0, &c1, &ui);
-        int16_t q00 = bp->patch[r0 - bp->r_origin][c0 - bp->c_origin];
-        int16_t q01 = bp->patch[r0 - bp->r_origin][c1 - bp->c_origin];
-        int16_t q10 = bp->patch[r1 - bp->r_origin][c0 - bp->c_origin];
-        int16_t q11 = bp->patch[r1 - bp->r_origin][c1 - bp->c_origin];
-        *pred_out = terrain_bilerp_q(q00, q01, q10, q11, ui, vi, tile->base->q_step_m);
-        ok = true;
-    } else {
-        ok = terrain_base_pred_m(tile, r, c, pred_out);
-    }
-    return ok;
-}
-
-/* Full-block DPCM decoder outputting metres HAE (to out_hae_m[] or tracking max into *max_out). */
-/* @implements REQ-TER-LLR-011 */
-static bool terrain_decode_dpcm_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
-                                  const terrain_base_patch_t *bp, unsigned mode, unsigned tr,
-                                  unsigned tc, float *out_hae_m, float *max_out)
-{
-    terrain_dpcm_st_t st;
-    if (!terrain_dpcm_init(tile, hdr, mode, &st)) {
-        return false;
-    }
-
-    unsigned b = tile->block_size;
-    unsigned r0 = tr * b;
-    unsigned c0 = tc * b;
-    int16_t rows_buf[3][MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    int16_t *r_p2 = rows_buf[0];
-    int16_t *r_p1 = rows_buf[1];
-    int16_t *r_cur = rows_buf[2];
-    bool have_max = false;
-    float best_m = 0.0f;
-    unsigned idx = 0U;
-
-    for (unsigned y = 0U; y < b; ++y) {
-        for (unsigned x = 0U; x < b; ++x) {
-            int32_t v;
-            if ((y == 0U) && (x == 0U) && (!st.has_base)) {
-                v = hdr->dc;
-            } else {
-                int32_t err;
-                if (!terrain_dpcm_next_err(&st, &err)) {
-                    return false;
-                }
-                v = terrain_dpcm_pred(r_p2, r_p1, r_cur, y, x, b, st.is_slope) + err;
-                int32_t v_off = v + 32768;
-                if ((uint32_t)v_off > 65535U) {
-                    return false;
-                }
-            }
-            r_cur[x] = (int16_t)v;
-            float val_m = (float)v * tile->q_step_m;
-            if (st.has_base) {
-                float pred_m;
-                if (!terrain_base_patch_pred_m(bp, r0 + y, c0 + x, &pred_m)) {
-                    return false;
-                }
-                val_m += pred_m;
-            }
-            if (out_hae_m != NULL) {
-                out_hae_m[idx] = val_m;
-            } else if ((!have_max) || (val_m > best_m)) {
-                best_m = val_m;
-                have_max = true;
-            } else {
-                /* best_m unchanged. */
-            }
-            idx += 1U;
-        }
-        int16_t *rot = r_p2;
-        r_p2 = r_p1;
-        r_p1 = r_cur;
-        r_cur = rot;
-    }
-
-    if (st.pos != st.end_pos) {
-        return false;
-    }
-    if (max_out != NULL) {
-        *max_out = best_m;
-    }
-    return true;
-}
-
-/* Parse DCT_GUARD header (has_outliers flag and dct_end bit offset). */
+/* *cell = t on the first write to a spectrum column, *cell += t afterwards. */
 /* @implements REQ-TER-LLR-013 */
-static bool terrain_dct_parse_hdr(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
-                                  uint32_t *pos_out, uint32_t *dct_end_out, uint32_t *end_pos_out,
-                                  bool *has_outliers_out)
+static inline void terrain_dct_add(float *cell, float t, bool fresh)
 {
-    unsigned b = tile->block_size;
-    if ((tile->q_dct_m <= 0.0f) || ((b != 15U) && (b != 30U))) {
-        return false;
-    }
-    uint32_t pos = hdr->pos + 2U;
-    uint32_t end_pos = hdr->pos + hdr->ac_bits;
-    if (pos >= end_pos) {
-        return false;
-    }
-    uint32_t ow;
-    if (!terrain_peek25(tile, pos, &ow)) {
-        return false;
-    }
-    bool has_out = (ow & 1U) != 0U;
-    pos += 1U;
-    uint32_t dct_end = end_pos;
-    if (has_out) {
-        uint32_t dct_bits;
-        if (!terrain_read_urice(tile, &pos, end_pos, 8U, &dct_bits)) {
-            return false;
-        }
-        if (dct_bits > (end_pos - pos)) {
-            return false;
-        }
-        dct_end = pos + dct_bits;
-    }
-    *pos_out = pos;
-    *dct_end_out = dct_end;
-    *end_pos_out = end_pos;
-    *has_outliers_out = has_out;
-    return true;
+    *cell = fresh ? t : (*cell + t);
 }
 
-/* Decode a single cell (ly, lx) of a DCT_GUARD block in metres HAE (separate frame keeps DPCM stack small). */
+/* Vertical IDCT of the coefficient list: accumulates horizontal row spectra for the columns u set
+ * in *mask_out.  y >= B: all B rows into spec[(row * B) + u]; y < B: row y only into spec[u]. */
 /* @implements REQ-TER-LLR-013 */
-static bool terrain_decode_dct_cell_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
-                                      unsigned tr, unsigned tc, unsigned ly, unsigned lx,
-                                      float *hae_m_out)
+static bool terrain_dct_columns(const mcu_geo_terrain_t *tile, const terrain_payload_t *pl,
+                                unsigned y, float *spec, uint32_t *mask_out)
 {
     unsigned b = tile->block_size;
-    unsigned total = b * b;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-
-    uint32_t pos;
-    uint32_t dct_end;
-    uint32_t end_pos;
-    bool has_out;
-    if (!terrain_dct_parse_hdr(tile, hdr, &pos, &dct_end, &end_pos, &has_out)) {
-        return false;
-    }
-    float cy[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    float cx[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    terrain_fill_cos_n(b, ly, b, cy);
-    terrain_fill_cos_n(b, lx, b, cx);
-
-    unsigned nz_slot = 0U;
-    int32_t nz_val = 0;
-    unsigned cur_d = 0U;
-    unsigned cur_off = 0U;
-    unsigned cur_len = 1U;
-    unsigned prev_slot = 1U;
-    float acc = 0.0f;
-
+    unsigned unit = 30U / b;
+    float scale = tile->q_dct_m * (2.0f / (float)b);
+    terrain_sparse_t cf = pl->coef;
+    uint32_t mask = 0U;
+    unsigned d = 0U;      /* anti-diagonal v + u */
+    unsigned d_slot = 1U; /* slot of its first entry */
+    unsigned d_len = 1U;
     for (;;) {
-        if (!terrain_sparse_advance(tile, &pos, dct_end, total + 1U, &nz_slot, &nz_val)) {
+        if (!terrain_sparse_advance(tile, &cf, (b * b) + 1U)) {
             return false;
         }
-        if (nz_slot > total) {
+        if (cf.slot > (b * b)) {
             break;
         }
-        unsigned adv = nz_slot - prev_slot;
-        prev_slot = nz_slot;
-        cur_off += adv;
-        while (cur_off >= cur_len) {
-            cur_off -= cur_len;
-            cur_d++;
-            cur_len = (cur_d < b) ? (cur_d + 1U) : (((2U * b) - 1U) - cur_d);
+        while ((cf.slot - d_slot) >= d_len) {
+            d_slot += d_len;
+            d += 1U;
+            d_len = (d < b) ? (d + 1U) : (((2U * b) - 1U) - d);
         }
-        unsigned v0 = (cur_d < b) ? 0U : (cur_d - (b - 1U));
-        unsigned v = v0 + cur_off;
-        unsigned u = cur_d - v;
-        acc += (float)nz_val * cy[v] * cx[u];
-    }
-
-    float base_m;
-    if (has_base) {
-        if (!terrain_base_pred_m(tile, (tr * b) + ly, (tc * b) + lx, &base_m)) {
-            return false;
+        unsigned v = (cf.slot - d_slot) + ((d < b) ? 0U : (d - (b - 1U)));
+        unsigned u = d - v;
+        float c = (float)cf.val * scale;
+        if (v == 0U) {
+            c *= MCU_GEO_INV_SQRT2;
         }
-    } else {
-        base_m = (float)hdr->dc * tile->q_step_m;
-    }
-
-    float scale = tile->q_dct_m * (2.0f / (float)b);
-    float val_m = base_m + (acc * scale);
-
-    if (has_out) {
-        unsigned target_slot = (ly * b) + lx + 1U;
-        unsigned out_slot = 0U;
-        int32_t out_dq = 0;
-        while (out_slot < target_slot) {
-            if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &out_slot, &out_dq)) {
-                return false;
+        if (u == 0U) {
+            c *= MCU_GEO_INV_SQRT2;
+        }
+        bool fresh = ((mask >> u) & 1U) == 0U;
+        mask |= ((uint32_t)1U) << u;
+        unsigned phase = v * unit;
+        if (y < b) {
+            phase = (phase * ((2U * y) + 1U)) % 120U;
+            terrain_dct_add(&spec[u], c * terrain_cos_3deg(phase), fresh);
+        } else {
+            /* Rows mirror about the block centre: T_v(B - 1 - r) = (-1)^v T_v(r). */
+            float mirror = ((v & 1U) != 0U) ? -1.0f : 1.0f;
+            unsigned step = 2U * phase;
+            unsigned r = 0U;
+            unsigned r_m = b - 1U;
+            while (r <= r_m) {
+                float t = c * terrain_cos_3deg(phase);
+                terrain_dct_add(&spec[(r * b) + u], t, fresh);
+                if (r != r_m) {
+                    terrain_dct_add(&spec[(r_m * b) + u], t * mirror, fresh);
+                }
+                phase += step;
+                phase = (phase >= 120U) ? (phase - 120U) : phase;
+                r += 1U;
+                r_m -= 1U;
             }
         }
-        if (out_slot == target_slot) {
-            val_m += (float)out_dq * (0.5f * tile->q_step_m);
-        }
     }
-
-    *hae_m_out = val_m;
+    *mask_out = mask;
     return true;
 }
 
-/* Decode a single cell (ly, lx) of a block (tr, tc) in metres HAE across all 4 modes. */
+/* Horizontal IDCT of one row's spectrum (columns in mask) in place, for the mirrored column
+ * pairs (x, B - 1 - x) with x in [x0, x1], adding base_m.  Each pair costs one even/odd-split
+ * Clenshaw evaluation, unrolled over four coefficients. */
+/* @implements REQ-TER-LLR-013 */
+static void terrain_dct_row(unsigned b, uint32_t mask, float base_m, unsigned x0, unsigned x1,
+                            float *row_m)
+{
+    float spec[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE + 2U]; /* zero-padded to a multiple of 4 */
+    unsigned n = 0U;
+    while ((n < b) && ((mask >> n) != 0U)) {
+        for (unsigned i = 0U; i < 4U; ++i) {
+            spec[n] = (((mask >> n) & 1U) != 0U) ? row_m[n] : 0.0f;
+            n += 1U;
+        }
+    }
+    for (unsigned x = x0; x <= x1; ++x) {
+        unsigned phase = ((2U * x) + 1U) * (30U / b);
+        float c2 = terrain_cos_3deg(2U * phase);
+        float k2 = 2.0f * c2;
+        float e1 = 0.0f;
+        float e2 = 0.0f;
+        float o1 = 0.0f;
+        float o2 = 0.0f;
+        for (unsigned j = n; j > 0U; j -= 4U) {
+            e2 = ((k2 * e1) - e2) + spec[j - 2U];
+            o2 = ((k2 * o1) - o2) + spec[j - 1U];
+            e1 = ((k2 * e2) - e1) + spec[j - 4U];
+            o1 = ((k2 * o2) - o1) + spec[j - 3U];
+        }
+        float even = base_m + (e1 - (c2 * e2));
+        float odd = terrain_cos_3deg(phase) * (o1 - o2);
+        row_m[x] = even + odd;
+        row_m[(b - 1U) - x] = even - odd;
+    }
+}
+
+/* Decode a single cell (ly, lx) of block (tr, tc) in metres HAE across all payload modes. */
 /* @implements REQ-TER-LLR-013 */
 static bool terrain_decode_cell_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
                                   unsigned tr, unsigned tc, unsigned ly, unsigned lx,
                                   float *hae_m_out)
 {
     unsigned b = tile->block_size;
-    unsigned total = b * b;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-    unsigned r = (tr * b) + ly;
-    unsigned c = (tc * b) + lx;
-
-    if (hdr->ac_bits == 0U) {
-        if (has_base) {
-            return terrain_base_pred_m(tile, r, c, hae_m_out);
-        }
-        *hae_m_out = (float)hdr->dc * tile->q_step_m;
-        return true;
-    }
-    if (hdr->ac_bits < 2U) {
+    terrain_payload_t pl;
+    if (!terrain_open_payload(tile, hdr, &pl)) {
         return false;
     }
-    uint32_t mw;
-    if (!terrain_peek25(tile, hdr->pos, &mw)) {
-        return false;
-    }
-    unsigned mode = (unsigned)(mw & 3U);
-
-    if (mode <= MCU_GEO_MODE_DPCM_SLOPE) {
-        int16_t q_win[4];
-        if (!terrain_decode_dpcm_q(tile, hdr, mode, ly, lx, ly, lx, false, NULL, 0U, q_win)) {
+    float val_m = (float)hdr->dc * tile->q_step_m;
+    if (pl.mode <= MCU_GEO_MODE_DPCM_SLOPE) {
+        int16_t q;
+        if (!terrain_decode_win_q(tile, hdr, ly, ly, lx, lx, &q)) {
             return false;
         }
-        float delta_m = (float)q_win[0] * tile->q_step_m;
-        if (has_base) {
-            float pred_m;
-            if (!terrain_base_pred_m(tile, r, c, &pred_m)) {
-                return false;
-            }
-            *hae_m_out = pred_m + delta_m;
-        } else {
-            *hae_m_out = delta_m;
-        }
-        return true;
-    }
-
-    if (mode == MCU_GEO_MODE_SPARSE_FIX) {
-        if (!has_base) {
+        val_m = (float)q * tile->q_step_m;
+    } else if (pl.mode == MCU_GEO_MODE_DCT_GUARD) {
+        float row_m[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
+        uint32_t mask;
+        if (!terrain_dct_columns(tile, &pl, ly, row_m, &mask)) {
             return false;
         }
-        uint32_t pos = hdr->pos + 2U;
-        uint32_t end_pos = hdr->pos + hdr->ac_bits;
-        unsigned target_slot = (ly * b) + lx + 1U;
-        unsigned nz_slot = 0U;
-        int32_t nz_err = 0;
-        int32_t dq = 0;
-        while (nz_slot < target_slot) {
-            if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot, &nz_err)) {
-                return false;
-            }
-        }
-        if (nz_slot == target_slot) {
-            dq = nz_err;
-        }
+        unsigned x = (lx < (b - lx)) ? lx : ((b - 1U) - lx);
+        terrain_dct_row(b, mask, val_m, x, x, row_m);
+        val_m = row_m[lx];
+    } else {
+        /* FLAT and SPARSE_FIX start from the DC (0 with HAS_BASE). */
+    }
+    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U) {
         float pred_m;
-        if (!terrain_base_pred_m(tile, r, c, &pred_m)) {
+        if (!terrain_base_pred_m(tile, (tr * b) + ly, (tc * b) + lx, &pred_m)) {
             return false;
         }
-        *hae_m_out = pred_m + ((float)dq * (0.5f * tile->q_step_m));
-        return true;
+        val_m += pred_m;
     }
-
-    /* Mode 3: DCT_GUARD — direct O(nnz) single-cell IDCT without decoding the other B*B - 1 cells. */
-    return terrain_decode_dct_cell_m(tile, hdr, tr, tc, ly, lx, hae_m_out);
-}
-
-/* Full-block in-place separable 2D IDCT + base + guard outliers into caller's out_hae_m[B*B]. */
-/* @implements REQ-TER-LLR-013 */
-static bool terrain_decode_dct_block_m(const mcu_geo_terrain_t *tile,
-                                       const terrain_block_hdr_t *hdr,
-                                       const terrain_base_patch_t *bp, unsigned tr, unsigned tc,
-                                       float *out_hae_m)
-{
-    uint32_t pos;
-    uint32_t dct_end;
-    uint32_t end_pos;
-    bool has_out;
-    if (!terrain_dct_parse_hdr(tile, hdr, &pos, &dct_end, &end_pos, &has_out)) {
-        return false;
-    }
-
-    unsigned b = tile->block_size;
-    unsigned total = b * b;
-
-    /* Bitmask tracks populated columns with zero memset. */
-    uint32_t col_mask = 0U;
-    uint8_t col_max_v[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    unsigned max_u_cnt = 0U;
-
-    /* Fill out_hae_m in anti-diagonal order (avoids separate zero-fill / memset emission). */
-    unsigned nz_slot = 0U;
-    int32_t nz_val = 0;
-    if (!terrain_sparse_advance(tile, &pos, dct_end, total + 1U, &nz_slot, &nz_val)) {
-        return false;
-    }
-    unsigned slot = 1U;
-    unsigned d_lim = (2U * b) - 1U;
-    for (unsigned d = 0U; d < d_lim; ++d) {
-        unsigned v0 = (d < b) ? 0U : (d - (b - 1U));
-        unsigned v1 = (d < b) ? d : (b - 1U);
-        for (unsigned v = v0; v <= v1; ++v) {
-            unsigned u = d - v;
-            float cval = 0.0f;
-            if (slot == nz_slot) {
-                cval = (float)nz_val;
-                /* Anti-diagonal order visits each column u with strictly increasing v = d - u. */
-                col_max_v[u] = (uint8_t)(v + 1U);
-                col_mask |= ((uint32_t)1U) << u;
-                if ((u + 1U) > max_u_cnt) {
-                    max_u_cnt = u + 1U;
-                }
-                if (!terrain_sparse_advance(tile, &pos, dct_end, total + 1U, &nz_slot, &nz_val)) {
-                    return false;
-                }
-            }
-            out_hae_m[(v * b) + u] = cval;
-            slot += 1U;
-        }
-    }
-
-    if (max_u_cnt > 0U) {
-        float line[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-        float cvec[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-        unsigned half = b >> 1U;
-        float scale = tile->q_dct_m * (2.0f / (float)b);
-
-        /* Pass 1: 1D vertical IDCT on non-empty columns using even/odd symmetry. */
-        for (unsigned u = 0U; u < max_u_cnt; ++u) {
-            if ((col_mask & (((uint32_t)1U) << u)) == 0U) {
-                continue;
-            }
-            unsigned mv = col_max_v[u];
-            for (unsigned v = 0U; v < mv; ++v) {
-                line[v] = out_hae_m[(v * b) + u];
-            }
-            for (unsigned y = 0U; y < half; ++y) {
-                terrain_fill_cos_n(b, y, mv, cvec);
-                float even_s = 0.0f;
-                float odd_s = 0.0f;
-                for (unsigned v = 0U; v < mv; v += 2U) {
-                    even_s += line[v] * cvec[v];
-                }
-                for (unsigned v = 1U; v < mv; v += 2U) {
-                    odd_s += line[v] * cvec[v];
-                }
-                out_hae_m[(y * b) + u] = even_s + odd_s;
-                out_hae_m[(((b - 1U) - y) * b) + u] = even_s - odd_s;
-            }
-            if ((b & 1U) != 0U) {
-                float mid = line[0] * MCU_GEO_INV_SQRT2;
-                float sgn = -1.0f;
-                for (unsigned v = 2U; v < mv; v += 2U) {
-                    mid += sgn * line[v];
-                    sgn = -sgn;
-                }
-                out_hae_m[(half * b) + u] = mid;
-            }
-        }
-
-        /* Pass 2: 1D horizontal IDCT on every row, pre-scaling line[] (avoids memcpy). */
-        for (unsigned y = 0U; y < b; ++y) {
-            float *row = &out_hae_m[y * b];
-            for (unsigned u = 0U; u < max_u_cnt; ++u) {
-                line[u] = row[u] * scale;
-            }
-            for (unsigned x = 0U; x < half; ++x) {
-                terrain_fill_cos_n(b, x, max_u_cnt, cvec);
-                float even_s = 0.0f;
-                float odd_s = 0.0f;
-                for (unsigned u = 0U; u < max_u_cnt; u += 2U) {
-                    even_s += line[u] * cvec[u];
-                }
-                for (unsigned u = 1U; u < max_u_cnt; u += 2U) {
-                    odd_s += line[u] * cvec[u];
-                }
-                row[x] = even_s + odd_s;
-                row[(b - 1U) - x] = even_s - odd_s;
-            }
-            if ((b & 1U) != 0U) {
-                float mid = line[0] * MCU_GEO_INV_SQRT2;
-                float sgn = -1.0f;
-                for (unsigned u = 2U; u < max_u_cnt; u += 2U) {
-                    mid += sgn * line[u];
-                    sgn = -sgn;
-                }
-                row[half] = mid;
-            }
-        }
-    }
-
-    /* Pass 3: add base surface (or standalone DC) and optional sparse guard fixes. */
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-    float const_base = (float)hdr->dc * tile->q_step_m;
-    float gstep = 0.5f * tile->q_step_m;
-    unsigned out_slot = total + 1U;
-    int32_t out_dq = 0;
-    if (has_out) {
-        out_slot = 0U;
-        if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &out_slot, &out_dq)) {
+    unsigned slot = (ly * b) + lx + 1U;
+    while (pl.fix.slot < slot) {
+        if (!terrain_sparse_advance(tile, &pl.fix, (b * b) + 1U)) {
             return false;
         }
     }
-
-    unsigned r0 = tr * b;
-    unsigned c0 = tc * b;
-    unsigned idx = 0U;
-    for (unsigned y = 0U; y < b; ++y) {
-        for (unsigned x = 0U; x < b; ++x) {
-            float base_m = const_base;
-            if (has_base && (!terrain_base_patch_pred_m(bp, r0 + y, c0 + x, &base_m))) {
-                return false;
-            }
-            float fix_m = 0.0f;
-            if ((idx + 1U) == out_slot) {
-                fix_m = (float)out_dq * gstep;
-                if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &out_slot, &out_dq)) {
-                    return false;
-                }
-            }
-            out_hae_m[idx] += base_m + fix_m;
-            idx += 1U;
-        }
+    if (pl.fix.slot == slot) {
+        val_m += (float)pl.fix.val * (0.5f * tile->q_step_m);
     }
+    *hae_m_out = val_m;
     return true;
 }
 
-/* Compute exact block maximum (metres HAE) without HAS_BMAX using bounded (~400 B) stack. */
+/* Decode a block row by row in metres HAE across all payload modes.  Without max_out, rows go to
+ * out_m[y * B]; with max_out, out_m is a one-row scratch buffer and only the maximum is kept. */
 /* @implements REQ-TER-LLR-013 */
-static bool terrain_decode_block_max_m(const mcu_geo_terrain_t *tile,
-                                       const terrain_block_hdr_t *hdr, unsigned tr, unsigned tc,
-                                       float *max_hae_m_out)
+static bool terrain_decode_rows_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                  const terrain_base_patch_t *bp, float *out_m, float *max_out)
 {
     unsigned b = tile->block_size;
     unsigned total = b * b;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-
-    if ((hdr->ac_bits == 0U) && (!has_base)) {
-        *max_hae_m_out = (float)hdr->dc * tile->q_step_m;
-        return true;
+    unsigned stride = (max_out != NULL) ? 0U : b;
+    terrain_payload_t pl;
+    int16_t rows_q[2U * MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
+    terrain_dpcm_st_t st;
+    uint32_t mask = 0U;
+    if (!terrain_open_payload(tile, hdr, &pl)) {
+        return false;
     }
-    if ((hdr->ac_bits > 0U) && (hdr->ac_bits < 2U)) {
+    bool is_dpcm = pl.mode <= MCU_GEO_MODE_DPCM_SLOPE;
+    bool is_dct = pl.mode == MCU_GEO_MODE_DCT_GUARD;
+    if ((is_dpcm && (!terrain_dpcm_init(tile, hdr, rows_q, b, 1U, &st))) ||
+        (is_dct && (max_out == NULL) && (!terrain_dct_columns(tile, &pl, b, out_m, &mask)))) {
         return false;
     }
 
-    unsigned mode = MCU_GEO_MODE_SPARSE_FIX;
-    if (hdr->ac_bits > 0U) {
-        uint32_t mw;
-        if (!terrain_peek25(tile, hdr->pos, &mw)) {
-            return false;
-        }
-        mode = (unsigned)(mw & 3U);
-    }
-
-    /* Fast path: standalone DPCM block max uses only rolling 3-row integer buffer. */
-    if ((!has_base) && (mode <= MCU_GEO_MODE_DPCM_SLOPE)) {
-        int16_t q_win[4];
-        if (!terrain_decode_dpcm_q(tile, hdr, mode, 0U, 0U, 0U, 0U, true, NULL, 0U, q_win)) {
-            return false;
-        }
-        *max_hae_m_out = (float)q_win[0] * tile->q_step_m;
-        return true;
-    }
-
-    terrain_base_patch_t bp;
-    if (!terrain_base_patch_init(tile, tr, tc, &bp)) {
-        return false;
-    }
-
-    if ((hdr->ac_bits > 0U) && (mode <= MCU_GEO_MODE_DPCM_SLOPE)) {
-        return terrain_decode_dpcm_m(tile, hdr, &bp, mode, tr, tc, NULL, max_hae_m_out);
-    }
-
-    unsigned r0 = tr * b;
-    unsigned c0 = tc * b;
-    bool have_max = false;
+    float dc_m = (float)hdr->dc * tile->q_step_m;
     float best_m = 0.0f;
-
-    if ((hdr->ac_bits == 0U) || (mode == MCU_GEO_MODE_SPARSE_FIX)) {
-        if (!has_base) {
-            return false;
-        }
-        uint32_t pos = hdr->pos + 2U;
-        uint32_t end_pos = hdr->pos + hdr->ac_bits;
-        unsigned nz_slot = total + 1U;
-        int32_t nz_err = 0;
-        if (hdr->ac_bits > 0U) {
-            nz_slot = 0U;
-            if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot, &nz_err)) {
-                return false;
-            }
-        }
-        float gstep = 0.5f * tile->q_step_m;
-        unsigned idx = 0U;
-        for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x) {
-                float pred_m;
-                if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &pred_m)) {
-                    return false;
-                }
-                if ((idx + 1U) == nz_slot) {
-                    pred_m += (float)nz_err * gstep;
-                    if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot,
-                                                &nz_err)) {
-                        return false;
-                    }
-                }
-                if ((!have_max) || (pred_m > best_m)) {
-                    best_m = pred_m;
-                    have_max = true;
-                }
-                idx += 1U;
-            }
-        }
-        *max_hae_m_out = best_m;
-        return true;
-    }
-
-    /* Mode 3: DCT_GUARD row-by-row streaming max (360 B stack, bitmask avoids memset). */
-    uint32_t dct_start;
-    uint32_t dct_end;
-    uint32_t end_pos;
-    bool has_out;
-    if (!terrain_dct_parse_hdr(tile, hdr, &dct_start, &dct_end, &end_pos, &has_out)) {
-        return false;
-    }
-
-    float cy[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    float cx[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    float row_u[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
-    float scale = tile->q_dct_m * (2.0f / (float)b);
-    float const_base = (float)hdr->dc * tile->q_step_m;
-    float gstep = 0.5f * tile->q_step_m;
-
-    uint32_t out_pos = dct_end;
-    unsigned out_slot = total + 1U;
-    int32_t out_dq = 0;
-    if (has_out) {
-        out_slot = 0U;
-        if (!terrain_sparse_advance(tile, &out_pos, end_pos, total + 1U, &out_slot, &out_dq)) {
-            return false;
-        }
-    }
-
-    unsigned idx = 0U;
     for (unsigned y = 0U; y < b; ++y) {
-        terrain_fill_cos_n(b, y, b, cy);
-        uint32_t u_mask = 0U;
-        uint32_t pos = dct_start;
-        unsigned nz_slot = 0U;
-        int32_t nz_val = 0;
-        unsigned cur_d = 0U;
-        unsigned cur_off = 0U;
-        unsigned cur_len = 1U;
-        unsigned prev_slot = 1U;
-        unsigned max_u_cnt = 0U;
-        for (;;) {
-            if (!terrain_sparse_advance(tile, &pos, dct_end, total + 1U, &nz_slot, &nz_val)) {
+        float *row_m = &out_m[y * stride];
+        if (is_dpcm) {
+            if (!terrain_dpcm_row(&st, y, b)) {
                 return false;
             }
-            if (nz_slot > total) {
-                break;
+            for (unsigned x = 0U; x < b; ++x) {
+                row_m[x] = (float)rows_q[((y & 1U) * b) + x] * tile->q_step_m;
             }
-            unsigned adv = nz_slot - prev_slot;
-            prev_slot = nz_slot;
-            cur_off += adv;
-            while (cur_off >= cur_len) {
-                cur_off -= cur_len;
-                cur_d++;
-                cur_len = (cur_d < b) ? (cur_d + 1U) : (((2U * b) - 1U) - cur_d);
+        } else if (is_dct) {
+            if ((max_out != NULL) && (!terrain_dct_columns(tile, &pl, y, row_m, &mask))) {
+                return false;
             }
-            unsigned v0 = (cur_d < b) ? 0U : (cur_d - (b - 1U));
-            unsigned v = v0 + cur_off;
-            unsigned u = cur_d - v;
-            float term = (float)nz_val * cy[v];
-            uint32_t ubit = ((uint32_t)1U) << u;
-            if ((u_mask & ubit) == 0U) {
-                row_u[u] = term;
-                u_mask |= ubit;
-            } else {
-                row_u[u] += term;
-            }
-            if ((u + 1U) > max_u_cnt) {
-                max_u_cnt = u + 1U;
+            terrain_dct_row(b, mask, dc_m, 0U, (b - 1U) >> 1U, row_m);
+        } else {
+            for (unsigned x = 0U; x < b; ++x) {
+                row_m[x] = dc_m;
             }
         }
-
-        for (unsigned x = 0U; x < b; ++x) {
-            float add_m = 0.0f;
-            if (u_mask != 0U) {
-                terrain_fill_cos_n(b, x, max_u_cnt, cx);
-                float s = 0.0f;
-                for (unsigned u = 0U; u < max_u_cnt; ++u) {
-                    if ((u_mask & (((uint32_t)1U) << u)) != 0U) {
-                        s += row_u[u] * cx[u];
-                    }
-                }
-                add_m = s * scale;
-            }
-            float base_m = const_base;
-            if (has_base && (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &base_m))) {
+        if ((bp != NULL) && (!terrain_base_add_row(tile, bp, y, row_m))) {
+            return false;
+        }
+        unsigned slot = (y * b) + 1U;
+        while (pl.fix.slot < (slot + b)) {
+            row_m[pl.fix.slot - slot] += (float)pl.fix.val * (0.5f * tile->q_step_m);
+            if (!terrain_sparse_advance(tile, &pl.fix, total + 1U)) {
                 return false;
             }
-            float fix_m = 0.0f;
-            if ((idx + 1U) == out_slot) {
-                fix_m = (float)out_dq * gstep;
-                if (!terrain_sparse_advance(tile, &out_pos, end_pos, total + 1U, &out_slot,
-                                            &out_dq)) {
-                    return false;
-                }
+        }
+        if (max_out != NULL) {
+            for (unsigned x = 0U; x < b; ++x) {
+                best_m = (((x | y) == 0U) || (row_m[x] > best_m)) ? row_m[x] : best_m;
             }
-            float val_m = base_m + add_m + fix_m;
-            if ((!have_max) || (val_m > best_m)) {
-                best_m = val_m;
-                have_max = true;
-            }
-            idx += 1U;
+            *max_out = best_m;
         }
     }
-    *max_hae_m_out = best_m;
-    return true;
+    return (!is_dpcm) || (st.sp.pos == st.sp.end_pos);
+}
+
+/* Decode block (tr, tc) with its base surface: into out_m[B * B], or (max_out != NULL) only its
+ * maximum using out_m[B] as scratch. */
+/* @implements REQ-TER-LLR-013 */
+static bool terrain_decode_block_any(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                     unsigned tr, unsigned tc, float *out_m, float *max_out)
+{
+    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) == 0U) {
+        return terrain_decode_rows_m(tile, hdr, NULL, out_m, max_out);
+    }
+    terrain_base_patch_t bp;
+    return terrain_base_patch_init(tile, tr, tc, &bp) &&
+           terrain_decode_rows_m(tile, hdr, &bp, out_m, max_out);
 }
 
 /* Validate 12-word MGT1 header and populate scalar geometry/metadata fields on `out`. */
@@ -2195,6 +1587,19 @@ bool mcu_geo_terrain_open_with_base_reader(mcu_geo_terrain_read_fn read_fn, void
     return ok;
 }
 
+/* Block maximum in metres HAE: the inline header value (HAS_BMAX) or an exact full decode. */
+/* @implements REQ-TER-LLR-016 */
+static bool terrain_block_max_m(const mcu_geo_terrain_t *tile, const terrain_block_hdr_t *hdr,
+                                unsigned tr, unsigned tc, float *max_hae_m_out)
+{
+    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BMAX) != 0U) {
+        *max_hae_m_out = (float)hdr->bmax_q * tile->q_step_m;
+        return true;
+    }
+    float row_m[MCU_GEO_TERRAIN_MAX_BLOCK_SIZE];
+    return terrain_decode_block_any(tile, hdr, tr, tc, row_m, max_hae_m_out);
+}
+
 /* @implements REQ-TER-LLR-015 */
 bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int32_t lon_e7,
                               float *hae_m_out)
@@ -2211,11 +1616,10 @@ bool mcu_geo_terrain_hae_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e7, int
     unsigned tr = r / b;
     unsigned tc = c / b;
 
+    terrain_cursor_t cur;
     terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(tile, tr, tc, &hdr)) {
-        return false;
-    }
-    return terrain_decode_cell_m(tile, &hdr, tr, tc, r - (tr * b), c - (tc * b), hae_m_out);
+    return terrain_seek_block(tile, tr, tc, &cur, &hdr) &&
+           terrain_decode_cell_m(tile, &hdr, tr, tc, r - (tr * b), c - (tc * b), hae_m_out);
 }
 
 /* @implements REQ-TER-LLR-015 */
@@ -2246,15 +1650,10 @@ bool mcu_geo_terrain_block_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_e
     unsigned b = tile->block_size;
     unsigned tr = r / b;
     unsigned tc = c / b;
+    terrain_cursor_t cur;
     terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(tile, tr, tc, &hdr)) {
-        return false;
-    }
-    if ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BMAX) != 0U) {
-        *max_hae_m_out = (float)hdr.bmax_q * tile->q_step_m;
-        return true;
-    }
-    return terrain_decode_block_max_m(tile, &hdr, tr, tc, max_hae_m_out);
+    return terrain_seek_block(tile, tr, tc, &cur, &hdr) &&
+           terrain_block_max_m(tile, &hdr, tr, tc, max_hae_m_out);
 }
 
 /* @implements REQ-TER-LLR-016 */
@@ -2309,86 +1708,42 @@ bool mcu_geo_terrain_box_max_e7_m(const mcu_geo_terrain_t *tile, int32_t lat_s_e
 
     int32_t clip_s = (lat_s_e7 < tile->lat_south_e7) ? tile->lat_south_e7 : lat_s_e7;
     int32_t clip_n = (lat_n_e7 > tile->lat_north_e7) ? tile->lat_north_e7 : lat_n_e7;
-
-    int32_t dlat_i0 = tile->lat_north_e7 - clip_n;
-    int32_t dlat_i1 = tile->lat_north_e7 - clip_s;
-    uint32_t dlat_n0 = (uint32_t)dlat_i0;
-    uint32_t dlat_n1 = (uint32_t)dlat_i1;
-    unsigned r0 = (unsigned)((dlat_n0 >= tile->span_e7)
-                                 ? ((uint32_t)tile->rows - 1U)
-                                 : terrain_scale_index(dlat_n0, tile->row_num, tile->row_den,
-                                                       tile->rows));
-    unsigned r1 = (unsigned)((dlat_n1 >= tile->span_e7)
-                                 ? ((uint32_t)tile->rows - 1U)
-                                 : terrain_scale_index(dlat_n1, tile->row_num, tile->row_den,
-                                                       tile->rows));
-    unsigned c0 = (unsigned)((clip_w >= tile->span_e7)
-                                 ? ((uint32_t)tile->cols - 1U)
-                                 : terrain_scale_index(clip_w, tile->col_num, tile->col_den,
-                                                       tile->cols));
-    unsigned c1 = (unsigned)((clip_e >= tile->span_e7)
-                                 ? ((uint32_t)tile->cols - 1U)
-                                 : terrain_scale_index(clip_e, tile->col_num, tile->col_den,
-                                                       tile->cols));
+    int32_t dlat_n = tile->lat_north_e7 - clip_n;
+    int32_t dlat_s = tile->lat_north_e7 - clip_s;
 
     unsigned b = tile->block_size;
-    unsigned tr0 = r0 / b;
-    unsigned tr1 = r1 / b;
-    unsigned tc0 = c0 / b;
-    unsigned tc1 = c1 / b;
+    unsigned tr0 =
+        (unsigned)terrain_scale_index((uint32_t)dlat_n, tile->row_num, tile->row_den, tile->rows) / b;
+    unsigned tr1 =
+        (unsigned)terrain_scale_index((uint32_t)dlat_s, tile->row_num, tile->row_den, tile->rows) / b;
+    unsigned tc0 =
+        (unsigned)terrain_scale_index(clip_w, tile->col_num, tile->col_den, tile->cols) / b;
+    unsigned tc1 =
+        (unsigned)terrain_scale_index(clip_e, tile->col_num, tile->col_den, tile->cols) / b;
 
     if ((tr0 == 0U) && ((tr1 + 1U) == tile->nt_r) && (tc0 == 0U) && ((tc1 + 1U) == tile->nt_c)) {
         *max_hae_m_out = (float)tile->tile_max_q * tile->q_step_m;
         return true;
     }
 
-    bool has_bmax = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BMAX) != 0U;
     bool have_best = false;
     float best_m = 0.0f;
-
     for (unsigned tr = tr0; tr <= tr1; ++tr) {
-        unsigned sub = tc0 / tile->sub_stride;
-        uint32_t pos;
-        if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
-            (pos >= tile->max_bits)) {
-            return false;
-        }
-        int32_t run = 0;
-        unsigned start_tc = sub * tile->sub_stride;
+        terrain_cursor_t cur;
         terrain_block_hdr_t hdr;
-        for (unsigned t = start_tc; t < tc0; ++t) {
-            if (!terrain_read_block_hdr(tile, &pos, &run, &hdr)) {
-                return false;
-            }
-            pos += hdr.ac_bits;
-        }
-        unsigned next_chk_tc = start_tc + tile->sub_stride;
+        bool ok = terrain_seek_block(tile, tr, tc0, &cur, &hdr);
         for (unsigned tc = tc0; tc <= tc1; ++tc) {
-            if (tc == next_chk_tc) {
-                ++sub;
-                if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
-                    (pos >= tile->max_bits)) {
-                    return false;
-                }
-                run = 0;
-                next_chk_tc += tile->sub_stride;
-            }
-            if (!terrain_read_block_hdr(tile, &pos, &run, &hdr)) {
-                return false;
+            if (tc != tc0) {
+                ok = terrain_next_block(tile, &cur, &hdr);
             }
             float bmax_m;
-            if (has_bmax) {
-                bmax_m = (float)hdr.bmax_q * tile->q_step_m;
-            } else if (!terrain_decode_block_max_m(tile, &hdr, tr, tc, &bmax_m)) {
+            if ((!ok) || (!terrain_block_max_m(tile, &hdr, tr, tc, &bmax_m))) {
                 return false;
-            } else {
-                /* bmax_m populated by terrain_decode_block_max_m. */
             }
             if ((!have_best) || (bmax_m > best_m)) {
                 best_m = bmax_m;
                 have_best = true;
             }
-            pos = hdr.pos + hdr.ac_bits;
         }
     }
 
@@ -2404,27 +1759,10 @@ bool mcu_geo_terrain_decode_block(const mcu_geo_terrain_t *tile, unsigned tr, un
         ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
         return false;
     }
-
+    terrain_cursor_t cur;
     terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(tile, tr, tc, &hdr)) {
-        return false;
-    }
-    unsigned mode = MCU_GEO_MODE_DPCM_MED;
-    if (hdr.ac_bits != 0U) {
-        if (hdr.ac_bits < 2U) {
-            return false;
-        }
-        uint32_t mw;
-        if (!terrain_peek25(tile, hdr.pos, &mw)) {
-            return false;
-        }
-        mode = (unsigned)(mw & 3U);
-        if (mode > MCU_GEO_MODE_DPCM_SLOPE) {
-            return false;
-        }
-    }
-    return terrain_decode_dpcm_q(tile, &hdr, mode, 0U, 0U, 0U, 0U, true, out_q, tile->block_size,
-                                 NULL);
+    return terrain_seek_block(tile, tr, tc, &cur, &hdr) &&
+           terrain_decode_full_q(tile, &hdr, out_q, tile->block_size);
 }
 
 /* @implements REQ-TER-LLR-018 */
@@ -2434,91 +1772,10 @@ bool mcu_geo_terrain_decode_block_m(const mcu_geo_terrain_t *tile, unsigned tr, 
     if ((tile == NULL) || (out_hae_m == NULL) || (tr >= tile->nt_r) || (tc >= tile->nt_c)) {
         return false;
     }
-
+    terrain_cursor_t cur;
     terrain_block_hdr_t hdr;
-    if (!terrain_seek_block(tile, tr, tc, &hdr)) {
-        return false;
-    }
-
-    unsigned b = tile->block_size;
-    unsigned total = b * b;
-    bool has_base = (tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U;
-
-    if ((hdr.ac_bits == 0U) && (!has_base)) {
-        float cval = (float)hdr.dc * tile->q_step_m;
-        for (unsigned i = 0U; i < total; ++i) {
-            out_hae_m[i] = cval;
-        }
-        return true;
-    }
-    if ((hdr.ac_bits > 0U) && (hdr.ac_bits < 2U)) {
-        return false;
-    }
-
-    terrain_base_patch_t bp;
-    if (!terrain_base_patch_init(tile, tr, tc, &bp)) {
-        return false;
-    }
-    unsigned r0 = tr * b;
-    unsigned c0 = tc * b;
-
-    if (hdr.ac_bits == 0U) {
-        unsigned idx = 0U;
-        for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x) {
-                if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &out_hae_m[idx])) {
-                    return false;
-                }
-                idx += 1U;
-            }
-        }
-        return true;
-    }
-
-    uint32_t mw;
-    if (!terrain_peek25(tile, hdr.pos, &mw)) {
-        return false;
-    }
-    unsigned mode = (unsigned)(mw & 3U);
-
-    if (mode == MCU_GEO_MODE_DCT_GUARD) {
-        return terrain_decode_dct_block_m(tile, &hdr, &bp, tr, tc, out_hae_m);
-    }
-
-    if (mode == MCU_GEO_MODE_SPARSE_FIX) {
-        if (!has_base) {
-            return false;
-        }
-        uint32_t pos = hdr.pos + 2U;
-        uint32_t end_pos = hdr.pos + hdr.ac_bits;
-        unsigned nz_slot = 0U;
-        int32_t nz_err = 0;
-        if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot, &nz_err)) {
-            return false;
-        }
-        float gstep = 0.5f * tile->q_step_m;
-        unsigned idx = 0U;
-        for (unsigned y = 0U; y < b; ++y) {
-            for (unsigned x = 0U; x < b; ++x) {
-                float pred_m;
-                if (!terrain_base_patch_pred_m(&bp, r0 + y, c0 + x, &pred_m)) {
-                    return false;
-                }
-                if ((idx + 1U) == nz_slot) {
-                    pred_m += (float)nz_err * gstep;
-                    if (!terrain_sparse_advance(tile, &pos, end_pos, total + 1U, &nz_slot,
-                                                &nz_err)) {
-                        return false;
-                    }
-                }
-                out_hae_m[idx] = pred_m;
-                idx += 1U;
-            }
-        }
-        return true;
-    }
-
-    return terrain_decode_dpcm_m(tile, &hdr, &bp, mode, tr, tc, out_hae_m, NULL);
+    return terrain_seek_block(tile, tr, tc, &cur, &hdr) &&
+           terrain_decode_block_any(tile, &hdr, tr, tc, out_hae_m, NULL);
 }
 
 /* @implements REQ-TER-LLR-018 */
@@ -2528,51 +1785,17 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
         ((tile->flags & MCU_GEO_TERRAIN_FLAG_HAS_BASE) != 0U)) {
         return false;
     }
-
     unsigned b = tile->block_size;
     size_t stride = tile->cols;
     for (unsigned tr = 0U; tr < tile->nt_r; ++tr) {
-        unsigned sub = 0U;
-        uint32_t pos;
-        if ((!terrain_read_chk(tile, (size_t)tr * tile->sub_count, &pos)) ||
-            (pos >= tile->max_bits)) {
-            return false;
-        }
-        int32_t run = 0;
-        unsigned next_chk_tc = tile->sub_stride;
-        for (unsigned tc = 0U; tc < tile->nt_c; ++tc) {
-            if (tc == next_chk_tc) {
-                ++sub;
-                if ((!terrain_read_chk(tile, ((size_t)tr * tile->sub_count) + sub, &pos)) ||
-                    (pos >= tile->max_bits)) {
-                    return false;
-                }
-                run = 0;
-                next_chk_tc += tile->sub_stride;
-            }
+        terrain_cursor_t cur = {0U, 0, tr, 0U};
+        while (cur.tc < tile->nt_c) {
+            int16_t *dst = &out_q[((size_t)(tr * b) * stride) + (size_t)(cur.tc * b)];
             terrain_block_hdr_t hdr;
-            if (!terrain_read_block_hdr(tile, &pos, &run, &hdr)) {
+            if ((!terrain_next_block(tile, &cur, &hdr)) ||
+                (!terrain_decode_full_q(tile, &hdr, dst, stride))) {
                 return false;
             }
-            unsigned mode = MCU_GEO_MODE_DPCM_MED;
-            if (hdr.ac_bits != 0U) {
-                if (hdr.ac_bits < 2U) {
-                    return false;
-                }
-                uint32_t mw;
-                if (!terrain_peek25(tile, hdr.pos, &mw)) {
-                    return false;
-                }
-                mode = (unsigned)(mw & 3U);
-                if (mode > MCU_GEO_MODE_DPCM_SLOPE) {
-                    return false;
-                }
-            }
-            int16_t *dst = &out_q[((size_t)(tr * b) * stride) + (size_t)(tc * b)];
-            if (!terrain_decode_dpcm_q(tile, &hdr, mode, 0U, 0U, 0U, 0U, true, dst, stride, NULL)) {
-                return false;
-            }
-            pos = hdr.pos + hdr.ac_bits;
         }
     }
     return true;
@@ -2587,10 +1810,6 @@ uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, uint32_t
                                           uint32_t limit);
 bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
                                      uint32_t *w_out);
-bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t pos,
-                                        uint32_t ac_bits, int32_t dc, unsigned mode, unsigned ly0,
-                                        unsigned lx0, unsigned ly1, unsigned lx1, bool full_block,
-                                        int16_t *out_q, size_t out_stride, int16_t q_win[4]);
 
 /* @implements REQ-TER-LLR-014 */
 float mcu_geo_test_wrap_lon_360_large(float lon_deg)
@@ -2623,19 +1842,5 @@ bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit
 {
     return terrain_win_peek25(tile, bit_pos, w_out);
 }
-
-/* @implements REQ-TER-LLR-014 */
-bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t pos,
-                                        uint32_t ac_bits, int32_t dc, unsigned mode, unsigned ly0,
-                                        unsigned lx0, unsigned ly1, unsigned lx1, bool full_block,
-                                        int16_t *out_q, size_t out_stride, int16_t q_win[4])
-{
-    terrain_block_hdr_t hdr;
-    hdr.pos = pos;
-    hdr.ac_bits = ac_bits;
-    hdr.dc = dc;
-    hdr.bmax_q = dc;
-    return terrain_decode_dpcm_q(tile, &hdr, mode, ly0, lx0, ly1, lx1, full_block, out_q,
-                                 out_stride, q_win);
-}
 #endif
+

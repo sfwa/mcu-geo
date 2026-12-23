@@ -30,7 +30,7 @@ verification = "Both branches verified at 100% region/line/branch/MC/DC in cover
 id = "DEACT-004"
 kind = "compile_option"
 symbol = "MCU_GEO_USE_UNALIGNED_LE"
-files = ["src/mcu_geo_internal.h", "src/egm2008_dct_impl.h", "src/wmm2025_bitpack_impl.h", "src/terrain.c"]
+files = ["src/mcu_geo_internal.h", "src/egm2008_dct_impl.h"]
 rationale = "Derived internal flag enabling unaligned 25-bit peek only when MCU_GEO_FAST_UNALIGNED_LE=1 and host/target supports little-endian unaligned access."
 verification = "Both 0 (aligned 32-bit peek) and 1 (unaligned 25-bit peek) branches verified at 100% MC/DC in 'no-libm' and 'no-libm-fast-le'."
 

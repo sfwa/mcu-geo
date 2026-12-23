@@ -14,11 +14,6 @@ extern uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, u
                                                  uint32_t limit);
 extern bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
                                             uint32_t *w_out);
-extern bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t pos,
-                                               uint32_t ac_bits, int32_t dc, unsigned mode,
-                                               unsigned ly0, unsigned lx0, unsigned ly1,
-                                               unsigned lx1, bool full_block, int16_t *out_q,
-                                               size_t out_stride, int16_t q_win[4]);
 #endif
 
 #ifdef MCU_GEO_QEMU_TEST
@@ -2274,26 +2269,15 @@ static void test_terrain_modes_and_base(void)
     size_t dp4rb = test_mgt1_pack(res_words, &dp4rcfg, chk, 1U, bbuf, bw_words_with_guard(&bw));
     check_true("dpcm4 res open", mcu_geo_terrain_open_with_base(res_words, dp4rb, &base_t, NULL, &res_t));
     check_true("dpcm4 L725 HAS_BASE (0,0)", mcu_geo_terrain_hae_e7_m(&res_t, 9000000, 1000000, &h));
-#ifdef MCU_GEO_ENABLE_TEST_HOOKS
-    /* Exercise retained guards in terrain_decode_dpcm_q (L708 has_base && ac_bits==0, L716 out_q==NULL && q_win==NULL) */
-    int16_t qw[4];
-    check_true("internal dpcm_q has_base const",
-               mcu_geo_test_terrain_decode_dpcm_q(&res_t, 0U, 0U, 99, 0U, 0U, 0U, 0U, 0U, false,
-                                                  NULL, 0U, qw));
-    check_true("internal dpcm_q has_base val==0", qw[0] == 0);
-    check_true("internal dpcm_q null outputs",
-               mcu_geo_test_terrain_decode_dpcm_q(&base_t, 0U, 0U, 7, 0U, 0U, 0U, 0U, 0U, true,
-                                                  NULL, 0U, NULL));
-#endif
 
     /* 3b. dpcm_init & decode_dpcm_{q,m} failure variants:
      *     0: ac_bits=2 (L626), 1: RICE ac_bits=6 (L649), 2: RICE k=14 (L658),
      *     3: SPARSE bad 2nd entry (L680), 4: RICE trailing padding bits (L795, L1174),
-     *     5: int16 pixel overflow (L1148) */
-    for (unsigned knd = 0U; knd < 6U; ++knd) {
+     *     5: int16 pixel overflow (L1148), 6: non-DPCM mode, 7: RICE unary run past the payload */
+    for (unsigned knd = 0U; knd < 8U; ++knd) {
         bw_init(&bw, bbuf, 256U);
         bw_init(&pbw, ptmp, 64U);
-        bw_put_bits(&pbw, 0U, 2U); /* DPCM_MED */
+        bw_put_bits(&pbw, (knd == 6U) ? 2U : 0U, 2U); /* SPARSE_FIX (needs HAS_BASE) or DPCM_MED */
         if (knd == 0U) {
             /* ac_bits=2 -> pos>=end_pos in dpcm_init */
         } else if (knd == 1U) {
@@ -2313,6 +2297,12 @@ static void test_terrain_modes_and_base(void)
             bw_put_rice(&pbw, 0, 0U);
             bw_put_rice(&pbw, 0, 0U);
             bw_put_bits(&pbw, 0U, 2U); /* trailing bits -> st.pos != st.end_pos */
+        } else if (knd == 6U) {
+            bw_put_bits(&pbw, 3U, 2U);
+        } else if (knd == 7U) {
+            bw_put_bits(&pbw, 1U, 1U);
+            bw_put_bits(&pbw, 0U, 4U);
+            bw_put_ones(&pbw, 40U);
         } else {
             bw_put_bits(&pbw, 0U, 1U); /* SPARSE with dc=32767 + err=5 -> L1148 */
             bw_put_sparse_entry(&pbw, 1U, 5);
@@ -2462,14 +2452,64 @@ static void test_terrain_modes_and_base(void)
         check_true("dct err bmax", !mcu_geo_terrain_block_max_e7_m(&res_t, 5000000, 5000000, &h));
     }
 
-    /* 4d. terrain_dct_parse_hdr L1198 reader peek fail at hdr.pos+2 */
+    /* 4d. DCT_GUARD surface against the analytic DCT-II sum
+     *     10 + (2 / B) * sum(c * a_v * a_u * cos(pi*v*(2y+1)/(2B)) * cos(pi*u*(2x+1)/(2B))) with
+     *     c(0,1) = 40, c(1,0) = -90, c(2,1) = 25, c(3,B-1) = -7: odd and even v and u, and the last
+     *     column, which completes the zero-padded group of four of the horizontal pass. */
+    for (unsigned big = 0U; big < 2U; ++big) {
+        static const float ref[2][6] = {
+            {8.46162f, -5.52479f, 25.52479f, 10.0f, 11.53838f, 4.12482f},
+            {9.27735f, 2.24900f, 17.79925f, 8.10000f, 10.67440f, 6.14273f},
+        };
+        unsigned bs = (big != 0U) ? 30U : 15U;
+        const unsigned cells[6][2] = {{0U, 0U},      {0U, bs - 1U},       {bs - 1U, 0U},
+                                      {7U, 7U},      {bs - 1U, bs - 1U},  {4U, bs / 2U}};
+        test_mgt1_cfg_t scfg = make_base_cfg((uint16_t)bs, (uint16_t)bs, (uint8_t)bs, 1U, 0U);
+        scfg.q_dct_mm = 1000U;
+        bw_init(&bw, bbuf, 256U);
+        bw_init(&pbw, ptmp, 64U);
+        bw_put_bits(&pbw, 3U, 2U); /* DCT_GUARD */
+        bw_put_bits(&pbw, 0U, 1U); /* has_out=0 */
+        bw_put_sparse_entry(&pbw, 2U, 40);
+        bw_put_sparse_entry(&pbw, 1U, -90);
+        bw_put_sparse_entry(&pbw, 6U, 25);
+        bw_put_sparse_entry(&pbw, (big != 0U) ? 514U : 139U, -7);
+        chk[0] = 0U;
+        bw_put_rice(&bw, 10, 2U);
+        bw_put_urice(&bw, pbw.bit_pos, 2U);
+        for (unsigned i = 0U; i < pbw.bit_pos; ++i) {
+            bw_put_bits(&bw, (ptmp[i >> 5U] >> (i & 31U)) & 1U, 1U);
+        }
+        size_t sb = test_mgt1_pack(res_words, &scfg, chk, 1U, bbuf, bw_words_with_guard(&bw));
+        check_true("dct surface open", mcu_geo_terrain_open(res_words, sb, &res_t));
+        check_true("dct surface blk", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
+        for (unsigned i = 0U; i < 6U; ++i) {
+            check_near("dct surface value", out_m[(cells[i][0] * bs) + cells[i][1]], ref[big][i], 1e-4f);
+        }
+        float top = out_m[0];
+        for (unsigned i = 0U; i < (bs * bs); ++i) {
+            top = (out_m[i] > top) ? out_m[i] : top;
+        }
+        check_true("dct surface bmax", mcu_geo_terrain_block_max_e7_m(&res_t, 5000000, 5000000, &h));
+        check_near("dct surface bmax val", h, top, 1e-5f);
+        for (unsigned y = 0U; y < bs; ++y) {
+            unsigned x = (y * 7U) % bs;
+            int32_t half = 5000000 / (int32_t)bs;
+            int32_t la = 10000000 - (((2 * (int32_t)y) + 1) * half);
+            int32_t lo = ((2 * (int32_t)x) + 1) * half;
+            check_true("dct surface cell", mcu_geo_terrain_hae_e7_m(&res_t, la, lo, &h));
+            check_near("dct surface cell val", h, out_m[(y * bs) + x], 1e-5f);
+        }
+    }
+
+    /* 4e. terrain_open_payload reader peek fail at hdr.pos */
     bw_init(&bw, bbuf, 256U);
     chk[0] = 0U;
     bw_put_rice(&bw, 0, 2U);
     bw_put_urice(&bw, 0U, 2U);
-    /* dc=0 (3b), ac_bits=3 (3b): hdr=6b; hdr.pos+2 == 288 => chk[1] = 280 */
-    bw.bit_pos = 280U;
-    chk[1] = 280U;
+    /* dc=0 (3b), ac_bits=3 (3b): hdr=6b; hdr.pos == 288 (word 9, past the window) => chk[1] = 282 */
+    bw.bit_pos = 282U;
+    chk[1] = 282U;
     bw_put_rice(&bw, 0, 2U);
     bw_put_urice(&bw, 3U, 2U);
     bw_put_bits(&bw, 3U, 2U);
@@ -2478,11 +2518,11 @@ static void test_terrain_modes_and_base(void)
     sd15_2.q_dct_mm = 1000U;
     d15b = test_mgt1_pack(res_words, &sd15_2, chk, 2U, bbuf, 12U);
     test_fault_reader_t dfr = {(const uint8_t *)res_words, d15b, 0U, -1, 0U, 0U};
-    check_true("dct L1198 open_reader",
+    check_true("dct peek open_reader",
                mcu_geo_terrain_open_reader(test_fault_read_cb, &dfr, d15b, win, sizeof(win), &res_t));
-    check_true("dct L1198 prime", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
+    check_true("dct peek prime", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
     dfr.fail_on_read = (int)(dfr.reads + 1U);
-    check_true("dct L1198 peek fail", !mcu_geo_terrain_decode_block_m(&res_t, 0U, 1U, out_m));
+    check_true("dct peek fail", !mcu_geo_terrain_decode_block_m(&res_t, 0U, 1U, out_m));
 }
 
 /* @verifies REQ-TER-HLR-003, REQ-TER-LLR-015, REQ-TER-LLR-016, REQ-TER-LLR-017, REQ-TER-LLR-018 [normal, robustness] (test_terrain_api_and_faults) */
