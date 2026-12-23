@@ -1545,11 +1545,9 @@ def _compute_guard_fixes(
     if quant_mode == "ceil":
         lo_g = margin
         hi_g = q_step_m - margin
-        shift = 0.5 * q_step_m
     else:
         lo_g = -0.5 * q_step_m + margin
         hi_g = 0.5 * q_step_m - margin
-        shift = 0.0
 
     err = base_surf.astype(np.float64) - hae_f64
     bad = (err < lo_g) | (err > hi_g)
@@ -1558,10 +1556,11 @@ def _compute_guard_fixes(
 
     dq = np.zeros(base_surf.shape, dtype=np.int32)
     b_err = err[bad]
-    b_rec = base_surf[bad].astype(np.float64)
     b_h = hae_f64[bad]
-    raw_dq = np.rint((b_h + shift - b_rec) / float(gstep)).astype(np.int32)
-    raw_dq = np.where(raw_dq == 0, np.where(b_err < lo_g, 1, -1), raw_dq)
+    # Smallest fix that brings the error back inside the window (the cheapest one to code).
+    raw_dq = np.where(
+        b_err < lo_g, np.ceil((lo_g - b_err) / float(gstep)), -np.ceil((b_err - hi_g) / float(gstep))
+    ).astype(np.int32)
 
     # Exact float32 check & 1-step polish against float64 true HAE.
     cand = (base_surf[bad] + raw_dq.astype(np.float32) * gstep).astype(np.float64) - b_h
@@ -1580,6 +1579,182 @@ def _compute_guard_fixes(
     return dq.reshape(-1), rec_out, True
 
 
+# ---- Bit-cost search for DCT_GUARD blocks ----------------------------------------------------
+#
+# Rounding every coefficient to its nearest level gives the smallest surface error, not the smallest
+# block: a coefficient often costs more bits than the guard fixes it saves.  The search starts from
+# rounding with a dead zone, then moves one level at a time and keeps a step only if coefficient bits
+# plus guard-fix bits fall.  The MGT1 format is unchanged.  encode_hae_grid() still derives the final
+# surface and the exact fixes from the chosen levels, so rounding in the search cannot affect the
+# quantization guarantee, only the size.
+
+_EG0_BITS = _ueg0_bits_arr(np.arange(MAX_SPARSE_MAG + 1)).astype(np.int32)
+
+# Effort -> (dead zones to start from, further passes from the best result).  A "-" pass tries one step
+# towards zero at every level, a "+" pass one step away from zero.  Every start gets one "-" pass.
+_DCT_SEARCH = {1: ((0.7,), ""), 2: ((0.5, 0.7, 0.85), "+-")}
+MAX_DCT_EFFORT = max(_DCT_SEARCH)
+_DCT_SEARCH_CHUNK = 256
+
+
+def default_q_dct_mm(q_step_mm: int, dct_effort: int = 1) -> int:
+    """DCT step that gave the smallest 1 deg residual tiles on average at this search effort."""
+    return int(round(q_step_mm * (1.5 if dct_effort == 0 else 1.1)))
+
+
+def _sparse_row_bits(pos: np.ndarray, mag: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Coded bits of one sparse list per row, from ascending flat positions and magnitudes >= 1."""
+    rows, cols = shape
+    row = pos // cols
+    prev = np.empty_like(pos)
+    prev[:1] = -1
+    prev[1:] = pos[:-1]
+    gap = pos - np.maximum(prev, row * cols - 1) - 1
+    bits = _EG0_BITS[gap] + _EG0_BITS[mag - 1] + 1
+    return np.bincount(row, weights=bits, minlength=rows).astype(np.int32)
+
+
+def _guard_fix_bits(err: np.ndarray, half_window: float, inv_gstep: float) -> np.ndarray:
+    """Coded bits of the guard fixes per row for errors measured from the centre of the window."""
+    mag = np.abs(err)
+    pos = np.flatnonzero(mag > half_window)
+    steps = np.ceil((mag.reshape(-1)[pos] - half_window) * inv_gstep)
+    return _sparse_row_bits(pos, np.clip(steps, 1, MAX_SPARSE_MAG).astype(np.int32), err.shape)
+
+
+def _dct_block_bits(coef_bits: np.ndarray, fix_bits: np.ndarray) -> np.ndarray:
+    """Total bits of a DCT_GUARD block: mode, coefficients, and the length prefix and fixes if any."""
+    return 3 + coef_bits + np.where(fix_bits > 0, (coef_bits >> 8) + 9 + fix_bits, 0)
+
+
+@dataclass
+class _DctState:
+    """Search state for some blocks: one row per block, levels and errors flattened in 2nd axis."""
+
+    block: np.ndarray  # block number
+    lev: np.ndarray  # int16 levels in scan order
+    err: np.ndarray  # float32 surface error from the centre of the guard window
+    coef_bits: np.ndarray
+    fix_bits: np.ndarray
+    bits: np.ndarray
+
+    def take(self, sel: np.ndarray) -> "_DctState":
+        return _DctState(
+            self.block[sel], self.lev[sel], self.err[sel], self.coef_bits[sel], self.fix_bits[sel], self.bits[sel]
+        )
+
+
+def _sweep_dct_levels(
+    st: _DctState, cand: np.ndarray, grow: np.ndarray, basis: np.ndarray, half_window: float, inv_gstep: float
+) -> None:
+    """Try one level step at every candidate, last scan position first, keeping those that save bits.
+
+    `cand` must include every nonzero level.  A step adds +1 where `grow` is true and -1 elsewhere.
+    """
+    n, cells = cand.shape
+    count = cand.sum(axis=1)
+    rows, cols = np.nonzero(cand)
+    first = np.concatenate(([0], np.cumsum(count)))
+    table = np.zeros((n, int(count.max(initial=0))), dtype=np.int64)  # descending positions per row
+    table[rows, first[rows + 1] - 1 - np.arange(rows.size)] = cols
+    prev_nz = np.full((n, cells + 1), -1, dtype=np.int64)  # last nonzero level before each position
+    np.maximum.accumulate(np.where(st.lev != 0, np.arange(cells), -1), axis=1, out=prev_nz[:, 1:])
+    next_nz = np.full(n, cells, dtype=np.int64)
+
+    for k in range(table.shape[1]):
+        r = np.flatnonzero(count > k)
+        i = table[r, k]
+        old = st.lev[r, i].astype(np.int32)
+        new = old + np.where(grow[r, i], 1, -1)
+        before, after = prev_nz[r, i], next_nz[r]
+        last = after == cells
+        lead = _EG0_BITS[i - before - 1] + 1
+        tail = np.where(last, 0, _EG0_BITS[after - i - 1])
+        merged = np.where(last, 0, _EG0_BITS[after - before - 1])  # one gap if the level is zero
+
+        def size(v: np.ndarray) -> np.ndarray:
+            return np.where(v != 0, lead + _EG0_BITS[np.maximum(np.abs(v) - 1, 0)] + tail, merged)
+
+        coef_bits = st.coef_bits[r] + size(new) - size(old)
+        trial = basis[i]
+        trial *= (new - old).astype(np.float32)[:, None]
+        trial += st.err[r]
+        fix_bits = _guard_fix_bits(trial, half_window, inv_gstep)
+        bits = _dct_block_bits(coef_bits, fix_bits)
+        keep = np.flatnonzero(bits < st.bits[r])
+        kept = r[keep]
+        st.err[kept] = trial[keep]
+        st.lev[kept, i[keep]] = new[keep]
+        st.coef_bits[kept], st.fix_bits[kept], st.bits[kept] = coef_bits[keep], fix_bits[keep], bits[keep]
+        next_nz[r] = np.where(st.lev[r, i] != 0, i, after)
+
+
+def _search_dct_levels(
+    target: np.ndarray,
+    coef: np.ndarray,
+    other_bits: np.ndarray,
+    q_dct_m: float,
+    q_step_m: float,
+    half_window: float,
+    t_mat: np.ndarray,
+    effort: int,
+) -> np.ndarray:
+    """Choose DCT levels by coded size for blocks of shape (n, b, b).
+
+    `target` is what the DCT should add to the base (metres, centre of the guard window), `coef` its
+    transform in units of the DCT step, and `other_bits` the size of the best other mode.  Returns
+    (n, b, b) int32 levels, zero for blocks where DCT_GUARD does not come close to `other_bits`.
+    """
+    n, b, _ = coef.shape
+    cells = b * b
+    ad_v, ad_u = _antidiag_order(b)
+    scale = np.float32(q_dct_m * 2.0 / b)
+    basis = (t_mat[ad_v][:, :, None] * t_mat[ad_u][:, None, :]).reshape(cells, cells) * scale
+    t_mat_t = t_mat.T.copy()
+    half = np.float32(half_window)
+    inv_gstep = np.float32(2.0 / q_step_m)
+    starts, passes = _DCT_SEARCH[effort]
+    levels = np.zeros((n, b, b), dtype=np.int32)
+
+    for lo in range(0, n, _DCT_SEARCH_CHUNK):
+        chunk = slice(lo, lo + _DCT_SEARCH_CHUNK)
+        tgt = target[chunk].reshape(-1, cells)
+        c_ad = coef[chunk][:, ad_v, ad_u]
+        c_abs = np.abs(c_ad)
+        rounded = np.rint(np.minimum(c_abs, MAX_SPARSE_MAG)).astype(np.int32)
+        limit = other_bits[chunk]
+        best = np.full(len(tgt), np.iinfo(np.int32).max, dtype=np.int32)
+        found: list[_DctState] = []
+        for dead_zone in starts:
+            lev = np.where((rounded == 1) & (c_abs < dead_zone), 0, rounded)
+            lev = np.where(c_ad < 0, -lev, lev).astype(np.int16)
+            pos = np.flatnonzero(lev)
+            coef_bits = _sparse_row_bits(pos, np.abs(lev.reshape(-1)[pos]).astype(np.int32), lev.shape)
+            blk = np.flatnonzero((coef_bits > 0) & (coef_bits + 3 < 1.35 * limit))
+            scaled = np.zeros((blk.size, b, b), dtype=np.float32)
+            scaled[:, ad_v, ad_u] = lev[blk] * scale
+            half_done = np.einsum("ij,njk->nik", t_mat_t, scaled)
+            err = np.einsum("nik,kl->nil", half_done, t_mat).reshape(-1, cells) - tgt[blk]
+            fix_bits = _guard_fix_bits(err, half, inv_gstep)
+            st = _DctState(blk, lev[blk], err, coef_bits[blk], fix_bits, _dct_block_bits(coef_bits[blk], fix_bits))
+            st = st.take(np.flatnonzero(st.bits < 1.35 * limit[blk]))
+            _sweep_dct_levels(st, st.lev != 0, st.lev < 0, basis, half, inv_gstep)
+            best[st.block] = np.minimum(best[st.block], st.bits)
+            found.append(st)
+        for st in found:
+            st = st.take(np.flatnonzero(st.bits == best[st.block]))
+            best[st.block] = -1  # equal results: the first one wins
+            st = st.take(np.flatnonzero(st.bits < 1.15 * limit[st.block]))
+            c_blk = c_ad[st.block]
+            for step in passes:
+                if step == "+":
+                    _sweep_dct_levels(st, np.abs(c_blk) > 0.25, c_blk > 0, basis, half, inv_gstep)
+                else:
+                    _sweep_dct_levels(st, st.lev != 0, st.lev < 0, basis, half, inv_gstep)
+            levels[(lo + st.block)[:, None], ad_v, ad_u] = st.lev
+    return levels
+
+
 def encode_hae_grid(
     hae_m: np.ndarray,
     lat_south_e7: int,
@@ -1594,6 +1769,7 @@ def encode_hae_grid(
     base_meta: dict[str, int] | None = None,
     base_q: np.ndarray | None = None,
     q_dct_mm: int = 0,
+    dct_effort: int = 1,
     source_model: int = SRC_UNKNOWN,
     geoid_model: int = GEOID_UNKNOWN,
     source_version: int = 0,
@@ -1619,6 +1795,8 @@ def encode_hae_grid(
         raise ValueError(f"q_step_mm must be in [1, 1000000], got {q_step_mm}")
     if q_dct_mm < 0 or q_dct_mm > 1_000_000:
         raise ValueError(f"q_dct_mm must be in [0, 1000000], got {q_dct_mm}")
+    if dct_effort not in range(MAX_DCT_EFFORT + 1):
+        raise ValueError(f"dct_effort must be in [0, {MAX_DCT_EFFORT}], got {dct_effort}")
     if span_e7 < 1 or span_e7 > 1_800_000_000:
         raise ValueError(f"span_e7 out of range: {span_e7}")
     if lat_south_e7 < -900_000_000 or lat_south_e7 + span_e7 > 900_000_000:
@@ -1808,7 +1986,14 @@ def encode_hae_grid(
             # 2-step einsum avoids macOS Accelerate float32 matmul spurious FPE warnings.
             tmp_f = np.einsum("ij,njk->nik", t_mat, dblk)
             coef = np.einsum("nik,lk->nil", tmp_f, t_mat) * f32(fwd_scale)
-            qc_all = np.rint(coef.astype(np.float64) / q_dct_m).astype(np.int32)
+            coef_f64 = coef.astype(np.float64) / q_dct_m
+            if dct_effort == 0:
+                qc_all = np.rint(coef_f64).astype(np.int32)
+            else:
+                qc_all = _search_dct_levels(
+                    dblk, coef_f64.astype(np.float32), best_bits[dct_cands], q_dct_m, q_step_m,
+                    0.5 * (hi_g - lo_g), t_mat, dct_effort,
+                )
             tmp_i = np.einsum("ij,njk->nik", t_mat_t, qc_all.astype(np.float32) * inv_scale_f32)
             add_all = np.einsum("nik,kl->nil", tmp_i, t_mat)
 
@@ -2414,7 +2599,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--block-size", type=int, default=30, help="Block size B in [1, 30] dividing grid dimensions (default: 30)")
     ap.add_argument("--sub-stride", type=int, default=4, help="Blocks per checkpoint in [1, 255] (default: 4)")
     ap.add_argument("--base-tile", type=Path, default=None, help="Standalone 300 m TAWS .mgt tile for pyramid residual encoding")
-    ap.add_argument("--q-dct-m", type=float, default=None, help="DCT quantization step in metres (default: 1.5*quant_m when --base-tile/--enable-dct)")
+    ap.add_argument("--q-dct-m", type=float, default=None, help="DCT quantization step in metres (default with --base-tile/--enable-dct: 1.1*quant_m, or 1.5*quant_m at --dct-effort 0)")
+    ap.add_argument(
+        "--dct-effort", type=int, choices=range(MAX_DCT_EFFORT + 1), default=1,
+        help="Bit-cost search for DCT blocks: 0 = round every coefficient to nearest, 1 = one search pass (default), "
+        "2 = several starts and passes, smallest tiles but up to about 6x slower than 0; decoders need no change",
+    )
     ap.add_argument("--enable-dct", action="store_true", help="Allow DCT_GUARD mode on standalone tiles")
     ap.add_argument("--dted-lon-thin", action="store_true", help="Apply conservative DTED-L2 area-max longitude thinning at >=50 deg latitude")
     bmax_grp = ap.add_mutually_exclusive_group()
@@ -2551,7 +2741,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.q_dct_m is not None:
         q_dct_mm = int(round(args.q_dct_m * 1000.0))
     elif (base_meta is not None or args.enable_dct) and args.block_size in (15, 30):
-        q_dct_mm = int(round(args.quant_m * 1500.0))  # 3.0 m for q=2 m, 12.0 m for q=8 m
+        q_dct_mm = default_q_dct_mm(q_step_mm, args.dct_effort)
     else:
         q_dct_mm = 0
 
@@ -2580,6 +2770,7 @@ def main(argv: list[str] | None = None) -> int:
         base_meta=base_meta,
         base_q=base_q,
         q_dct_mm=q_dct_mm,
+        dct_effort=args.dct_effort,
         source_model=source_model_id,
         geoid_model=geoid_model_id,
         source_version=source_version,

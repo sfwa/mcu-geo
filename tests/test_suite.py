@@ -1062,7 +1062,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
     # Build matching 360x360 300m base where [0.2..0.3N, 0.3..0.4E] holds area-max of fine_01
     coarse_base = np.full((360, 360), 400.0, dtype=np.float64)
     coarse_base[72:108, 108:144] = et.area_max_pool(fine_01, 10)
-    for q_mm, q_dct_mm in ((2000, 3000), (8000, 12000)):
+    for q_mm in (2000, 8000):
         b_blob, _, _ = et.encode_hae_grid(
             coarse_base, 340_000_000, -1_200_000_000, 10_000_000,
             q_step_mm=q_mm, block_size=30, include_bmax=True, max_pooled=True,
@@ -1071,7 +1071,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         r_blob, r_rec, r_st = et.encode_hae_grid(
             fine_01, 347_000_000, -1_197_000_000, 1_000_000,
             q_step_mm=q_mm, block_size=30, include_bmax=False,
-            base_meta=bm, base_q=bq, q_dct_mm=q_dct_mm,
+            base_meta=bm, base_q=bq, q_dct_mm=et.default_q_dct_mm(q_mm),
         )
         assert r_st.n_dct_guard > 0 or r_st.n_const > 0, f"Expected DCT/SKIP blocks in residual: {r_st}"
         et.verify_with_c_decoder(r_blob, r_rec, fine_01, "ceil", q_mm, base_blob=b_blob)
@@ -1091,6 +1091,52 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             assert libs[0].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh0), la, lo, ctypes.byref(f0))
             assert libs[1].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh1), la, lo, ctypes.byref(f1))
             assert f0.value == f1.value
+
+    # 2b. DCT bit-cost search.  The size model must equal the real coder, the state after a sweep must
+    #     equal a fresh evaluation of its levels, and more effort must give smaller tiles that decode
+    #     within the guarantee (B=30/15, ceil/nearest, residual/standalone).
+    lev = np.zeros((60, 225), dtype=np.int32)
+    for i, row in enumerate(lev):
+        at = rng.choice(225, size=i, replace=False)
+        row[at] = rng.choice([-1, 1], size=i) * np.minimum(2.0 ** rng.uniform(0.0, 12.5, size=i), 4095.0).astype(np.int32)
+    pos = np.flatnonzero(lev)
+    bits = et._sparse_row_bits(pos, np.abs(lev.reshape(-1)[pos]), lev.shape)
+    assert bits.tolist() == [et._sparse_encode_stream(row)[0] for row in lev]
+
+    def dct_state(lev_i16, want):  # want: surface to approximate, relative to the window centre
+        err = np.einsum("ij,jk->ik", lev_i16.astype(np.float32), basis) - want
+        nz = np.flatnonzero(lev_i16)
+        c_bits = et._sparse_row_bits(nz, np.abs(lev_i16.reshape(-1)[nz]).astype(np.int32), lev_i16.shape)
+        f_bits = et._guard_fix_bits(err, 3.99, 0.25)
+        return et._DctState(np.arange(len(err)), lev_i16.copy(), err, c_bits, f_bits, et._dct_block_bits(c_bits, f_bits))
+
+    t15 = et._build_dct_basis_f32(15)
+    ad_v, ad_u = et._antidiag_order(15)
+    basis = (t15[ad_v][:, :, None] * t15[ad_u][:, None, :]).reshape(225, 225) * np.float32(8.8 * 2.0 / 15.0)
+    coef = (rng.normal(size=(50, 225)) * 6.0 * np.exp(-np.arange(225) / 40.0)).astype(np.float32)
+    want = np.einsum("ij,jk->ik", coef, basis) + rng.normal(0.0, 1.5, size=(50, 225)).astype(np.float32)
+    st = dct_state(np.rint(coef).astype(np.int16), want)
+    for cand, grow in ((None, False), (np.abs(coef) > 0.25, True), (None, False)):
+        before = st.bits.copy()
+        away = coef > 0 if grow else st.lev < 0
+        et._sweep_dct_levels(st, st.lev != 0 if cand is None else cand, away, basis, 3.99, 0.25)
+        ref = dct_state(st.lev, want)
+        assert np.array_equal(st.coef_bits, ref.coef_bits) and np.array_equal(st.bits, et._dct_block_bits(st.coef_bits, st.fix_bits))
+        assert np.allclose(st.err, ref.err, atol=2e-3)
+        assert np.all(st.bits <= before) and st.bits.sum() < before.sum()
+
+    for b, qmode, residual in ((30, "ceil", True), (15, "nearest", True), (30, "nearest", False), (15, "ceil", False)):
+        sizes = []
+        for effort in range(et.MAX_DCT_EFFORT + 1):
+            blob, rec, st_e = et.encode_hae_grid(
+                fine_01, 347_000_000, -1_197_000_000, 1_000_000, q_step_mm=8000, quant_mode=qmode, block_size=b,
+                include_bmax=not residual, base_meta=bm if residual else None, base_q=bq if residual else None,
+                q_dct_mm=et.default_q_dct_mm(8000), dct_effort=effort,
+            )
+            assert st_e.n_dct_guard > 0, f"No DCT blocks at effort {effort}: {st_e}"
+            sizes.append(len(blob))
+        assert sizes[2] < sizes[1] < sizes[0], f"B={b} {qmode}: search did not shrink the tile {sizes}"
+        et.verify_with_c_decoder(blob, rec, fine_01, qmode, 8000, base_blob=b_blob if residual else None)
 
     # 3. End-to-end HGT datum, convert-each-post-before-max, void policy, filename coords, and water-mask tests
     #    Build a steep synthetic EGM96 PGM geoid (+20 m/deg gradient) so convert-after-max would fail!
