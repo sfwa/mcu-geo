@@ -1,5 +1,5 @@
 /*
- * EGM2008 ultra-tiny evaluator: 15 deg x 15 deg uint8 bilinear grid (~650 B total).
+ * EGM2008 ultra-tiny evaluator: 15 deg x 15 deg uint8 bilinear grid (~0.7 KiB total).
  * Zero trigonometry, zero square root, zero libm calls.  MIT licence.
  */
 #include "mcu_geo_internal.h"
@@ -8,19 +8,27 @@
 /* @implements REQ-EGM-LLR-001 */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg)
 {
-    float lat = mcu_geo_clamp_lat(lat_deg, 90.0f);
     float lon = mcu_geo_wrap_lon_360(lon_deg);
 
+    /* Rows run from the north pole (0) to the south pole (row_max).  180 * (row_max / 180) rounds
+     * above row_max, so clamp the row position instead of the latitude: both poles are exact. */
     unsigned row_max = EGM2008_TINY_ROWS - 1U;
-    float down = (90.0f - lat) * ((float)row_max / 180.0f);
+    float down = (90.0f - lat_deg) * ((float)row_max / 180.0f);
+    if (down < 0.0f) {
+        down = 0.0f;
+    }
+    if (down > (float)row_max) {
+        down = (float)row_max;
+    }
     float across = lon * ((float)EGM2008_TINY_COLS / 360.0f);
 
-    unsigned r = (unsigned)down;
-    float v = down - (float)r;
-    if (r >= row_max) {
-        r = EGM2008_TINY_ROWS - 2U;
-        v = 1.0f;
+    /* The last cell also takes the south pole and NaN, which v carries into the result. */
+    float row = (float)row_max - 1.0f;
+    if (down < row) {
+        row = down;
     }
+    unsigned r = (unsigned)row;
+    float v = down - (float)r;
 
     unsigned c = (unsigned)across;
     float u = across - (float)c;

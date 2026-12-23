@@ -90,6 +90,10 @@ def find_arm_clang(tmp: Path) -> str | None:
     return cand if res.returncode == 0 else None
 
 
+# GCC leaves float-to-integer overflow out of its undefined group.
+SANITIZE = "-fsanitize=address,undefined,float-cast-overflow"
+
+
 def run_host_tests(tmp: Path, cc: str) -> None:
     san_env = {
         "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1",
@@ -103,23 +107,23 @@ def run_host_tests(tmp: Path, cc: str) -> None:
         ("host-no-libm-wmm-lut", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_WMM_NORM_LUT=1"], [], {}),
         (
             "host-asan-ubsan",
-            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
-            ["-fsanitize=address,undefined"],
+            ["-O1", "-g", SANITIZE, "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
+            [SANITIZE],
             san_env,
         ),
         (
             "host-asan-ubsan-fast-le",
             [
-                "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                "-O1", "-g", SANITIZE, "-fno-sanitize-recover=all",
                 "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_FAST_UNALIGNED_LE=1",
             ],
-            ["-fsanitize=address,undefined"],
+            [SANITIZE],
             san_env,
         ),
         (
             "host-asan-ubsan-libm",
-            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=0"],
-            ["-fsanitize=address,undefined", "-lm"],
+            ["-O1", "-g", SANITIZE, "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=0"],
+            [SANITIZE, "-lm"],
             san_env,
         ),
     ]
@@ -234,6 +238,119 @@ def run_wgs84_accuracy_tests(tmp: Path, cc: str) -> None:
             assert got <= limit, f"WGS84 {cfg} {name}: worst 3-D error {got} mm exceeds {limit} mm"
         report = ", ".join(f"{n} {w:.2f}" for n, w in zip(names, worst))
         print(f"[PASS] {cc} wgs84-{cfg:18s}: worst 3-D error in mm over 300,000 points: {report}")
+
+
+WGS84_GEODESIC_C = r"""
+#include "mcu_geo.h"
+#include <math.h>
+#include <stdio.h>
+
+static const double pi = 3.14159265358979323846, a = 6378137.0, f = 1.0 / 298.257223563;
+
+/* Vincenty (1975) inverse in binary64, converged: distance in metres, azimuth and arc in radians. */
+static void inverse(double lat1, double lat2, double dlon, double *dist, double *azi, double *arc)
+{
+    const double u1 = atan2((1.0 - f) * sin(lat1), cos(lat1)), u2 = atan2((1.0 - f) * sin(lat2), cos(lat2));
+    const double s1 = sin(u1), c1 = cos(u1), s2 = sin(u2), c2 = cos(u2), ep2 = 1.0 / ((1.0 - f) * (1.0 - f)) - 1.0;
+    double lam = dlon, x = 0.0, y = 0.0, ss = 0.0, cs = 1.0, ca2 = 1.0, c2m = 0.0;
+    for (int i = 0; i < 40; ++i) {
+        y = c2 * sin(lam);
+        x = c1 * s2 - s1 * c2 * cos(lam);
+        ss = sqrt(x * x + y * y);
+        cs = s1 * s2 + c1 * c2 * cos(lam);
+        *arc = atan2(ss, cs);
+        const double sa = c1 * y / ss;
+        ca2 = 1.0 - sa * sa;
+        c2m = (ca2 > 1e-15) ? cs - 2.0 * s1 * s2 / ca2 : 0.0;
+        const double cc = f / 16.0 * ca2 * (4.0 + f * (4.0 - 3.0 * ca2));
+        lam = dlon + (1.0 - cc) * f * sa * (*arc + cc * ss * (c2m + cc * cs * (2.0 * c2m * c2m - 1.0)));
+    }
+    const double w = ca2 * ep2, aa = 1.0 + w / 16384.0 * (4096.0 + w * (-768.0 + w * (320.0 - 175.0 * w)));
+    const double bb = w / 1024.0 * (256.0 + w * (-128.0 + w * (74.0 - 47.0 * w)));
+    *azi = atan2(y, x);
+    *dist = a * (1.0 - f) * aa * (*arc - bb * ss * (c2m + bb / 4.0 * (cs * (2.0 * c2m * c2m - 1.0) -
+            bb / 6.0 * c2m * (4.0 * ss * ss - 3.0) * (4.0 * c2m * c2m - 3.0))));
+}
+
+static uint64_t rng = 88172645463325252ULL;
+
+static double uniform(double lo, double hi)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return lo + (hi - lo) * (double)(rng >> 11) / 9007199254740992.0;
+}
+
+static void worse(double *worst, double e)
+{
+    *worst = (fabs(e) > *worst) ? fabs(e) : *worst;
+}
+
+int main(void)
+{
+    const double e7 = pi / 180.0e7;
+    double worst[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (long i = 0; i < 200000; ++i) {
+        /* A start point, every 64th on a pole, and a leg of 1 to 50 or 50 to 18,000 km. */
+        const double lat = (i % 64 == 0) ? copysign(0.5 * pi, uniform(-1.0, 1.0)) : asin(uniform(-1.0, 1.0));
+        const double arc = ((i % 2 == 0) ? uniform(1.0, 50.0) : uniform(50.0, 18000.0)) / 6371.0;
+        const double brg = uniform(0.0, 2.0 * pi), lon = uniform(-pi, pi);
+        const double z2 = sin(lat) * cos(arc) + cos(lat) * sin(arc) * cos(brg);
+        const double dl = atan2(sin(brg) * sin(arc), cos(lat) * cos(arc) - sin(lat) * sin(arc) * cos(brg));
+        const int32_t lat1 = (int32_t)lrint(lat / e7), lon1 = (int32_t)lrint(lon / e7);
+        const int32_t lat2 = (int32_t)lrint(asin(fmax(-1.0, fmin(1.0, z2))) / e7);
+        const int32_t lon2 = (int32_t)lrint(remainder(lon + dl, 2.0 * pi) / e7);
+        double dist, azi, sigma, dist2, azi2;
+        inverse(lat1 * e7, lat2 * e7, remainder(((double)lon2 - lon1) * e7, 2.0 * pi), &dist, &azi, &sigma);
+        float b = -1.0f;
+        const float d = mcu_geo_wgs84_distance_bearing_e7(lat1, lon1, lat2, lon2, &b);
+        if (!(b >= 0.0f && b < 360.0f)) {
+            return 1;
+        }
+        worse(&worst[(dist < 1.0e7) ? 0 : 1], remainder((double)b - azi * 180.0 / pi, 360.0));
+        worse(&worst[(dist < 5.0e4) ? 2 : (dist < 1.0e7) ? 3 : 4], (double)d - dist);
+
+        /* The direct problem for the same leg, judged by the inverse from the start to its result. */
+        const float b_in = (float)(azi * 180.0 / pi), d_in = (float)dist;
+        int32_t lat3, lon3;
+        mcu_geo_wgs84_destination_e7(lat1, lon1, b_in, d_in, &lat3, &lon3);
+        inverse(lat1 * e7, lat3 * e7, remainder(((double)lon3 - lon1) * e7, 2.0 * pi), &dist2, &azi2, &sigma);
+        worse(&worst[(dist < 5.0e4) ? 5 : 6],
+              hypot(dist2 - (double)d_in, a * sin(sigma) * remainder(azi2 - (double)b_in * pi / 180.0, 2.0 * pi)));
+    }
+    for (int k = 0; k < 7; ++k) {
+        printf("%.7f ", worst[k]);
+    }
+    return 0;
+}
+"""
+
+
+def run_wgs84_geodesic_tests(tmp: Path, cc: str) -> None:
+    """Check distance, initial bearing and destination against binary64 Vincenty at the REQ-WGS-LLR-012 limits."""
+    src = tmp / "wgs84_geodesic.c"
+    src.write_text(WGS84_GEODESIC_C, encoding="ascii")
+    limits = (
+        ("bearing to 10,000 km", 5e-4, "deg"), ("to 18,000 km", 0.02, "deg"),
+        ("distance to 50 km", 0.02, "m"), ("to 10,000 km", 20.0, "m"), ("to 18,000 km", 250.0, "m"),
+        ("destination to 50 km", 0.1, "m"), ("to 18,000 km", 10.0, "m"),
+    )
+    for cfg, flags in (
+        ("libm", ["-DMCU_GEO_NO_LIBM=0"]),
+        ("no-libm", ["-DMCU_GEO_NO_LIBM=1"]),
+        ("no-libm-soft-sqrt", ["-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"]),
+    ):
+        exe = tmp / f"wgs84_geodesic_{cfg}"
+        subprocess.check_call(
+            [cc] + STRICT_FLAGS + ["-O2"] + flags + [str(src), str(ROOT / "src" / "wgs84.c"), "-lm", "-o", str(exe)]
+        )
+        worst = [float(v) for v in subprocess.check_output([str(exe)], text=True).split()]
+        assert len(worst) == len(limits), f"WGS84 {cfg}: bearing outside [0, 360) deg"
+        for got, (name, limit, unit) in zip(worst, limits):
+            assert got <= limit, f"WGS84 {cfg} {name}: worst error {got} {unit} exceeds {limit} {unit}"
+        report = ", ".join(f"{name} {got:.3g} {unit}" for got, (name, _, unit) in zip(worst, limits))
+        print(f"[PASS] {cc} geodesic-{cfg:15s}: worst error over 200,000 legs: {report}")
 
 
 def _check_no_libm_syms(archive: Path) -> None:
@@ -1694,6 +1811,7 @@ def main() -> int:
         if not args.arm_only:
             run_host_tests(tmp, args.cc)
             run_wgs84_accuracy_tests(tmp, args.cc)
+            run_wgs84_geodesic_tests(tmp, args.cc)
             run_makefile_tests(tmp, args.cc)
             run_generator_tests(tmp, args.cc, require=args.require_generator_tests)
             run_terrain_encoder_tests(tmp, args.cc, require=args.require_generator_tests)
