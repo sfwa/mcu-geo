@@ -69,7 +69,7 @@ config MCU_GEO_MOD_EGM2008_DCT32
     bool "EGM2008 5 arcmin DCT-32 evaluator (src/egm2008_dct32.c)"
     default y
     help
-      Includes the ~162 KiB compressed 5 arcmin EGM2008 geoid table when linked.
+      Includes the ~145 KiB compressed 5 arcmin EGM2008 geoid table when linked.
 
 config MCU_GEO_MOD_TERRAIN
     bool "MGT1 compressed WGS84 HAE terrain decoder (src/terrain.c)"

@@ -2582,6 +2582,7 @@ bool mcu_geo_terrain_decode_tile(const mcu_geo_terrain_t *tile, int16_t *out_q)
 /* Coverage-only hooks to exercise retained defensive guards on private/internal helpers. */
 float mcu_geo_test_wrap_lon_360_large(float lon_deg);
 uint32_t mcu_geo_test_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k);
+unsigned mcu_geo_test_sparse_entry(uint32_t raw, unsigned *step, float *val);
 uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den,
                                           uint32_t limit);
 bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
@@ -2601,6 +2602,12 @@ float mcu_geo_test_wrap_lon_360_large(float lon_deg)
 uint32_t mcu_geo_test_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     return mcu_geo_read_urice(buf, pos, k);
+}
+
+/* @implements REQ-TER-LLR-014 */
+unsigned mcu_geo_test_sparse_entry(uint32_t raw, unsigned *step, float *val)
+{
+    return mcu_geo_sparse_entry(raw, step, val);
 }
 
 /* @implements REQ-TER-LLR-014 */

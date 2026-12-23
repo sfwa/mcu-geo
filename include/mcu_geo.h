@@ -151,16 +151,16 @@ bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, flo
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  */
 
-/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~764 B total; zero trig, zero sqrt). */
+/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~692 B total; zero trig, zero sqrt). */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg);
 
-/* Bit-packed geodetic spherical harmonics (L=106, M=83, q=0.0625 m; ~2.4 KiB total). */
+/* Sparse geodetic spherical harmonics (L=70, M=47; ~1.8 KiB total, ~1.7 m RMS). */
 float mcu_geo_egm2008_sh(float lat_deg, float lon_deg);
 
-/* Random-access 15x15 2D-DCT tiles on a 30' grid (q=4.0 m; ~15 KiB total, ~0.53 m RMS). */
+/* Random-access 15x15 2D-DCT tiles on a 30' grid (q=3.15 m; ~13.3 KiB total, ~0.53 m RMS). */
 float mcu_geo_egm2008_dct15(float lat_deg, float lon_deg);
 
-/* Random-access 32x32 2D-DCT tiles on a 5' grid (q=1.5 m; ~170 KiB total, ~0.11 m RMS). */
+/* Random-access 32x32 2D-DCT tiles on a 5' grid (q=1.2 m; ~146 KiB total, ~0.11 m RMS). */
 float mcu_geo_egm2008_dct32(float lat_deg, float lon_deg);
 
 /* ---- Compressed WGS84 HAE terrain elevation tiles (MGT1 format) -------------------------- */

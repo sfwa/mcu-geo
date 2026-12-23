@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover (non-POSIX)
     fcntl = None  # type: ignore[assignment]
 
 import numpy as np
-from scipy.fft import dctn
+from scipy.fft import dctn, idctn
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "src" / "data"
@@ -763,91 +763,6 @@ def compute_sht_egm2008(g5: np.ndarray, L_max: int = 100):
     return C, S
 
 
-def generate_egm2008_sh(g5: np.ndarray, q: float = 0.0625) -> tuple[str, str]:
-    validate_f32_positive(q, "egm2008_sh_data.h q")
-    C, S = compute_sht_egm2008(g5, L_max=110)
-    widths = []
-    L_eff = 0
-    for n in range(C.shape[0]):
-        vals = np.concatenate([C[n, : n + 1], S[n, 1 : n + 1]])
-        with np.errstate(over="ignore", invalid="ignore"):
-            qf = np.rint(vals / q)
-        if not np.all(np.isfinite(qf)) or float(np.max(np.abs(qf))) > 2047.0:
-            raise ValueError(f"egm2008_sh_data.h: degree {n} exceeds signed 12-bit paired-read range for q={q}")
-        qi = qf.astype(np.int64)
-        mse_q = float(np.sum((qi * q - vals) ** 2))
-        mse_0 = float(np.sum(vals ** 2))
-        if mse_q < mse_0 and np.any(qi != 0):
-            b = bits_needed_signed(qi)
-            if b > 12:
-                raise ValueError(f"egm2008_sh_data.h: degree {n} requires {b} bits (> 12 paired-peek max)")
-            widths.append(b)
-            L_eff = n
-        else:
-            widths.append(0)
-    widths = widths[: L_eff + 1]
-
-    n_end = []
-    M_eff = 0
-    for m in range(L_eff + 1):
-        last_n = -1
-        for n in range(m, L_eff + 1):
-            if widths[n] > 0:
-                cq = int(round(C[n, m] / q))
-                sq = int(round(S[n, m] / q)) if m > 0 else 0
-                if cq != 0 or sq != 0:
-                    last_n = n
-        if last_n >= m:
-            n_end.append(last_n)
-            M_eff = m
-        else:
-            n_end.append(0)
-    if not (n_end and n_end[0] >= 0 and all(0 <= x <= 255 for x in n_end)):
-        raise ValueError(f"egm2008_sh_data.h: invalid per-order end table (L_eff={L_eff})")
-    n_end = n_end[: M_eff + 1]
-
-    bw = BitWriter()
-    steps = 0
-    for m in range(M_eff + 1):
-        if n_end[m] < m:
-            continue
-        for n in range(m, n_end[m] + 1):
-            steps += 1
-            w = widths[n]
-            if w > 0:
-                bw.push_sbits(int(round(C[n, m] / q)), w)
-                if m > 0:
-                    bw.push_sbits(int(round(S[n, m] / q)), w)
-
-    words = bw.to_u32_words_padded(guard_words=1)
-    w_nib = []
-    for i in range(0, len(widths), 2):
-        lo = widths[i]
-        hi = widths[i + 1] if i + 1 < len(widths) else 0
-        w_nib.append((hi << 4) | lo)
-
-    body = (
-        f"#define EGM2008_SH_LMAX {L_eff}U\n"
-        f"#define EGM2008_SH_MMAX {M_eff}U\n"
-        f"#define EGM2008_SH_Q    ({q:.9e}f)\n\n"
-        f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word), {steps} steps. */\n"
-        f"static const uint32_t egm2008_sh_data[{len(words)}] = {{\n{fmt_u32_array(words, 8)}\n}};\n\n"
-        f"static const uint8_t egm2008_sh_widths[{len(w_nib)}] = {{\n{fmt_c_array(w_nib, 16, hex_fmt=True)}\n}};\n\n"
-        f"static const uint8_t egm2008_sh_end[{len(n_end)}] = {{\n{fmt_c_array(n_end, 16)}\n}};\n"
-    )
-    content = render_header(
-        "MCU_GEO_EGM2008_SH_DATA_H",
-        f"EGM2008 bit-packed geodetic spherical harmonics (L={L_eff}, M={M_eff}, q={q} m).",
-        body,
-    )
-    print(
-        f"  egm2008_sh_data.h (L={L_eff}, M={M_eff}, {steps} steps): "
-        f"{len(words) * 4} B payload (+1 guard u32) + {len(w_nib)} B widths + {len(n_end)} B end = "
-        f"{len(words) * 4 + len(w_nib) + len(n_end)} B"
-    )
-    return "egm2008_sh_data.h", content
-
-
 def _ueg0_bit_len(uval: int) -> int:
     if uval < 0:
         raise ValueError(f"Unsigned Exp-Golomb-0 value must be >= 0, got {uval}")
@@ -870,6 +785,102 @@ def _nz_magsign_bit_len(sval: int) -> int:
     return _ueg0_bit_len(abs(sval) - 1) + 1
 
 
+def rdo_sparse_levels(x: np.ndarray, lam: float) -> np.ndarray:
+    """Rate-distortion-optimal integer levels for coefficients x (in units of q, in scan order).
+
+    Minimizes sum((x - v)^2) + lam * bits(v) exactly by dynamic programming over the last nonzero
+    position, where each nonzero level costs one sparse entry: Exp-Golomb-0 zero run, Exp-Golomb-0
+    (|v| - 1) and a sign bit.  lam == 0 reduces to plain rounding.
+    """
+    a = np.abs(np.asarray(x, dtype=np.float64))
+    out = np.zeros(len(a), dtype=np.int64)
+    pos = np.flatnonzero(a > 0.5)
+    if len(pos) == 0:
+        return out
+    if lam == 0.0:
+        out[pos] = np.rint(a[pos]).astype(np.int64)
+        return np.where(x < 0.0, -out, out)
+
+    def cost_of(level: np.ndarray) -> np.ndarray:
+        bits = np.array([_nz_magsign_bit_len(int(v)) for v in level], dtype=np.float64)
+        return (a[pos] - level) ** 2 - a[pos] ** 2 + lam * bits
+
+    hi = np.maximum(np.rint(a[pos]), 1.0)
+    lo = np.maximum(hi - 1.0, 1.0)
+    c_hi, c_lo = cost_of(hi), cost_of(lo)
+    level = np.where(c_lo < c_hi, lo, hi).astype(np.int64)
+    own = np.minimum(c_lo, c_hi)
+    run_bits = np.full(len(a), np.inf)  # runs beyond the coder's prefix limit are never chosen
+    for r in range(min(len(a), 4095)):
+        run_bits[r] = lam * _ueg0_bit_len(r)
+
+    idx = np.concatenate([[-1], pos])  # state 0: no nonzero level so far
+    best = np.zeros(len(idx))
+    prev = np.zeros(len(idx), dtype=np.int64)
+    for t in range(1, len(idx)):
+        c = best[:t] + run_bits[idx[t] - idx[:t] - 1]
+        j = int(np.argmin(c))
+        prev[t] = j
+        best[t] = c[j] + own[t - 1]
+    t = int(np.argmin(best))
+    while t > 0:
+        out[idx[t]] = level[t - 1]
+        t = int(prev[t])
+    return np.where(x < 0.0, -out, out)
+
+
+def generate_egm2008_sh(
+    g5: np.ndarray, q: float = 0.04, n_max: int = 70, rdo_lambda: float = 0.18
+) -> tuple[str, str]:
+    validate_f32_positive(q, "egm2008_sh_data.h q")
+    C, S = compute_sht_egm2008(g5, L_max=n_max)
+
+    # Order-major (cos, sin) slots for n = m..n_max; the sine slots of m = 0 are structural zeros.
+    slots = np.array([v for m in range(n_max + 1) for n in range(m, n_max + 1)
+                      for v in (C[n, m], S[n, m] if m > 0 else 0.0)], dtype=np.float64)
+    if not np.all(np.isfinite(slots / q)) or float(np.max(np.abs(slots / q))) > 4095.0:
+        raise ValueError(f"egm2008_sh_data.h: coefficients exceed the sparse magnitude range for q={q}")
+    lev = rdo_sparse_levels(slots / q, rdo_lambda)
+    nz = np.flatnonzero(lev)
+    if len(nz) == 0:
+        raise ValueError(f"egm2008_sh_data.h: no nonzero coefficient for q={q}")
+
+    ends = np.cumsum([2 * (n_max - m + 1) for m in range(n_max + 1)])  # one past each order's slots
+    m_max = int(np.searchsorted(ends, nz[-1], side="right"))
+    bw = BitWriter()
+    max_entry_bits = 0
+    prev = -1
+    # The end marker is a level-1 entry in the first slot past order m_max.
+    for i, v in [(int(i), int(lev[i])) for i in nz] + [(int(ends[m_max]), 1)]:
+        start = len(bw)
+        bw.push_ueg0(i - prev - 1)
+        bw.push_nz_magsign(v)
+        max_entry_bits = max(max_entry_bits, len(bw) - start)
+        prev = i
+    if max_entry_bits > 32:
+        raise ValueError(f"egm2008_sh_data.h: {max_entry_bits}-bit entry exceeds the 32-bit peek for q={q}")
+
+    words = bw.to_u32_words_padded(guard_words=1)
+    body = (
+        f"#define EGM2008_SH_NMAX           {n_max}U\n"
+        f"#define EGM2008_SH_MMAX           {m_max}U\n"
+        f"#define EGM2008_SH_MAX_ENTRY_BITS {max_entry_bits}U\n"
+        f"#define EGM2008_SH_Q              ({q:.9e}f)\n\n"
+        f"/* {len(bw)} packed bits ({len(words) - 1} u32 words + 1 zero guard word), {len(nz)} nonzero coefficients. */\n"
+        f"static const uint32_t egm2008_sh_data[{len(words)}] = {{\n{fmt_u32_array(words, 8)}\n}};\n"
+    )
+    content = render_header(
+        "MCU_GEO_EGM2008_SH_DATA_H",
+        f"EGM2008 sparse geodetic spherical harmonics (N={n_max}, M={m_max}, q={q} m, RDO lambda={rdo_lambda}).",
+        body,
+    )
+    print(
+        f"  egm2008_sh_data.h (N={n_max}, M={m_max}, {len(nz)} nonzero): "
+        f"{len(words) * 4} B payload (+1 guard u32)"
+    )
+    return "egm2008_sh_data.h", content
+
+
 def generate_egm2008_dct(
     filename: str,
     guard: str,
@@ -883,6 +894,8 @@ def generate_egm2008_dct(
     npole_m: float,
     spole_m: float,
     dct_format: str = "sparse",
+    rdo_lambda: float = 0.0,
+    rdo_peak_m: float = float("inf"),
 ) -> tuple[str, str]:
     if dct_format not in ("dense", "sparse"):
         raise ValueError(f"{filename}: unsupported dct_format={dct_format!r} (expected 'dense' or 'sparse')")
@@ -914,6 +927,21 @@ def generate_egm2008_dct(
     if float(np.min(cq_f)) < -2147483648.0 or float(np.max(cq_f)) > 2147483647.0:
         raise ValueError(f"{filename}: quantized DCT coefficients exceed signed 32-bit range for q={q}")
     cq = cq_f.astype(np.int64)
+    if rdo_lambda > 0.0:
+        # Rate-distortion-optimal AC levels; back lambda off wherever a grid node of the tile would
+        # miss its height by more than rdo_peak_m.
+        lam = np.full((nt_r, nt_c), rdo_lambda)
+        todo = np.ones((nt_r, nt_c), dtype=bool)
+        for attempt in range(8):
+            for tr, tc in np.argwhere(todo):
+                cq[tr, tc, 1:] = rdo_sparse_levels(coeffs[tr, tc, sr_i[1:], sc_i[1:]] / q, float(lam[tr, tc]))
+            rec = np.zeros_like(coeffs)
+            rec[:, :, sr_i, sc_i] = cq * q
+            peak = np.max(np.abs(idctn(rec - coeffs, axes=(2, 3), norm="ortho")), axis=(2, 3))
+            todo = (peak > rdo_peak_m) & (lam > 0.0)
+            if not np.any(todo):
+                break
+            lam[todo] = lam[todo] * 0.5 if attempt < 6 else 0.0
 
     # Optimal Rice k for DC deltas (reset at each sub-row checkpoint)
     dc = cq[:, :, 0]
@@ -952,6 +980,13 @@ def generate_egm2008_dct(
                     ac_lnz[tr, tc] = len(nz)
                     ac_lens[tr, tc] = bits_ac
     k_ac = min(range(14), key=lambda k: int(np.sum((ac_lens >> k) + 1 + k)))
+    if max_entry_bits > 32:
+        raise ValueError(f"{filename}: {max_entry_bits}-bit sparse entry exceeds the 32-bit peek for q={q}")
+
+    # Table facts the evaluator specializes on: highest basis index used, lower-triangle occupancy.
+    used = np.flatnonzero(np.any(cq != 0, axis=(0, 1)))
+    n_basis = 1 + int(max(np.max(sr_i[used], initial=0), np.max(sc_i[used], initial=0)))
+    upper_tri = int(np.max(sr_i[used] + sc_i[used], initial=0) < B)
 
     bw = BitWriter()
     row_off: list[int] = []
@@ -1006,6 +1041,10 @@ def generate_egm2008_dct(
         f"#define {P}_FORMAT         {fmt_ver}U\n"
         f"{entry_bits_macro}"
         f"#define {P}_B              {B}U\n"
+        f"/* Highest basis index used by any coefficient, plus one. */\n"
+        f"#define {P}_N_BASIS        {n_basis}U\n"
+        f"/* 1 if every coefficient lies on an anti-diagonal below {P}_B. */\n"
+        f"#define {P}_UPPER_TRI_ONLY {upper_tri}\n"
         f"#define {P}_LAT_STEPS   {lat_steps}U\n"
         f"#define {P}_GRID_COLS   {sc}U\n"
         f"#define {P}_SUB_STRIDE  {sub_stride}U\n"
@@ -1045,8 +1084,11 @@ def main() -> None:
                     help="30' DCT15 lattice mode: direct 30' sampling or weighted least-squares fit")
     ap.add_argument("--dct-format", choices=("sparse", "dense"), default="sparse",
                     help="DCT AC bitstream encoding: v2 sparse gap+magnitude-sign (default) or v1 dense EG0")
-    ap.add_argument("--dct15-q", type=float, default=4.0)
-    ap.add_argument("--dct32-q", type=float, default=1.45)
+    ap.add_argument("--dct15-q", type=float, default=3.15, help="30' DCT15 quantization step in m (default 3.15)")
+    ap.add_argument("--dct32-q", type=float, default=1.2, help="5' DCT32 quantization step in m (default 1.2)")
+    ap.add_argument("--rdo", action=argparse.BooleanOptionalAction, default=True,
+                    help="Rate-distortion-optimized EGM2008 DCT coefficient levels (default on; "
+                         "--no-rdo rounds every coefficient to the nearest level)")
     args = ap.parse_args()
 
     validate_f32_positive(args.wmm_sweet_qm, "--wmm-sweet-qm")
@@ -1090,7 +1132,7 @@ def main() -> None:
 
     print("Generating EGM2008 tables...")
     staged.append(generate_egm2008_tiny(g5, mode=args.tiny_mode))
-    staged.append(generate_egm2008_sh(g5, q=0.0625))
+    staged.append(generate_egm2008_sh(g5))
 
     npole_m = float(g5[0, 0])
     spole_m = float(g5[2160, 0])
@@ -1111,6 +1153,7 @@ def main() -> None:
             dct15_desc,
             g30, lat_steps=360, B=15, q=args.dct15_q, sub_stride=8,
             npole_m=npole_m, spole_m=spole_m, dct_format=args.dct_format,
+            rdo_lambda=0.13 if args.rdo else 0.0, rdo_peak_m=3.0,
         )
     )
 
@@ -1126,6 +1169,7 @@ def main() -> None:
             f"EGM2008 32x32 2D-DCT on 5' grid (q={args.dct32_q} m).",
             g5_pad, lat_steps=2160, B=32, q=args.dct32_q, sub_stride=9,
             npole_m=npole_m, spole_m=spole_m, dct_format=args.dct_format,
+            rdo_lambda=0.11 if args.rdo else 0.0, rdo_peak_m=1.15,
         )
     )
 

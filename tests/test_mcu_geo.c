@@ -9,6 +9,7 @@
 #ifdef MCU_GEO_ENABLE_TEST_HOOKS
 extern float mcu_geo_test_wrap_lon_360_large(float lon_deg);
 extern uint32_t mcu_geo_test_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k);
+extern unsigned mcu_geo_test_sparse_entry(uint32_t raw, unsigned *step, float *val);
 extern uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den,
                                                  uint32_t limit);
 extern bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
@@ -362,11 +363,11 @@ static void test_egm2008_edge_cases(void)
     float lat_near_spole = test_u32_to_f32(0xc2b3ffffU);
     check_near("dct15 near-S-pole clamp", mcu_geo_egm2008_dct15(lat_near_spole, 0.0f), -30.1500f, 0.1f);
     check_near("dct32 near-S-pole clamp", mcu_geo_egm2008_dct32(lat_near_spole, 0.0f), -30.1500f, 0.1f);
-    /* dct15 tile (3, 28) has nonzero AC on lower-triangle anti-diagonals d >= 15 */
-    check_finite("dct15 d>=B tile (3,28)", mcu_geo_egm2008_dct15(63.75f, 213.75f));
-    /* dct32 tiles (27, 27) and (29, 27) exercise urice slow-path ubits (>32b) and inv==0 loop */
-    check_finite("dct32 urice slow ubits tile (27,27)", mcu_geo_egm2008_dct32(16.6667f, 73.3333f));
-    check_finite("dct32 urice inv==0 tile (29,27)", mcu_geo_egm2008_dct32(11.3333f, 73.3333f));
+    /* dct15 tile (9, 38) has nonzero AC on lower-triangle anti-diagonals d >= 15 */
+    check_near("dct15 d>=B tile (9,38)", mcu_geo_egm2008_dct15(18.75f, 288.75f), -28.194f, 2.0f);
+    /* dct32 tile (11, 126) starts a sub-row with a DC code longer than 32 bits */
+    check_near("dct32 urice slow ubits tile (11,126)",
+               mcu_geo_egm2008_dct32(59.3333f, 337.3333f), 61.146f, 0.5f);
 
 #ifdef MCU_GEO_ENABLE_TEST_HOOKS
     /* @verifies REQ-TER-LLR-014, REQ-CORE-LLR-006, REQ-CORE-LLR-010 [normal, robustness] (test_egm2008_edge_cases) */
@@ -537,6 +538,44 @@ static void bw_put_sparse_entry(test_bw_t *bw, uint32_t step, int32_t val)
     uint32_t neg = (val < 0) ? 1U : 0U;
     bw_put_ueg0(bw, mag);
     bw_put_bits(bw, neg, 1U);
+}
+
+/* @verifies REQ-CORE-HLR-002, REQ-CORE-LLR-012, REQ-TER-LLR-014 [normal, robustness] (test_sparse_entry) */
+static void test_sparse_entry(void)
+{
+#ifdef MCU_GEO_ENABLE_TEST_HOOKS
+    /* Shortest entries: run 0, |v| = 1, sign. */
+    unsigned step = 0U;
+    float val = 0.0f;
+    check_near("sparse +1 bits", (float)mcu_geo_test_sparse_entry(0x3U, &step, &val), 3.0f, 0.0f);
+    check_near("sparse +1 step", (float)step, 1.0f, 0.0f);
+    check_near("sparse +1 val", val, 1.0f, 0.0f);
+    check_near("sparse -1 bits", (float)mcu_geo_test_sparse_entry(0x7U, &step, &val), 3.0f, 0.0f);
+    check_near("sparse -1 val", val, -1.0f, 0.0f);
+
+    /* Round trip against the bit writer up to the longest entry that fits a 32-bit peek
+     * (z_run + z_mag = 14 gives 31 bits), with set bits after the entry that must not leak in. */
+    static const uint32_t mags[] = {1U, 2U, 3U, 4U, 7U, 8U, 21U, 64U, 127U, 128U, 200U, 1000U, 4095U,
+                                    8191U, 16383U};
+    const size_t n_mags = sizeof(mags) / sizeof(mags[0]);
+    for (size_t i = 0U; i < n_mags; ++i) {
+        for (size_t j = 0U; j < (2U * n_mags); ++j) {
+            uint32_t words[2];
+            test_bw_t bw;
+            int32_t v = ((j & 1U) != 0U) ? -(int32_t)mags[j / 2U] : (int32_t)mags[j / 2U];
+            bw_init(&bw, words, 2U);
+            bw_put_sparse_entry(&bw, mags[i], v);
+            uint32_t len = bw.bit_pos;
+            if (len <= 32U) {
+                bw_put_ones(&bw, 32U - (unsigned)len);
+                check_near("sparse bits", (float)mcu_geo_test_sparse_entry(words[0], &step, &val),
+                           (float)len, 0.0f);
+                check_near("sparse step", (float)step, (float)mags[i], 0.0f);
+                check_near("sparse val", val, (float)v, 0.0f);
+            }
+        }
+    }
+#endif
 }
 
 static uint32_t bw_words_with_guard(const test_bw_t *bw)
@@ -3653,6 +3692,7 @@ int main(int argc, char **argv)
         {"test_wgs84", test_wgs84},
         {"test_isa", test_isa},
         {"test_gnss_time", test_gnss_time},
+        {"test_sparse_entry", test_sparse_entry},
         {"test_terrain", test_terrain},
         {"test_terrain_validation_mcdc", test_terrain_validation_mcdc},
         {"test_terrain_coords_and_predictors", test_terrain_coords_and_predictors},
@@ -3700,6 +3740,7 @@ int main(void)
     test_wgs84();
     test_isa();
     test_gnss_time();
+    test_sparse_entry();
     test_terrain();
     test_terrain_validation_mcdc();
     test_terrain_coords_and_predictors();

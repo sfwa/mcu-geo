@@ -18,10 +18,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.fft import idctn
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -732,7 +732,6 @@ def write_compiled_table_helper(tmp: Path, data_dir: Path) -> Path:
     helper.write_text(f"""
 #include "mcu_geo_internal.h"
 #include "{data_dir / 'egm2008_sh_data.h'}"
-#include "{data_dir / 'egm2008_dct32_data.h'}"
 
 void bench_eval_tiny_grid(double *out) {{
     for (unsigned r = 0U; r < 13U; ++r) {{
@@ -752,113 +751,60 @@ void bench_eval_dct15_grid(double *out) {{
     }}
 }}
 
-void bench_decode_dct32_tiles(double *coeffs_out, double *poles_out) {{
-    const unsigned B = EGM2008_DCT32_B;
-    const unsigned nt_r = (EGM2008_DCT32_LAT_STEPS + B - 1U) / B;
-    const unsigned nt_c = EGM2008_DCT32_GRID_COLS / B;
-    const double q = (double)EGM2008_DCT32_SCALE_FINAL * ((double)B * 0.5);
-    poles_out[0] = (double)EGM2008_DCT32_NPOLE_M;
-    poles_out[1] = (double)EGM2008_DCT32_SPOLE_M;
-
-    for (unsigned tr = 0U; tr < nt_r; ++tr) {{
-        uint32_t pos = egm2008_dct32_row_off[tr];
-        int32_t dc = 0;
-        for (unsigned tc = 0U; tc < nt_c; ++tc) {{
-            if (tc % EGM2008_DCT32_SUB_STRIDE == 0U) {{
-                dc = 0;
+/* Largest |evaluator - reference| over n_rows full 1' rows starting at r0: out = (error, row, col). */
+void bench_sweep_rows(int dct32, unsigned r0, unsigned n_rows, const double *ref, double *out) {{
+    out[0] = -1.0;
+    for (unsigned r = 0U; r < n_rows; ++r) {{
+        float lat = (float)(90.0 - (double)(r0 + r) / 60.0);
+        for (unsigned c = 0U; c < 21600U; ++c) {{
+            float lon = (float)((double)c / 60.0);
+            float n = dct32 ? mcu_geo_egm2008_dct32(lat, lon) : mcu_geo_egm2008_dct15(lat, lon);
+            double err = (double)n - ref[(size_t)r * 21600U + c];
+            err = (err < 0.0) ? -err : err;
+            if (err > out[0]) {{
+                out[0] = err;
+                out[1] = (double)(r0 + r);
+                out[2] = (double)c;
             }}
-            dc += mcu_geo_read_rice(egm2008_dct32_bits, &pos, EGM2008_DCT32_K_DC);
-            double *tile = coeffs_out + ((size_t)(tr * nt_c + tc) * B * B);
-            for (unsigned i = 0U; i < B * B; ++i) {{
-                tile[i] = 0.0;
-            }}
-            tile[0] = (double)dc * q;
-            uint32_t ac_bits = mcu_geo_read_urice(egm2008_dct32_bits, &pos, EGM2008_DCT32_K_AC);
-            uint32_t end_pos = pos + ac_bits;
-#ifndef EGM2008_DCT32_FORMAT
-#define EGM2008_DCT32_FORMAT 1U
-#endif
-#if EGM2008_DCT32_FORMAT == 1U
-            for (unsigned d = 1U; d < 2U * B - 1U && pos < end_pos; ++d) {{
-                unsigned p0 = d < B ? 0U : d - (B - 1U);
-                unsigned p1 = d < B ? d : (B - 1U);
-                for (unsigned p = p0; p <= p1 && pos < end_pos; ++p) {{
-                    uint32_t ev = mcu_geo_peek25(egm2008_dct32_bits, pos);
-                    unsigned ez = mcu_geo_ctz32(ev);
-                    uint32_t erem = (ev >> (ez + 1U)) & ((1U << ez) - 1U);
-                    pos += 2U * ez + 1U;
-                    int32_t cv = mcu_geo_unzigzag(((1U << ez) | erem) - 1U);
-                    if (cv != 0) {{
-                        tile[p * B + (d - p)] = (double)cv * q;
-                    }}
-                }}
-            }}
-#elif EGM2008_DCT32_FORMAT == 2U
-            unsigned d = 0U, p1 = 0U, p = 0U;
-            while (pos < end_pos) {{
-                uint32_t w = mcu_geo_peek25(egm2008_dct32_bits, pos);
-                unsigned gz = mcu_geo_ctz32(w);
-                unsigned step = (1U << gz) | ((w >> (gz + 1U)) & ((1U << gz) - 1U));
-                pos += 2U * gz + 1U;
-                p += step;
-                while (p > p1) {{
-                    unsigned over = p - p1 - 1U;
-                    d++;
-                    if (d >= 2U * B - 1U) {{ pos = end_pos; break; }}
-                    unsigned p0 = (d < B) ? 0U : d - (B - 1U);
-                    p1 = (d < B) ? d : (B - 1U);
-                    p = p0 + over;
-                }}
-                if (pos >= end_pos) break;
-                uint32_t vw = mcu_geo_peek25(egm2008_dct32_bits, pos);
-                unsigned vz = mcu_geo_ctz32(vw);
-                uint32_t mag = (1U << vz) | ((vw >> (vz + 1U)) & ((1U << vz) - 1U));
-                uint32_t neg = (vw >> (2U * vz + 1U)) & 1U;
-                pos += 2U * vz + 2U;
-                int32_t cv = neg ? -(int32_t)mag : (int32_t)mag;
-                tile[p * B + (d - p)] = (double)cv * q;
-            }}
-#else
-#error "Unsupported EGM2008_DCT32_FORMAT"
-#endif
         }}
     }}
 }}
 
 void bench_get_sh_dims(int *dims_out) {{
-    dims_out[0] = (int)EGM2008_SH_LMAX;
+    dims_out[0] = (int)EGM2008_SH_NMAX;
     dims_out[1] = (int)EGM2008_SH_MMAX;
 }}
 
 void bench_decode_sh_coeffs(double *C_out, double *S_out, int *end_out) {{
-    const unsigned L = EGM2008_SH_LMAX;
-    const unsigned M = EGM2008_SH_MMAX;
-    const unsigned stride = L + 1U;
+    const unsigned stride = EGM2008_SH_NMAX + 1U;
     const double q = (double)EGM2008_SH_Q;
     for (unsigned i = 0U; i < stride * stride; ++i) {{
         C_out[i] = 0.0;
         S_out[i] = 0.0;
     }}
+    for (unsigned m = 0U; m <= EGM2008_SH_MMAX; ++m) {{
+        end_out[m] = (int)m - 1;
+    }}
     uint32_t pos = 0U;
-    for (unsigned m = 0U; m <= M; ++m) {{
-        unsigned n_end = (unsigned)egm2008_sh_end[m];
-        end_out[m] = (int)n_end;
-        if (n_end < m) {{
-            continue;
-        }}
-        for (unsigned n = m; n <= n_end; ++n) {{
-            unsigned w = (unsigned)((egm2008_sh_widths[n >> 1U] >> ((n & 1U) << 2U)) & 0x0fU);
-            if (w != 0U) {{
-                uint32_t v = mcu_geo_peek25(egm2008_sh_data, pos);
-                pos += w;
-                C_out[n * stride + m] = (double)mcu_geo_sext(v, w) * q;
-                if (m != 0U) {{
-                    uint32_t sv = mcu_geo_peek25(egm2008_sh_data, pos);
-                    pos += w;
-                    S_out[n * stride + m] = (double)mcu_geo_sext(sv, w) * q;
-                }}
+    uint32_t slot = 0xffffffffU;
+    uint32_t n_slots = 2U * (EGM2008_SH_NMAX + 1U);
+    unsigned m = 0U;
+    for (;;) {{
+        unsigned step;
+        float v;
+        pos += mcu_geo_sparse_entry(mcu_geo_peek32_aligned(egm2008_sh_data, pos), &step, &v);
+        slot += step;
+        while (slot >= n_slots) {{
+            if (m == EGM2008_SH_MMAX) {{
+                return;
             }}
+            slot -= n_slots;
+            n_slots -= 2U;
+            m += 1U;
         }}
+        unsigned n = m + (slot >> 1U);
+        ((slot & 1U) ? S_out : C_out)[n * stride + m] = (double)v * q;
+        end_out[m] = (int)n;
     }}
 }}
 """, encoding="ascii")
@@ -942,26 +888,24 @@ def sweep_compiled_egm_global_max(lib, mm, offset: float, scale: float) -> dict[
     _, cmax, la, lo = sweep_bilinear_global_max(tiny_grid, 900, mm, offset, scale, c_fns["egm2008_tiny"])
     out["egm2008_tiny"] = (cmax, (la, lo))
 
-    # 2. DCT15 (361 x 720 evaluated directly via compiled mcu_geo_egm2008_dct15)
-    d15_grid = np.empty((361, 720), dtype=np.float64)
-    lib.bench_eval_dct15_grid.argtypes = [f_ptr]
-    lib.bench_eval_dct15_grid(d15_grid.ctypes.data_as(f_ptr))
-    _, cmax, la, lo = sweep_bilinear_global_max(d15_grid, 30, mm, offset, scale, c_fns["egm2008_dct15"])
-    out["egm2008_dct15"] = (cmax, (la, lo))
+    # 2. DCT15 and DCT32 (compiled evaluators called at every node; ctypes releases the GIL)
+    d_ptr = ctypes.POINTER(ctypes.c_double)
+    lib.bench_sweep_rows.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint, d_ptr, d_ptr]
+    lib.bench_sweep_rows.restype = None
 
-    # 3. DCT32 (decoded directly from compiled egm2008_dct32_data.h bitstream + idctn + C-verified)
-    coeffs32 = np.empty((68, 135, 32, 32), dtype=np.float64)
-    poles32 = np.empty(2, dtype=np.float64)
-    lib.bench_decode_dct32_tiles.argtypes = [f_ptr, f_ptr]
-    lib.bench_decode_dct32_tiles(coeffs32.ctypes.data_as(f_ptr), poles32.ctypes.data_as(f_ptr))
-    r32 = idctn(coeffs32, axes=(2, 3), norm="ortho")
-    d32_grid = r32.transpose(0, 2, 1, 3).reshape(2176, 4320)[:2161, :].copy()
-    d32_grid[0, :] = poles32[0]
-    d32_grid[2160, :] = poles32[1]
-    _, cmax, la, lo = sweep_bilinear_global_max(d32_grid, 5, mm, offset, scale, c_fns["egm2008_dct32"])
-    out["egm2008_dct32"] = (cmax, (la, lo))
+    def sweep_stripe(job: tuple[int, int]) -> tuple[float, float, float]:
+        is_dct32, r0 = job
+        ref = offset + scale * np.asarray(mm[r0 : r0 + 48, :], dtype=np.float64)
+        res = np.empty(3, dtype=np.float64)
+        lib.bench_sweep_rows(is_dct32, r0, ref.shape[0], ref.ctypes.data_as(d_ptr), res.ctypes.data_as(d_ptr))
+        return float(res[0]), 90.0 - float(res[1]) / 60.0, float(res[2]) / 60.0
 
-    # 4. SH (decoded directly from compiled egm2008_sh_data.h bitstream + irfft + C-verified)
+    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+        for is_dct32, key in enumerate(("egm2008_dct15", "egm2008_dct32")):
+            cmax, la, lo = max(pool.map(sweep_stripe, [(is_dct32, r0) for r0 in range(0, 10801, 48)]))
+            out[key] = (cmax, (la, lo))
+
+    # 3. SH (decoded directly from compiled egm2008_sh_data.h bitstream + irfft + C-verified)
     dims = np.empty(2, dtype=np.int32)
     i_ptr = ctypes.POINTER(ctypes.c_int)
     lib.bench_get_sh_dims.argtypes = [i_ptr]

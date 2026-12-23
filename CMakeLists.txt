@@ -394,6 +394,7 @@ if(MCU_GEO_BUILD_TESTS)
         test_wgs84
         test_isa
         test_gnss_time
+        test_sparse_entry
         test_terrain
         test_terrain_validation_mcdc
         test_terrain_coords_and_predictors

@@ -12,6 +12,7 @@ import ctypes
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -599,6 +600,67 @@ else:
         for tag, fn in dct_libs.items():
             got = float(fn(la, lo))
             assert got == ref_v, f"DCT format mismatch ({tag}) at ({la}, {lo}): {got} != {ref_v}"
+
+    # 9b. Verify the table facts the evaluator specializes on: entries wider than the 25-bit peek,
+    #     occupied lower-triangle anti-diagonals, and a truncated basis; plus rate-distortion
+    #     optimized levels, which must save bits and respect the per-tile peak error cap.
+    smooth_g30 = 45.0 * np.sin(np.deg2rad(2.0 * lat30)) * np.cos(np.deg2rad(3.0 * lon30))
+    # Level +/-200 at (v, u) = (9, 8): 15-bit zero run + 15-bit magnitude + sign = 31-bit entries.
+    ty, tx = np.divmod(np.arange(360), 15), np.divmod(np.arange(720), 15)
+    basis_g30 = (
+        (-1.0) ** (ty[0][:, None] + tx[0][None, :])
+        * np.cos(np.pi * 9.0 * (2 * ty[1] + 1) / 30.0)[:, None]
+        * np.cos(np.pi * 8.0 * (2 * tx[1] + 1) / 30.0)[None, :]
+    )
+    wide_g30 = 20.0 + (200.0 * 0.05 * 2.0 / 15.0) * basis_g30
+    payload = {}
+    for tag, grid, q_t, lam, cap, want, max_err in (
+        ("wide", wide_g30, 0.05, 0.0, np.inf, "_UPPER_TRI_ONLY 0\n", 0.05),
+        ("smooth", smooth_g30, 2.0, 0.0, np.inf, "_UPPER_TRI_ONLY 1\n", 2.0),
+        ("plain", rich_g30, 2.0, 0.0, np.inf, "_FORMAT         2U\n", 5.0),
+        ("rdo", rich_g30, 2.0, 0.15, 2.5, "_FORMAT         2U\n", 2.5),
+    ):
+        _, hdr_t = mod.generate_egm2008_dct(
+            fn_d, "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15", f"{tag} test.", grid,
+            lat_steps=360, B=15, q=q_t, sub_stride=8, npole_m=14.5, spole_m=-29.5,
+            rdo_lambda=lam, rdo_peak_m=cap,
+        )
+        facts = dict(re.findall(r"#define EGM2008_DCT15_(\w+) +(\d+)U?\n", hdr_t))
+        assert want in hdr_t, f"{tag}: expected {want!r} in generated header"
+        payload[tag] = int(re.search(r"/\* (\d+) packed bits", hdr_t).group(1))
+        if tag == "wide":
+            assert facts["MAX_ENTRY_BITS"] == "31", facts
+        if tag == "smooth":
+            assert int(facts["N_BASIS"]) < 15, facts
+        ddir = tmp / f"dct_fact_{tag}"
+        ddir.mkdir()
+        for h in (ROOT / "src" / "data").glob("*.h"):
+            shutil.copy2(h, ddir / h.name)
+        (ddir / fn_d).write_text(hdr_t, encoding="ascii")
+        for fast_le in (0, 1):
+            lib = bench_mod.load_shared_lib(
+                tmp, no_libm=1, data_dir=ddir, with_helper=True,
+                extra_defs=[f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_le}"],
+            )
+            grid_out = np.empty((361, 720), dtype=np.float64)
+            lib.bench_eval_dct15_grid.argtypes = [f_ptr]
+            lib.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
+            err = float(np.max(np.abs(grid_out[1:360] - grid[1:360])))
+            assert err <= max_err + 1e-3, f"{tag} (fast_le={fast_le}): peak node error {err} m > {max_err} m"
+    assert payload["rdo"] < payload["plain"], payload
+    x_rdo = rng.laplace(scale=0.6, size=400)
+    assert np.array_equal(mod.rdo_sparse_levels(x_rdo, 0.0), np.rint(x_rdo).astype(np.int64))
+    lev = mod.rdo_sparse_levels(x_rdo, 0.2)
+    assert np.all(np.abs(lev) <= np.abs(np.rint(x_rdo))) and np.count_nonzero(lev) < np.count_nonzero(np.rint(x_rdo))
+    try:
+        mod.generate_egm2008_dct(
+            fn_d, "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15", "Too wide.",
+            20.0 + (3000.0 * 0.05 * 2.0 / 15.0) * basis_g30,
+            lat_steps=360, B=15, q=0.05, sub_stride=8, npole_m=14.5, spole_m=-29.5,
+        )
+        raise AssertionError("DCT entries beyond the 32-bit peek must be rejected")
+    except ValueError as exc:
+        assert "32-bit peek" in str(exc), exc
 
     # 10. Verify WMM output is identical for aligned and fast-LE builds and agrees with the
     #     normalization LUT build, reject coefficient pairs beyond the 32-bit peek, and check a

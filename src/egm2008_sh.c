@@ -1,10 +1,13 @@
 /*
- * EGM2008 bit-packed geodetic spherical harmonic evaluator (L=106, M=83, q=0.0625 m,
- * 4pi-orthonormalized).  Stops each order m at its last nonzero degree (2,377 steps).
- * Zero stack arrays, zero heap allocation.  MIT licence.
+ * EGM2008 sparse geodetic spherical harmonic evaluator (4pi-orthonormalized, rate-distortion
+ * optimized coefficients).  Walks one order-major list of nonzero coefficients, so every order
+ * stops at its last nonzero degree without a per-order index.  Zero stack arrays, zero heap
+ * allocation.  MIT licence.
  */
 #include "mcu_geo_internal.h"
 #include "data/egm2008_sh_data.h"
+
+_Static_assert(EGM2008_SH_MAX_ENTRY_BITS <= 32U, "each entry must fit one aligned 32-bit peek");
 
 /* @implements REQ-EGM-LLR-002 */
 float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
@@ -13,78 +16,71 @@ float mcu_geo_egm2008_sh(float lat_deg, float lon_deg)
     float lon = mcu_geo_wrap_lon_360(lon_deg);
     float x = mcu_geo_sin_deg(lat);
     float s = mcu_geo_cos_lat_deg(lat);
-    float s1 = mcu_geo_sin_deg(lon);
-    float c1 = mcu_geo_cos_deg(lon);
+    float s1 = s * mcu_geo_sin_deg(lon);
+    float c1 = s * mcu_geo_cos_deg(lon);
 
-    float cm = 1.0f;
-    float sm = 0.0f;
-    float p_mm = 1.0f;
+    float cm = EGM2008_SH_Q; /* q * P_m^m(x) * cos(m * lon) */
+    float sm = 0.0f;         /* q * P_m^m(x) * sin(m * lon) */
     float sum = 0.0f;
+
+    /* Slots of order m: (cos, sin) pairs for n = m..NMAX.  The sine slots of m = 0 are unused. */
+    unsigned m = 0U;
+    uint32_t slot = 0xffffffffU; /* one before the first slot; wraps to >= 0 on the first entry */
+    uint32_t n_slots = 2U * (EGM2008_SH_NMAX + 1U);
     uint32_t pos = 0U;
 
-    for (unsigned m = 0U; m <= EGM2008_SH_MMAX; ++m) {
-        if (m == 1U) {
-            p_mm = 1.73205081f * s;
-        } else if (m >= 2U) {
-            unsigned num_m = (2U * m) + 1U;
-            unsigned den_m = 2U * m;
-            p_mm *= mcu_geo_sqrtf((float)num_m / (float)den_m) * s;
+    float ac = 0.0f;       /* sum of C * P / P_m^m over the current order */
+    float as = 0.0f;       /* sum of S * P / P_m^m */
+    float p = 1.0f;        /* P_n^m / P_m^m */
+    float w = 0.0f;        /* P_(n-1)^m / (P_m^m * a_n), a_n = sqrt(f / d) */
+    float d = 0.0f;        /* n^2 - m^2 */
+    float f_ofs = -1.0f;   /* 4m^2 - 1, so that f = 4n^2 - 1 = 4d + f_ofs */
+    float d_step = 1.0f;   /* 2n + 1 */
+    uint32_t n_slot = 0U;  /* cosine slot of degree n */
+
+    /* The end marker is an entry in the first slot past order MMAX. */
+    while (m <= EGM2008_SH_MMAX) {
+        unsigned step;
+        float v;
+        pos += mcu_geo_sparse_entry(mcu_geo_peek32_aligned(egm2008_sh_data, pos), &step, &v);
+        slot += step;
+
+        while (slot >= n_slots) {
+            sum += (cm * ac) + (sm * as);
+            slot -= n_slots;
+            n_slots -= 2U;
+            m += 1U;
+            float fm = (float)m;
+            float k = (m == 1U) ? 1.73205081f : mcu_geo_sqrtf_pos(1.0f + (0.5f / fm));
+            float next_c = k * ((c1 * cm) - (s1 * sm));
+            sm = k * ((s1 * cm) + (c1 * sm));
+            cm = next_c;
+            ac = 0.0f;
+            as = 0.0f;
+            p = 1.0f;
+            w = 0.0f;
+            d = 0.0f;
+            f_ofs = (4.0f * (fm * fm)) - 1.0f;
+            d_step = (2.0f * fm) + 1.0f;
+            n_slot = 0U;
+        }
+
+        while ((n_slot + 1U) < slot) {
+            d += d_step;
+            d_step += 2.0f;
+            float f = (4.0f * d) + f_ofs;
+            float t = 1.0f / mcu_geo_sqrtf_pos(f * d);
+            float next = (f * t) * ((x * p) - w);
+            w = (d * t) * p;
+            p = next;
+            n_slot += 2U;
+        }
+
+        if ((slot & 1U) != 0U) {
+            as += v * p;
         } else {
-            /* m == 0: p_mm stays 1.0f */
-        }
-        if (m != 0U) {
-            float nc = (c1 * cm) - (s1 * sm);
-            sm = (s1 * cm) + (c1 * sm);
-            cm = nc;
-        }
-
-        unsigned n_end = (unsigned)egm2008_sh_end[m];
-        if (n_end < m) {
-            continue;
-        }
-
-        float p1 = p_mm;
-        float p0 = 0.0f;
-        float a_prev = 0.0f;
-        for (unsigned n = m; n <= n_end; ++n) {
-            float p = p1;
-            if (n > m) {
-                unsigned d_u = (n * n) - (m * m);
-                unsigned num_n = ((2U * n) + 1U) * ((2U * n) - 1U);
-                float d = (float)d_u;
-                float a = mcu_geo_sqrtf((float)num_n / d);
-                p = a * x * p1;
-                if (n > (m + 1U)) {
-                    /* Algebraic identity: b_{n,m} == a_{n,m} / a_{n-1,m}, saving one sqrt per step. */
-                    p -= (a / a_prev) * p0;
-                }
-                a_prev = a;
-                p0 = p1;
-                p1 = p;
-            }
-            unsigned w_byte = (unsigned)egm2008_sh_widths[n >> 1U];
-            unsigned w = (w_byte >> ((n & 1U) << 2U)) & 0x0fU;
-            if (w != 0U) {
-                /* Both w-bit coefficients fit in one 25-bit aligned peek (generator enforces w <= 12). */
-                uint32_t raw = mcu_geo_peek25(egm2008_sh_data, pos);
-                uint32_t mask = (((uint32_t)1U) << w) - 1U;
-                uint32_t sign = ((uint32_t)1U) << (w - 1U);
-                uint32_t cv_u = ((raw & mask) ^ sign) - sign;
-                int32_t cv_i = (int32_t)cv_u;
-                float cv = (float)cv_i;
-                pos += w;
-                if (m == 0U) {
-                    sum += p * cv;
-                } else {
-                    uint32_t sv_u = (((raw >> w) & mask) ^ sign) - sign;
-                    int32_t sv_i = (int32_t)sv_u;
-                    float sv = (float)sv_i;
-                    pos += w;
-                    sum += p * ((cv * cm) + (sv * sm));
-                }
-            }
+            ac += v * p;
         }
     }
-
-    return sum * EGM2008_SH_Q;
+    return sum;
 }

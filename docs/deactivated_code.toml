@@ -103,8 +103,8 @@ id = "DEACT-013"
 kind = "compile_option"
 symbol = "DCT_MAX_ENTRY_BITS"
 files = ["src/egm2008_dct_impl.h"]
-rationale = "Enables single-peek sparse value decode when generator proves max(gap_bits + val_bits) <= 25 (15 for dct15, 19 for dct32)."
-verification = "Active single-peek path verified at 100% MC/DC; multi-peek fallback for custom wider tables documented as deactivated code."
+rationale = "Selects the unaligned 25-bit peek in MCU_GEO_FAST_UNALIGNED_LE=1 builds when the generator proves max(gap_bits + val_bits) <= 25 (15 for dct15, 19 for dct32). Aligned builds and wider custom tables use the aligned 32-bit peek; the generator rejects tables with entries above 32 bits."
+verification = "Both paths verified at 100% MC/DC: the 25-bit peek in the no-libm-fast-le configuration, the 32-bit peek in the other five. Custom tables with entries wider than 25 bits are decoded in both builds by tests/test_suite.py."
 
 [[entry]]
 id = "DEACT-014"
@@ -123,14 +123,6 @@ rationale = "Forwards generated EGM2008 DCT-15 table format constant into egm200
 verification = "Defined as 2U in src/data/egm2008_dct15_data.h and verified by dct15 unit tests."
 
 [[entry]]
-id = "DEACT-016"
-kind = "compile_option"
-symbol = "EGM2008_DCT15_MAX_ENTRY_BITS"
-files = ["src/egm2008_dct15.c"]
-rationale = "Forwards generated EGM2008 DCT-15 maximum sparse entry bit-width bound (15U) into egm2008_dct_impl.h."
-verification = "Defined as 15U in src/data/egm2008_dct15_data.h and verified by dct15 unit tests."
-
-[[entry]]
 id = "DEACT-017"
 kind = "compile_option"
 symbol = "EGM2008_DCT32_FORMAT"
@@ -139,19 +131,11 @@ rationale = "Forwards generated EGM2008 DCT-32 table format constant into egm200
 verification = "Defined as 2U in src/data/egm2008_dct32_data.h and verified by dct32 unit tests."
 
 [[entry]]
-id = "DEACT-018"
-kind = "compile_option"
-symbol = "EGM2008_DCT32_MAX_ENTRY_BITS"
-files = ["src/egm2008_dct32.c"]
-rationale = "Forwards generated EGM2008 DCT-32 maximum sparse entry bit-width bound (19U) into egm2008_dct_impl.h."
-verification = "Defined as 19U in src/data/egm2008_dct32_data.h and verified by dct32 unit tests."
-
-[[entry]]
 id = "DEACT-027"
 kind = "compile_option"
 symbol = "DCT_UPPER_TRI_ONLY"
 files = ["src/egm2008_dct_impl.h"]
-rationale = "Eliminates dead lower-triangle (d >= 32) branch in egm2008_dct32 (exhaustive table proof: max_d == 24 < 32 across all 9,045 tiles) while preserving full triangle support in egm2008_dct15 (where tile (3,28) has d >= 15)."
+rationale = "Eliminates the dead lower-triangle (d >= B) branch when the generator proves that no nonzero coefficient lies there (egm2008_dct32), while preserving full triangle support in egm2008_dct15 (where tile (9,38) has d >= 15). Emitted by tools/generate_tables.py with every table, so a retuned table cannot disagree with its evaluator."
 verification = "Both 0 (egm2008_dct15) and 1 (egm2008_dct32) paths verified at 100% per-instantiation region/line/branch/MC/DC coverage across all 6 coverage configs."
 
 [[entry]]

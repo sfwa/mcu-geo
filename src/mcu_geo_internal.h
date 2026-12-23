@@ -257,16 +257,6 @@ static inline float mcu_geo_wrap_lon_360(float lon_deg)
 #define MCU_GEO_USE_UNALIGNED_LE 0
 #endif
 
-/* Sign-extend the low w bits of u (1 <= w <= 24) to int32_t, UB-free. */
-/* @implements REQ-CORE-LLR-007 */
-static inline int32_t mcu_geo_sext(uint32_t u, unsigned w)
-{
-    uint32_t mask = (((uint32_t)1U) << w) - 1U;
-    uint32_t sign = ((uint32_t)1U) << (w - 1U);
-    uint32_t val = ((u & mask) ^ sign) - sign;
-    return (int32_t)val;
-}
-
 /* Peek 32 valid LSB-first bits from two naturally aligned uint32_t words (safe under
  * CCR.UNALIGN_TRP=1 and big-endian targets).  Requires 1 trailing zero guard word. */
 /* @implements REQ-CORE-LLR-008 */
@@ -298,15 +288,6 @@ static inline uint32_t mcu_geo_peek25(const uint32_t *buf, uint32_t pos)
     uint32_t v;
     __builtin_memcpy(&v, bytes + (pos >> 3U), sizeof(v));
     return v >> (unsigned)(pos & 7U);
-}
-
-/* Read a signed two's-complement w-bit integer (1 <= w <= 24) in O(1), UB-free. */
-/* @implements REQ-CORE-LLR-008 */
-static inline int32_t mcu_geo_read_sbits(const uint32_t *buf, uint32_t *pos, unsigned w)
-{
-    uint32_t v = mcu_geo_peek25(buf, *pos);
-    *pos += w;
-    return mcu_geo_sext(v, w);
 }
 #else
 #define MCU_GEO_PEEK_AVAIL 32U
@@ -400,6 +381,24 @@ static inline uint32_t mcu_geo_read_urice(const uint32_t *buf, uint32_t *pos, un
 static inline int32_t mcu_geo_read_rice(const uint32_t *buf, uint32_t *pos, unsigned k)
 {
     return mcu_geo_unzigzag(mcu_geo_read_urice(buf, pos, k));
+}
+
+/* Decode one sparse coefficient entry from peeked bits: Exp-Golomb-0 run of skipped zeros,
+ * Exp-Golomb-0 (|v| - 1) and a sign bit.  *step is the run plus one; returns the entry length.
+ * The peek must cover the whole entry (the table generator proves the maximum entry length). */
+/* @implements REQ-CORE-LLR-012 */
+static inline unsigned mcu_geo_sparse_entry(uint32_t raw, unsigned *step, float *val)
+{
+    unsigned gz = mcu_geo_ctz32(raw);
+    uint32_t w = raw >> (gz + 1U);
+    *step = (((uint32_t)1U) << gz) + (w & ((((uint32_t)1U) << gz) - 1U));
+    w >>= gz;
+    unsigned vz = mcu_geo_ctz32(w);
+    w >>= vz + 1U;
+    uint32_t mag = (((uint32_t)1U) << vz) + (w & ((((uint32_t)1U) << vz) - 1U));
+    float v = (float)mag;
+    *val = (((w >> vz) & 1U) != 0U) ? (-v) : v;
+    return (2U * (gz + vz)) + 3U;
 }
 
 /* Reconstruct float 2^(exp_bias - 127) via IEEE-754 bit pattern. */
