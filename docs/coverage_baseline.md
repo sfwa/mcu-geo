@@ -2,7 +2,7 @@
 
 ## Capture Metadata
 
-- **Git commit:** `5be8641`
+- **Git commit:** `255516c`
 - **Test suite:** `unit`
 - **Compiler & tools:** `Ubuntu clang version 18.1.3 (1ubuntu1)` / `Ubuntu LLVM version 18.1.3`
 - **Instrumentation flags:** `-O0 -g -fprofile-instr-generate -fcoverage-mapping -fcoverage-mcdc`
@@ -22,14 +22,14 @@ sfwa-qa coverage --write-baseline
 
 | File | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `include/mcu_geo.h` | 189 / 189 (100.00%) | — | — | — | — |
+| `include/mcu_geo.h` | 148 / 148 (100.00%) | — | — | — | — |
 | `src/egm2008_dct15.c` | 12 / 12 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
 | `src/egm2008_dct32.c` | 12 / 12 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
 | `src/egm2008_dct_impl.h` | 122 / 122 (100.00%) | 3 / 3 (100.00%) | 203 / 203 (100.00%) | 92 / 92 (100.00%) | 6 / 6 (100.00%) |
 | `src/egm2008_sh.c` | 13 / 13 (100.00%) | 1 / 1 (100.00%) | 64 / 64 (100.00%) | 10 / 10 (100.00%) | — |
 | `src/egm2008_tiny.c` | 12 / 12 (100.00%) | 1 / 1 (100.00%) | 32 / 32 (100.00%) | 10 / 10 (100.00%) | — |
-| `src/gnss_time.c` | 98 / 98 (100.00%) | 9 / 9 (100.00%) | 153 / 153 (100.00%) | 72 / 72 (100.00%) | 12 / 12 (100.00%) |
-| `src/isa.c` | 264 / 264 (100.00%) | 27 / 27 (100.00%) | 423 / 423 (100.00%) | 174 / 174 (100.00%) | 55 / 55 (100.00%) |
+| `src/gnss_time.c` | 97 / 97 (100.00%) | 9 / 9 (100.00%) | 129 / 129 (100.00%) | 64 / 64 (100.00%) | 6 / 6 (100.00%) |
+| `src/isa.c` | 156 / 156 (100.00%) | 37 / 37 (100.00%) | 279 / 279 (100.00%) | 76 / 76 (100.00%) | 16 / 16 (100.00%) |
 | `src/mcu_geo_internal.h` | 124 / 124 (100.00%) | 22 / 22 (100.00%) | 178 / 178 (100.00%) | 60 / 60 (100.00%) | 4 / 4 (100.00%) |
 | `src/mcu_geo_mag_elements.c` | 36 / 36 (100.00%) | 3 / 3 (100.00%) | 47 / 47 (100.00%) | 30 / 30 (100.00%) | 15 / 15 (100.00%) |
 | `src/terrain.c` | 1043 / 1043 (100.00%) | 60 / 60 (100.00%) | 1392 / 1392 (100.00%) | 726 / 726 (100.00%) | 176 / 176 (100.00%) |
@@ -38,22 +38,22 @@ sfwa-qa coverage --write-baseline
 | `src/wmm2025_coarse.c` | 19 / 19 (100.00%) | 1 / 1 (100.00%) | 89 / 89 (100.00%) | 12 / 12 (100.00%) | — |
 | `src/wmm2025_lossless.c` | 5 / 5 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
 | `src/wmm2025_sweet.c` | 5 / 5 (100.00%) | 1 / 1 (100.00%) | 3 / 3 (100.00%) | — | — |
-| **TOTAL** | **2296 / 2296 (100.00%)** | **197 / 197 (100.00%)** | **3619 / 3619 (100.00%)** | **1372 / 1372 (100.00%)** | **297 / 297 (100.00%)** |
+| **TOTAL** | **2146 / 2146 (100.00%)** | **207 / 207 (100.00%)** | **3451 / 3451 (100.00%)** | **1266 / 1266 (100.00%)** | **252 / 252 (100.00%)** |
 
 ## MC/DC Decision Breakdown (Per Instantiation)
 
-Across `sfwa/mcu-geo` there are **124** instrumented multi-condition decision instantiation(s) comprising **297** conditions (**124** fully covered, **0** partially covered, **0** at 0%):
+Across `sfwa/mcu-geo` there are **107** instrumented multi-condition decision instantiation(s) comprising **252** conditions (**107** fully covered, **0** partially covered, **0** at 0%):
 
 | File | Decisions | Fully Covered | Partially Covered | 0% Covered | Conditions Covered |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `src/egm2008_dct_impl.h` | 2 | 2 | 0 | 0 | 6 / 6 (100.00%) |
-| `src/gnss_time.c` | 4 | 4 | 0 | 0 | 12 / 12 (100.00%) |
-| `src/isa.c` | 24 | 24 | 0 | 0 | 55 / 55 (100.00%) |
+| `src/gnss_time.c` | 3 | 3 | 0 | 0 | 6 / 6 (100.00%) |
+| `src/isa.c` | 8 | 8 | 0 | 0 | 16 / 16 (100.00%) |
 | `src/mcu_geo_internal.h` | 2 | 2 | 0 | 0 | 4 / 4 (100.00%) |
 | `src/mcu_geo_mag_elements.c` | 6 | 6 | 0 | 0 | 15 / 15 (100.00%) |
 | `src/terrain.c` | 75 | 75 | 0 | 0 | 176 / 176 (100.00%) |
 | `src/wgs84.c` | 11 | 11 | 0 | 0 | 29 / 29 (100.00%) |
-| **TOTAL** | **124** | **124** | **0** | **0** | **297 / 297 (100.00%)** |
+| **TOTAL** | **107** | **107** | **0** | **0** | **252 / 252 (100.00%)** |
 
 ## Uncovered MC/DC Decisions
 
