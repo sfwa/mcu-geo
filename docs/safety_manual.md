@@ -90,6 +90,9 @@ translation units under `src/`:
     `MCU_GEO_WMM2025_FALLBACK_YEAR` (`2026.0f`) when `utc_us == 0`.
   - Callers supplying GNSS timestamps must provide valid leap-second metadata per UBX or
     DroneCAN Fix2 conventions before relying on UTC conversions.
+  - `mcu_geo_civil_to_utc_us()` returns `0` for a date or time that does not exist, such as
+    31 April, but accepts second 60 in any minute. A UTC time of `0` means "no time" in all of
+    these functions.
 
 ## Memory & Resource Guarantees
 

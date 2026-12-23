@@ -3920,6 +3920,45 @@ static void test_gnss_time(void)
         mcu_geo_civil_from_days((int32_t)days, &ry, &rm, &rd);
         check_true("civil_from_days", ry == dates[i].y && rm == dates[i].m && rd == dates[i].d);
     }
+    /* Every int32 day number and year works, up to both ends of the range */
+    static const struct {
+        int32_t days, y;
+        uint32_t m, d;
+    } ends[] = {
+        {INT32_MAX, 5881580, 7, 11},
+        {INT32_MAX - 719467, 5879610, 9, 10}, /* the first past int32 counted from year 0 */
+        {INT32_MIN, -5877641, 6, 23},
+    };
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); ++i) {
+        int32_t ry = 0;
+        uint32_t rm = 0, rd = 0;
+        mcu_geo_civil_from_days(ends[i].days, &ry, &rm, &rd);
+        check_true("civil_from_days end", ry == ends[i].y && rm == ends[i].m && rd == ends[i].d);
+        check_true("days_from_civil end", mcu_geo_days_from_civil(ry, rm, rd) == ends[i].days);
+    }
+    check_true("days_from_civil max year", mcu_geo_days_from_civil(INT32_MAX, 12, 31) == 784351576776LL);
+    check_true("days_from_civil min year", mcu_geo_days_from_civil(INT32_MIN, 1, 1) == -784353015833LL);
+    /* Day by day over the 400-year cycle that starts on 1 March 1600, against a counter */
+    static const uint32_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int32_t cy = 1600;
+    uint32_t cm = 3U, cd = 1U;
+    bool same = true;
+    for (int32_t day = -135080; day < 11017; ++day) {
+        int32_t ry = 0;
+        uint32_t rm = 0, rd = 0;
+        mcu_geo_civil_from_days(day, &ry, &rm, &rd);
+        same = same && (ry == cy) && (rm == cm) && (rd == cd) && (mcu_geo_days_from_civil(cy, cm, cd) == day);
+        const bool leap = ((cy % 4) == 0) && (((cy % 100) != 0) || ((cy % 400) == 0));
+        const uint32_t last = month_days[cm - 1U] + (((cm == 2U) && leap) ? 1U : 0U);
+        if (cd < last) {
+            cd += 1U;
+        } else {
+            cd = 1U;
+            cy += (cm == 12U) ? 1 : 0;
+            cm = (cm == 12U) ? 1U : (cm + 1U);
+        }
+    }
+    check_true("civil 400-year cycle", same && (cy == 2000) && (cm == 3U) && (cd == 1U));
 
     /* @verifies REQ-TIME-LLR-001, REQ-TIME-LLR-003 [normal, robustness] (test_gnss_time) */
     /* 2. civil_to_utc_us (valid, leap sec, +/- nano rounding, MC/DC invalid bounds) */
@@ -3942,6 +3981,17 @@ static void test_gnss_time(void)
     check_true("civil bad m13", mcu_geo_civil_to_utc_us(2025, 13, 1, 0, 0, 0, 0) == 0ULL);
     check_true("civil bad d0", mcu_geo_civil_to_utc_us(2025, 1, 0, 0, 0, 0, 0) == 0ULL);
     check_true("civil bad d32", mcu_geo_civil_to_utc_us(2025, 1, 32, 0, 0, 0, 0) == 0ULL);
+    /* Dates past the end of a month do not exist; the last day of each kind of month does */
+    check_true("civil bad 29 Feb", mcu_geo_civil_to_utc_us(2025, 2, 29, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad 29 Feb 2100", mcu_geo_civil_to_utc_us(2100, 2, 29, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad 30 Feb", mcu_geo_civil_to_utc_us(2028, 2, 30, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad 31 Feb", mcu_geo_civil_to_utc_us(2025, 2, 31, 0, 0, 0, 0) == 0ULL);
+    check_true("civil bad 31 Apr", mcu_geo_civil_to_utc_us(2025, 4, 31, 0, 0, 0, 0) == 0ULL);
+    check_true("civil 29 Feb 2000", mcu_geo_civil_to_utc_us(2000, 2, 29, 0, 0, 0, 0) == 951782400000000ULL);
+    check_true("civil 29 Feb 2028", mcu_geo_civil_to_utc_us(2028, 2, 29, 0, 0, 0, 0) == 1835395200000000ULL);
+    check_true("civil 30 Apr", mcu_geo_civil_to_utc_us(2025, 4, 30, 0, 0, 0, 0) == 1745971200000000ULL);
+    check_true("civil max", mcu_geo_civil_to_utc_us(65535, 12, 31, 23, 59, 60, 999999999) ==
+                                2005949145601000000ULL);
     check_true("civil bad hr", mcu_geo_civil_to_utc_us(2025, 1, 1, 24, 0, 0, 0) == 0ULL);
     check_true("civil bad min", mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 60, 0, 0) == 0ULL);
     check_true("civil bad sec", mcu_geo_civil_to_utc_us(2025, 1, 1, 0, 0, 61, 0) == 0ULL);
@@ -3980,6 +4030,13 @@ static void test_gnss_time(void)
     check_true("gnss_utc GPS underflow",
                !mcu_geo_gnss_to_utc_us(1000000ULL, MCU_GEO_GNSS_TIME_GPS, 27U, &u));
     check_true("gnss_utc NONE", !mcu_geo_gnss_to_utc_us(1735689600000000ULL, MCU_GEO_GNSS_TIME_NONE, 27U, &u));
+    /* 0 us UTC means "no time" to the other functions, so it is no valid result here */
+    u = 123ULL;
+    check_true("gnss_utc TAI epoch", !mcu_geo_gnss_to_utc_us(37000000ULL, MCU_GEO_GNSS_TIME_TAI, 27U, &u));
+    check_true("gnss_utc GPS epoch", !mcu_geo_gnss_to_utc_us(18000000ULL, MCU_GEO_GNSS_TIME_GPS, 27U, &u));
+    check_true("gnss_utc output kept", u == 123ULL);
+    check_true("gnss_utc TAI epoch + 1", mcu_geo_gnss_to_utc_us(37000001ULL, MCU_GEO_GNSS_TIME_TAI, 27U, &u) &&
+                                             u == 1ULL);
 
     /* @verifies REQ-TIME-LLR-006 [normal, robustness] (test_gnss_time) */
     /* 5. WMM2025 decimal year */
@@ -3995,6 +4052,24 @@ static void test_gnss_time(void)
     check_near("wmm_yr mid-2029",
                mcu_geo_wmm2025_utc_us_to_decimal_year(1861920000000000ULL + 15768000000000ULL),
                2029.5f, 1e-4f);
+    /* Within 0.6 h of the calendar (float32 steps are 1.07 h) and never backwards, every 9.7 h */
+    static const uint64_t year_start_us[6] = {
+        1735689600000000ULL, 1767225600000000ULL, 1798761600000000ULL,
+        1830297600000000ULL, 1861920000000000ULL, 1893456000000000ULL,
+    };
+    float prev_yr = 2025.0f;
+    bool steady = true;
+    for (unsigned yr = 0U; yr < 5U; ++yr) {
+        const float span_h = (yr == 3U) ? 8784.0f : 8760.0f;
+        for (uint64_t t = year_start_us[yr]; t < year_start_us[yr + 1U]; t += 35000000000ULL) {
+            const float got = mcu_geo_wmm2025_utc_us_to_decimal_year(t);
+            const float into_h = (float)(uint32_t)((t - year_start_us[yr]) / 1000000ULL) / 3600.0f;
+            check_near("wmm_yr calendar", ((got - 2025.0f) - (float)yr) * span_h, into_h, 0.6f);
+            steady = steady && (got >= prev_yr);
+            prev_yr = got;
+        }
+    }
+    check_true("wmm_yr steady", steady);
 }
 
 #if !defined(MCU_GEO_QEMU_TEST) && !defined(SFWA_QA_TARGET_TEST)

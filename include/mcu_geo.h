@@ -615,12 +615,14 @@ float mcu_geo_speed_of_sound_mps(float static_temp_k);
 #define MCU_GEO_GNSS_TIME_UTC  2U
 #define MCU_GEO_GNSS_TIME_GPS  3U
 
-/* Proleptic Gregorian civil date <-> days since 1970-01-01 (Howard Hinnant, pure 32-bit div). */
+/* Proleptic Gregorian civil date <-> days since 1970-01-01, for every int32 year and day number
+ * (pure 32-bit division). */
 int64_t mcu_geo_days_from_civil(int32_t year, uint32_t month, uint32_t day);
 void mcu_geo_civil_from_days(int32_t days, int32_t *year_out, uint32_t *month_out,
                              uint32_t *day_out);
 
-/* UBX/DroneCAN civil UTC and GPS week/iTOW/fTOW -> microseconds since 1970-01-01T00:00:00Z. */
+/* UBX/DroneCAN civil UTC and GPS week/iTOW/fTOW -> microseconds since 1970-01-01T00:00:00Z.
+ * Return 0 for a date or time that does not exist, such as 31 April, and for GPS week 0, iTOW 0. */
 uint64_t mcu_geo_civil_to_utc_us(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
                                  uint8_t min, uint8_t sec, int32_t nano);
 uint64_t mcu_geo_gps_to_gps_epoch_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns);
@@ -630,7 +632,8 @@ uint64_t mcu_geo_gps_to_utc_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns,
 /* Convert UBX GPS-UTC leap seconds (e.g. 18) to DroneCAN Fix2 since-1972 convention (e.g. 27). */
 uint8_t mcu_geo_ubx_leap_to_dronecan(int8_t gps_utc_leap_s, bool valid);
 
-/* Normalize DroneCAN gnss_time_us (TAI/UTC/GPS + since-1972 leap seconds) to UTC microseconds. */
+/* Normalize DroneCAN gnss_time_us (TAI/UTC/GPS + since-1972 leap seconds) to UTC microseconds.
+ * Returns false, leaving the output alone, without a usable time, standard or leap-second count. */
 bool mcu_geo_gnss_to_utc_us(uint64_t gnss_time_us, uint8_t time_standard, uint8_t num_leap_seconds,
                             uint64_t *utc_us_out);
 
