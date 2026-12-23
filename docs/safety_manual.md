@@ -90,6 +90,9 @@ translation units under `src/`:
     `MCU_GEO_WMM2025_FALLBACK_YEAR` (`2026.0f`) when `utc_us == 0`.
   - Callers supplying GNSS timestamps must provide valid leap-second metadata per UBX or
     DroneCAN Fix2 conventions before relying on UTC conversions.
+  - `mcu_geo_civil_to_utc_us()` returns `0` for a date or time that does not exist, such as
+    31 April, but accepts second 60 in any minute. A UTC time of `0` means "no time" in all of
+    these functions.
 
 ## Memory & Resource Guarantees
 
@@ -177,6 +180,11 @@ translation units under `src/`:
     sea-level pressure to **50–120 kPa**. It uses a 6,356,766 m geopotential
     radius. The caller supplies altitude in the intended vertical datum.
     A WGS84 ellipsoid height may require a geoid correction first.
+  - The two-layer and the three-layer model both use g₀ = 9.80665 m/s² and the ICAO gas constant
+    287.05287 J/(kg·K). The 1976 standard implies 287.05307, so the three-layer pressure is
+    lower than its tables by 1.1 ppm at 11 km and 3.4 ppm at 32 km. Float32 rounding adds up to
+    2 ppm. The two-layer model holds its 500 km pressure and density above that altitude, so
+    they never reach zero.
   - State evaluation and state bounds replace each nonfinite input with zero
     before clamping. Log-density derivatives use the lower layer at each
     transition and return zero outside the altitude domain or for nonfinite
@@ -184,7 +192,7 @@ translation units under `src/`:
     clamped tails in the interval. A nonfinite endpoint requests the full
     gradient range including zero. Offsets are constant over each interval.
   - Bounds include float32 margins of 2 ppm for temperature and sound speed,
-    20 ppm for pressure and density, and 10 ppm for nonzero gradient limits.
+    5 ppm for pressure and density, and 10 ppm for nonzero gradient limits.
     They enclose model outputs. Account separately for atmospheric variability,
     altitude errors and uncertainty in the day offsets.
   - For the local WGS84 tangent approximation, supply finite metre offsets
@@ -198,6 +206,10 @@ translation units under `src/`:
     `mcu_geo_isa_pressure_pa` / `mcu_geo_isa_density_ratio`.
   - Compressible airspeed (`mcu_geo_airspeed_tas_mps`) uses the subsonic Saint-Venant
     isentropic relation (valid for Mach < 1).
+  - `mcu_geo_airspeed_variance_mps2` returns 1000 (m/s)², its largest value, if the
+    differential-pressure variance is NaN or infinite. Zero and negative values count as
+    0.25 Pa², which gives a small airspeed variance, so do not pass 0 for an unknown variance.
+    A static pressure or temperature variance that is NaN or infinite counts as zero.
   - Open Problem Reports are captured in the QDP `OPR.json` / `OPR.md` snapshot from GitHub Issues.
 
 ## Integrator Verification Responsibilities

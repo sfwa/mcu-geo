@@ -298,15 +298,15 @@ Measured on bare-metal Cortex-M7 (`arm-none-eabi-gcc 15.2.1`, `MCU_GEO_NO_LIBM=1
 | `mcu_geo_wgs84_great_circle_interp_q10` (0.2° leg) | `src/wgs84.c` | **1,028** / 1,040 | **1,095** / 1,120 | 188 B / 204 B |
 | `mcu_geo_wgs84_distance_bearing_e7` (10 km / global) | `src/wgs84.c` | **993** / **1,080** avg | **935** / **1,031** avg | 264 B / 228 B |
 | `mcu_geo_wgs84_destination_e7` (10 km / 714 km Vincenty) | `src/wgs84.c` | **1,608** / **833** avg | **1,585** / **856** avg | 336 B / 340 B |
-| `mcu_geo_isa76_at` (standard day) | `src/isa.c` | **167** / 200 | **173** / 200 | 12 B / 20 B |
-| `mcu_geo_isa76_at` (with offsets) | `src/isa.c` | **275** / 400 | **308** / 440 | 12 B / 20 B |
-| `mcu_geo_isa76_bounds` | `src/isa.c` | **632** / 800 | **703** / 920 | 76 B / 92 B |
-| `mcu_geo_isa76_density_gradient` | `src/isa.c` | **85** / 120 | **93** / 120 | 8 B / 8 B |
-| `mcu_geo_isa76_gradient_bounds` | `src/isa.c` | **250** / 280 | **299** / 320 | 32 B / 28 B |
-| `mcu_geo_isa_pressure_to_alt_m` | `src/isa.c` | **123** / 160 | **133** / 160 | 16 B / 12 B |
-| `mcu_geo_airspeed_tas_mps` | `src/isa.c` | **105** / 120 | **115** / 120 | 8 B / 8 B |
-| `mcu_geo_gnss_to_utc_us` | `src/gnss_time.c` | **55** / 80 | **60** / 80 | 12 B / 8 B |
-| `mcu_geo_wmm2025_utc_us_to_decimal_year` | `src/gnss_time.c` | **70** / 80 | **61** / 80 | 8 B / 8 B |
+| `mcu_geo_isa76_at` (standard day) | `src/isa.c` | **169** / 200 | **167** / 200 | 28 B / 28 B |
+| `mcu_geo_isa76_at` (with offsets) | `src/isa.c` | **223** / 280 | **222** / 280 | 28 B / 28 B |
+| `mcu_geo_isa76_bounds` | `src/isa.c` | **428** / 480 | **435** / 480 | 60 B / 44 B |
+| `mcu_geo_isa76_density_gradient` | `src/isa.c` | **90** / 120 | **95** / 120 | 16 B / 12 B |
+| `mcu_geo_isa76_gradient_bounds` | `src/isa.c` | **181** / 200 | **202** / 240 | 16 B / 12 B |
+| `mcu_geo_isa_pressure_to_alt_m` | `src/isa.c` | **109** / 120 | **123** / 160 | 12 B / 12 B |
+| `mcu_geo_airspeed_tas_mps` | `src/isa.c` | **120** / 120 | **123** / 160 | 12 B / 12 B |
+| `mcu_geo_gnss_to_utc_us` | `src/gnss_time.c` | **47** / 80 | **50** / 80 | 12 B / 8 B |
+| `mcu_geo_wmm2025_utc_us_to_decimal_year` | `src/gnss_time.c` | **61** / 80 | **55** / 80 | 8 B / 8 B |
 
 ### Optional unaligned little-endian bit reader (`MCU_GEO_FAST_UNALIGNED_LE=1`)
 
@@ -332,8 +332,8 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `egm2008_dct32` | 149,452 B | 149,472 B | 150,118 B | 149,912 B |
 | `terrain` (all 14 API fns) | 8,394 B | 8,414 B | 14,201 B | 12,568 B |
 | `wgs84` (all 32 API fns) | 7,858 B | 7,866 B | 10,959 B | 9,052 B |
-| `isa` (all 17 API fns) | 4,124 B | 4,208 B | 4,997 B | 4,920 B |
-| `gnss_time` (all 8 API fns) | 1,052 B | 1,060 B | 1,315 B | 1,132 B |
+| `isa` (all 17 API fns) | 2,900 B | 2,964 B | 3,877 B | 3,604 B |
+| `gnss_time` (all 8 API fns) | 828 B | 840 B | 1,229 B | 1,068 B |
 
 *\*With `--gc-sections`, linking only `mcu_geo_mag_elements()` (without `_valid` / `params_valid`) uses **320 B** on Cortex-M7 (`369 B` WASM32).*
 
@@ -396,12 +396,12 @@ Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Ubuntu Clang 18.1.3; full p
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 2,296 / 2,296 (**100.00%**) | 197 / 197 (**100.00%**) | 3,619 / 3,619 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `libm` | 2,240 / 2,240 (**100.00%**) | 196 / 196 (**100.00%**) | 3,551 / 3,551 (**100.00%**) | 1,332 / 1,332 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 2,293 / 2,293 (**100.00%**) | 197 / 197 (**100.00%**) | 3,614 / 3,614 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 2,296 / 2,296 (**100.00%**) | 197 / 197 (**100.00%**) | 3,622 / 3,622 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 2,304 / 2,304 (**100.00%**) | 197 / 197 (**100.00%**) | 3,619 / 3,619 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 2,298 / 2,298 (**100.00%**) | 197 / 197 (**100.00%**) | 3,625 / 3,625 (**100.00%**) | 1,374 / 1,374 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 2,146 / 2,146 (**100.00%**) | 207 / 207 (**100.00%**) | 3,451 / 3,451 (**100.00%**) | 1,266 / 1,266 (**100.00%**) | 252 / 252 (**100.00%**) |
+| `unit` / `libm` | 2,090 / 2,090 (**100.00%**) | 206 / 206 (**100.00%**) | 3,383 / 3,383 (**100.00%**) | 1,226 / 1,226 (**100.00%**) | 252 / 252 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 2,143 / 2,143 (**100.00%**) | 207 / 207 (**100.00%**) | 3,446 / 3,446 (**100.00%**) | 1,266 / 1,266 (**100.00%**) | 252 / 252 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 2,146 / 2,146 (**100.00%**) | 207 / 207 (**100.00%**) | 3,454 / 3,454 (**100.00%**) | 1,266 / 1,266 (**100.00%**) | 252 / 252 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 2,154 / 2,154 (**100.00%**) | 207 / 207 (**100.00%**) | 3,451 / 3,451 (**100.00%**) | 1,266 / 1,266 (**100.00%**) | 252 / 252 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 2,148 / 2,148 (**100.00%**) | 207 / 207 (**100.00%**) | 3,457 / 3,457 (**100.00%**) | 1,268 / 1,268 (**100.00%**) | 252 / 252 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 

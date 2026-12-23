@@ -526,7 +526,7 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 #define MCU_GEO_ISA_LAPSE_K_PER_M     0.0065f
 #define MCU_GEO_ISA_TROPOPAUSE_M      11000.0f
 #define MCU_GEO_ISA_TROPOPAUSE_K      216.65f
-#define MCU_GEO_ISA_TROPOPAUSE_PA     22632.06f
+#define MCU_GEO_ISA_TROPOPAUSE_PA     22632.04f
 #define MCU_GEO_ISA_R_AIR             287.05287f
 #define MCU_GEO_ISA_GAMMA_AIR         1.4f
 #define MCU_GEO_ISA_DENSITY_KG_M3     1.22500002f
@@ -535,20 +535,23 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 #define MCU_GEO_ISA_MIN_STATIC_TEMP_K 180.0f
 #define MCU_GEO_ISA_MAX_STATIC_TEMP_K 350.0f
 
-/* ISA standard atmosphere (troposphere <= 11 km and lower stratosphere > 11 km), zero powf/libm. */
+/* ISA standard atmosphere (troposphere <= 11 km and lower stratosphere > 11 km), zero powf/libm.
+ * Altitudes are geopotential metres.  Pressure and density ratio stay finite and above zero for
+ * every input: they keep their 500 km value above that, and NaN and infinities mean sea level. */
 float mcu_geo_isa_temperature_k(float alt_m);
 float mcu_geo_isa_pressure_pa(float alt_m);
 float mcu_geo_isa_density_ratio(float alt_m);
 
 /* @implements REQ-ISA-HLR-003 */
 /* Three-layer US Standard Atmosphere 1976. Altitudes are geometric metres.
- * This profile is separate from the two-layer ISA functions above. */
+ * This profile is separate from the two-layer ISA functions above. It uses the
+ * same gas constant, so pressure is up to 3.4 ppm below the 1976 tables. */
 #define MCU_GEO_ISA76_MIN_ALT_M      (-2000.0f)
 #define MCU_GEO_ISA76_MAX_ALT_M      32000.0f
 #define MCU_GEO_ISA76_EARTH_R_M      6356766.0f
 #define MCU_GEO_ISA76_STRAT_M        20000.0f
-#define MCU_GEO_ISA76_TROP_PA        22632.064f
-#define MCU_GEO_ISA76_STRAT_PA       5474.8887f
+#define MCU_GEO_ISA76_TROP_PA        22632.04f
+#define MCU_GEO_ISA76_STRAT_PA       5474.8774f
 #define MCU_GEO_ISA76_GAMMA_R        401.87402f
 
 typedef struct {
@@ -569,8 +572,10 @@ typedef struct {
 void mcu_geo_isa76_at(float geometric_alt_m, const mcu_geo_isa_offsets_t *offsets,
                       mcu_geo_isa_state_t *out);
 
-/* Componentwise enclosures over a closed interval in either order. Nonfinite
- * endpoints are individually replaced by zero. Use distinct output objects. */
+/* Componentwise enclosures over a closed interval in either order, with margins
+ * of 2 ppm for temperature and sound speed and 5 ppm for pressure and density.
+ * Nonfinite endpoints are individually replaced by zero. Use distinct output
+ * objects. */
 void mcu_geo_isa76_bounds(float alt_lo_m, float alt_hi_m, const mcu_geo_isa_offsets_t *offsets,
                           mcu_geo_isa_state_t *minimum, mcu_geo_isa_state_t *maximum);
 
@@ -592,11 +597,16 @@ float mcu_geo_isa_qnh_offset_m(float qnh_pa);
 /* Dry-air ideal gas density (kg/m^3), falling back to ISA sea-level density on invalid input. */
 float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k);
 
-/* Exact float32 (1 + u)^(2/7) - 1 for u >= 0 without powf/logf or double precision. */
+/* (1 + u)^(2/7) - 1 for u >= 0 without powf/logf or double precision, within 5 ulp up to u = 64
+ * and 6 ppm above.  Returns 0 for negative, subnormal and non-finite u. */
 float mcu_geo_pow_two_sevenths_m1(float u);
 
 /* Compressible subsonic Saint-Venant TAS/IAS (m/s), propagated variance ((m/s)^2), EAS<->TAS,
- * and dry-air speed of sound (m/s). */
+ * and dry-air speed of sound (m/s).
+ * The propagated variance is between 1e-4 and 1000. It is 1000, the least confident value, if the
+ * differential-pressure variance is NaN or infinite. One below 0.25 Pa^2, such as 0, counts as
+ * 0.25 Pa^2. The static pressure and temperature variances are optional: values that are not
+ * positive and finite count as 0. */
 float mcu_geo_airspeed_tas_mps(float diff_pressure_pa, float static_pressure_pa,
                                float static_temp_k);
 float mcu_geo_airspeed_ias_mps(float diff_pressure_pa);
@@ -615,12 +625,14 @@ float mcu_geo_speed_of_sound_mps(float static_temp_k);
 #define MCU_GEO_GNSS_TIME_UTC  2U
 #define MCU_GEO_GNSS_TIME_GPS  3U
 
-/* Proleptic Gregorian civil date <-> days since 1970-01-01 (Howard Hinnant, pure 32-bit div). */
+/* Proleptic Gregorian civil date <-> days since 1970-01-01, for every int32 year and day number
+ * (pure 32-bit division). */
 int64_t mcu_geo_days_from_civil(int32_t year, uint32_t month, uint32_t day);
 void mcu_geo_civil_from_days(int32_t days, int32_t *year_out, uint32_t *month_out,
                              uint32_t *day_out);
 
-/* UBX/DroneCAN civil UTC and GPS week/iTOW/fTOW -> microseconds since 1970-01-01T00:00:00Z. */
+/* UBX/DroneCAN civil UTC and GPS week/iTOW/fTOW -> microseconds since 1970-01-01T00:00:00Z.
+ * Return 0 for a date or time that does not exist, such as 31 April, and for GPS week 0, iTOW 0. */
 uint64_t mcu_geo_civil_to_utc_us(uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
                                  uint8_t min, uint8_t sec, int32_t nano);
 uint64_t mcu_geo_gps_to_gps_epoch_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns);
@@ -630,7 +642,8 @@ uint64_t mcu_geo_gps_to_utc_us(uint16_t week, uint32_t itow_ms, int32_t ftow_ns,
 /* Convert UBX GPS-UTC leap seconds (e.g. 18) to DroneCAN Fix2 since-1972 convention (e.g. 27). */
 uint8_t mcu_geo_ubx_leap_to_dronecan(int8_t gps_utc_leap_s, bool valid);
 
-/* Normalize DroneCAN gnss_time_us (TAI/UTC/GPS + since-1972 leap seconds) to UTC microseconds. */
+/* Normalize DroneCAN gnss_time_us (TAI/UTC/GPS + since-1972 leap seconds) to UTC microseconds.
+ * Returns false, leaving the output alone, without a usable time, standard or leap-second count. */
 bool mcu_geo_gnss_to_utc_us(uint64_t gnss_time_us, uint8_t time_standard, uint8_t num_leap_seconds,
                             uint64_t *utc_us_out);
 

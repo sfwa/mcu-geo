@@ -1,6 +1,7 @@
 /*
- * Bare-metal Cortex-M7 instruction count & stack benchmark for the sfwa/mcu-geo models and
- * WGS84 conversions, and uncompressed reference baselines, under QEMU mps2-an500 (-icount shift=0).
+ * Bare-metal Cortex-M7 instruction count & stack benchmark for the sfwa/mcu-geo models, WGS84,
+ * ISA and time functions, and uncompressed reference baselines, under QEMU mps2-an500
+ * (-icount shift=0).
  * MIT licence.
  */
 #include "mcu_geo.h"
@@ -198,7 +199,7 @@ static void bench_dct32_seams(void)
 }
 
 /* Time CALL, an expression using sample index i, once per sample point. */
-#define RUN_WGS(NAME, CALL)                                                    \
+#define RUN_CALL(NAME, CALL)                                                   \
     do {                                                                       \
         unsigned i = 0U;                                                       \
         CALL;                                                                  \
@@ -243,23 +244,57 @@ static void bench_wgs84(void)
         mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla[i], &p0[i]);
         mcu_geo_wgs84_lla_e8_to_ecef_q10(&leg, &p1[i]);
     }
-    RUN_WGS("wgs84_lla_e8_to_ecef_q10", mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla[i], &p));
-    RUN_WGS("wgs84_ecef_q10_to_lla_e8", (void)mcu_geo_wgs84_ecef_q10_to_lla_e8(&p0[i], &lla8));
-    RUN_WGS("wgs84_ecef_q10_to_hae_mm", (void)mcu_geo_wgs84_ecef_q10_to_hae_mm(&p0[i], &hae_mm));
-    RUN_WGS("wgs84_rot_ned_from_ecef_q10", mcu_geo_wgs84_rot_ned_from_ecef_q10(&p0[i], &rot));
-    RUN_WGS("wgs84_great_circle_interp_q10", mcu_geo_wgs84_great_circle_interp_q10(
+    RUN_CALL("wgs84_lla_e8_to_ecef_q10", mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla[i], &p));
+    RUN_CALL("wgs84_ecef_q10_to_lla_e8", (void)mcu_geo_wgs84_ecef_q10_to_lla_e8(&p0[i], &lla8));
+    RUN_CALL("wgs84_ecef_q10_to_hae_mm", (void)mcu_geo_wgs84_ecef_q10_to_hae_mm(&p0[i], &hae_mm));
+    RUN_CALL("wgs84_rot_ned_from_ecef_q10", mcu_geo_wgs84_rot_ned_from_ecef_q10(&p0[i], &rot));
+    RUN_CALL("wgs84_great_circle_interp_q10", mcu_geo_wgs84_great_circle_interp_q10(
                                                  &p0[i], &p1[i], 1000, 2000, 3, 7, &p));
-    RUN_WGS("wgs84_distance_bearing_10km",
+    RUN_CALL("wgs84_distance_bearing_10km",
             g_sink_f = mcu_geo_wgs84_distance_bearing_e7(lla7[i].lat_e7, lla7[i].lon_e7, near_e7[i].lat_e7,
                                                          near_e7[i].lon_e7, &bearing));
-    RUN_WGS("wgs84_distance_bearing_global",
+    RUN_CALL("wgs84_distance_bearing_global",
             g_sink_f = mcu_geo_wgs84_distance_bearing_e7(lla7[i].lat_e7, lla7[i].lon_e7,
                                                          lla7[(i + 21U) & 63U].lat_e7,
                                                          lla7[(i + 21U) & 63U].lon_e7, &bearing));
-    RUN_WGS("wgs84_destination_10km",
+    RUN_CALL("wgs84_destination_10km",
             mcu_geo_wgs84_destination_e7(lla7[i].lat_e7, lla7[i].lon_e7, 5.6f * (float)i, 10000.0f, &lat2, &lon2));
-    RUN_WGS("wgs84_destination_714km",
+    RUN_CALL("wgs84_destination_714km",
             mcu_geo_wgs84_destination_e7(lla7[i].lat_e7, lla7[i].lon_e7, 5.6f * (float)i, 714000.0f, &lat2, &lon2));
+}
+
+static void bench_isa_and_time(void)
+{
+    /* The sample points spread altitudes over -2 to 32 km, pressures and temperatures over the
+     * airspeed limits and times over 2025 to 2030. */
+    static float alt_m[64], static_pa[64], temp_k[64], dq_pa[64];
+    static uint64_t utc_us[64];
+    static const mcu_geo_isa_offsets_t day = {5.0f, -400.0f};
+    static const uint8_t standards[4] = {MCU_GEO_GNSS_TIME_UTC, MCU_GEO_GNSS_TIME_TAI, MCU_GEO_GNSS_TIME_GPS,
+                                         MCU_GEO_GNSS_TIME_GPS};
+    static mcu_geo_isa_state_t state, lo, hi;
+    static float k, kh;
+    static uint64_t utc;
+
+    for (unsigned i = 0U; i < 64U; ++i) {
+        float x = (float)((i * 29U) & 63U) / 63.0f;
+        float y = (float)((i * 37U) & 63U) / 63.0f;
+        alt_m[i] = (34000.0f * x) - 2000.0f;
+        static_pa[i] = 15000.0f + (90000.0f * x);
+        temp_k[i] = 215.0f + (95.0f * y);
+        dq_pa[i] = 50.0f + (24950.0f * y * y);
+        utc_us[i] = 1735689600000000ULL + ((uint64_t)i * 2464000000000ULL);
+    }
+    RUN_CALL("isa76_at_std", mcu_geo_isa76_at(alt_m[i], NULL, &state));
+    RUN_CALL("isa76_at_offset", mcu_geo_isa76_at(alt_m[i], &day, &state));
+    RUN_CALL("isa76_bounds", mcu_geo_isa76_bounds(alt_m[i], alt_m[(i + 21U) & 63U], &day, &lo, &hi));
+    RUN_CALL("isa76_density_gradient", mcu_geo_isa76_density_gradient(alt_m[i], 5.0f, &k, &kh));
+    RUN_CALL("isa76_gradient_bounds",
+             mcu_geo_isa76_gradient_bounds(alt_m[i], alt_m[(i + 21U) & 63U], 5.0f, &k, &kh));
+    RUN_CALL("isa_pressure_to_alt_m", g_sink_f = mcu_geo_isa_pressure_to_alt_m(static_pa[i], 101800.0f));
+    RUN_CALL("airspeed_tas_mps", g_sink_f = mcu_geo_airspeed_tas_mps(dq_pa[i], static_pa[i], temp_k[i]));
+    RUN_CALL("gnss_to_utc_us", (void)mcu_geo_gnss_to_utc_us(utc_us[i], standards[i & 3U], 27U, &utc));
+    RUN_CALL("wmm2025_utc_us_to_decimal_year", g_sink_f = mcu_geo_wmm2025_utc_us_to_decimal_year(utc_us[i]));
 }
 #endif /* BENCH_WMM_ONLY */
 
@@ -323,6 +358,7 @@ int main(void)
     bench_dct15_seams();
     bench_dct32_seams();
     bench_wgs84();
+    bench_isa_and_time();
 #endif
 
     qemu_print("BENCH_DONE\n");
