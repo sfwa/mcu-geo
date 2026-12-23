@@ -5,7 +5,7 @@ schema_version = 1
 id = "REQ-EGM-HLR-001"
 level = "HLR"
 title = "EGM2008 geoid undulation (HAE <-> MSL) evaluation"
-text = "The library shall evaluate EGM2008 geoid undulation N in metres above the WGS84 ellipsoid (HAE = MSL + N) across four flash/accuracy tiers (tiny, spherical harmonics, 15x15 DCT, 32x32 DCT) with exact longitude periodicity, polar continuity, and robustness to out-of-range or non-finite longitudes."
+text = "The library shall evaluate EGM2008 geoid undulation N in metres above the WGS84 ellipsoid (HAE = MSL + N) across four flash/accuracy tiers (tiny, spherical harmonics, 15x15 DCT, 32x32 DCT) with exact longitude periodicity, polar continuity, and robustness to out-of-range or non-finite coordinates: a NaN latitude shall give NaN."
 rationale = "Enables accurate GNSS HAE-to-MSL altitude conversion across MCUs ranging from <1 KiB to ~150 KiB available flash."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -16,7 +16,7 @@ id = "REQ-EGM-LLR-001"
 level = "LLR"
 parent = "REQ-EGM-HLR-001"
 title = "Ultra-tiny uint8 bilinear EGM2008 grid evaluator (mcu_geo_egm2008_tiny)"
-text = "mcu_geo_egm2008_tiny(lat_deg, lon_deg) shall clamp latitude to [-90, 90], wrap longitude to [0, 360), clamp southern/eastern boundary indices safely, and compute bilinearly interpolated geoid height over the 15 deg x 15 deg uint8 grid with zero trig and zero sqrt."
+text = "mcu_geo_egm2008_tiny(lat_deg, lon_deg) shall clamp the grid row to the poles, wrap longitude to [0, 360), clamp southern/eastern boundary indices safely, and compute bilinearly interpolated geoid height over the 15 deg x 15 deg uint8 grid with zero trig and zero sqrt, exact at both poles. A NaN latitude shall give NaN without being converted to a row index."
 rationale = "Provides a sub-1 KiB geoid undulation model suitable for tiny sensor nodes."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -56,7 +56,7 @@ id = "REQ-EGM-LLR-005"
 level = "LLR"
 parent = "REQ-EGM-HLR-001"
 title = "DCT tile interior, seam, corner, and exact pole evaluation (DCT_EVAL_IMPL)"
-text = "DCT_EVAL_IMPL shall return exact single-valued north/south pole constants for |lat_deg| >= 90, clamp rounding near the south pole, evaluate each axis at the exact fractional query position when the grid cell lies inside one tile, and otherwise blend its two nodes linearly, using 1, 2, or 4 tile evaluations seamlessly across tile, polar-row, and meridian boundaries."
+text = "DCT_EVAL_IMPL shall return exact single-valued north/south pole constants for |lat_deg| >= 90, clamp rounding near the south pole, return NaN for a NaN latitude without converting it to a row index, evaluate each axis at the exact fractional query position when the grid cell lies inside one tile, and otherwise blend its two nodes linearly, using 1, 2, or 4 tile evaluations seamlessly across tile, polar-row, and meridian boundaries."
 rationale = "Guarantees continuous, pole-exact, and Greenwich-periodic geoid undulation across all tile boundaries."
 verification = ["test"]
 test_types = ["normal", "robustness"]

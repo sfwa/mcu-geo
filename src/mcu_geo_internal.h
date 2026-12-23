@@ -42,20 +42,23 @@ static inline float mcu_geo_u32_to_f32(uint32_t u)
 
 #if MCU_GEO_NO_LIBM
 
-/* sin(pi * x) with x in half-turns (deg / 180).  Degree-9 odd minimax polynomial on [-0.5, 0.5],
- * peak float32 absolute error <= 1.9e-7 on reduced inputs (1.87e-7 exhaustive non-FMA). */
+/* sin(pi * x) with x in half-turns (deg / 180); NaN gives NaN.  Degree-9 odd minimax polynomial on
+ * [-0.5, 0.5], peak float32 error <= 1.9e-7 on reduced inputs (1.87e-7 exhaustive non-FMA). */
 /* @implements REQ-CORE-LLR-001 */
 static float mcu_geo_sin_ht(float x)
 {
-    float x_rnd = x + ((x >= 0.0f) ? 0.5f : -0.5f);
-    int32_t k = (int32_t)x_rnd;
-    float u = x - (float)k;
+    float half = (x > 0.5f) ? 0.5f : ((x < -0.5f) ? -0.5f : 0.0f);
+    float u = x;
+    if (half != 0.0f) { /* false for latitudes and for NaN, which has no integer value */
+        float x_rnd = x + half;
+        int32_t k = (int32_t)x_rnd;
+        u = ((((uint32_t)k) & 1U) != 0U) ? (-(x - (float)k)) : (x - (float)k);
+    }
     float u2 = u * u;
-    float s = u * (3.14159260f +
-                   (u2 * (-5.16770808f +
-                          (u2 * (2.55005096f +
-                                 (u2 * (-0.59816125f + (u2 * 0.07744642f))))))));
-    return ((((uint32_t)k) & 1U) != 0U) ? (-s) : s;
+    return u * (3.14159260f +
+                (u2 * (-5.16770808f +
+                       (u2 * (2.55005096f +
+                              (u2 * (-0.59816125f + (u2 * 0.07744642f))))))));
 }
 
 /* @implements REQ-CORE-LLR-001 */
@@ -104,8 +107,7 @@ static inline float mcu_geo_sqrtf_pos(float x)
 /* @implements REQ-CORE-LLR-002 */
 static inline float mcu_geo_sqrtf_pos(float x)
 {
-    uint32_t bits = (mcu_geo_f32_to_u32(x) >> 1U) + 0x1fc00000U;
-    float g = mcu_geo_u32_to_f32(bits);
+    float g = mcu_geo_u32_to_f32((mcu_geo_f32_to_u32(x) >> 1U) + 0x1fc00000U);
     g = 0.5f * (g + (x / g));
     g = 0.5f * (g + (x / g));
     g = 0.5f * (g + (x / g));
@@ -182,8 +184,7 @@ static inline float mcu_geo_atan2_deg(float y, float x)
 
 #endif /* MCU_GEO_NO_LIBM */
 
-/* Non-negative cos(lat_deg) for lat_deg in [-90, 90]; exact +0.0f at both poles
- * regardless of libm rounding or FMA contraction. */
+/* Non-negative cos(lat_deg) on [-90, 90]; exact +0.0f at both poles whatever libm or FMA rounds. */
 /* @implements REQ-CORE-LLR-004 */
 static inline float mcu_geo_cos_lat_deg(float lat_deg)
 {
@@ -196,12 +197,11 @@ static inline float mcu_geo_cos_lat_deg(float lat_deg)
 /* @implements REQ-CORE-LLR-005 */
 static inline float mcu_geo_clamp_lat(float lat_deg, float lim)
 {
-    return (lat_deg > lim) ? lim : ((lat_deg < (-lim)) ? (-lim) : lat_deg);
+    return (lat_deg > lim) ? lim : ((lat_deg < (-lim)) ? (-lim) : lat_deg); /* NaN stays NaN */
 }
 
-/* Cold path of mcu_geo_wrap_lon_360: exact float32 reduction modulo 360 for any input, all the
- * way up to +/-FLT_MAX.  |lon_deg| < 256 is already reduced; every larger float32 is a multiple
- * of 2^-15 deg, so its mantissa is reduced by shift-and-subtract modulo 360 * 2^15 = 11796480. */
+/* Cold path of mcu_geo_wrap_lon_360, exact up to +/-FLT_MAX.  |lon_deg| < 256 is already reduced;
+ * a larger float32 is a multiple of 2^-15 deg, so its mantissa is reduced modulo 360 * 2^15. */
 /* @implements REQ-CORE-LLR-006 */
 static float mcu_geo_wrap_lon_360_large(float lon_deg)
 {

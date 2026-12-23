@@ -100,6 +100,7 @@ typedef struct {
  *
  * Inputs:
  *   lat_deg : WGS84 geodetic latitude in degrees (clamped to [-90, 90]; exact at the poles).
+ *             NaN gives a NaN field, which mcu_geo_mag_elements_valid() rejects.
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  *   alt_m   : Height above the WGS84 ellipsoid (HAE) in metres.
  *   year    : Decimal year in [2025.0, 2030.0] (ignored by coarse, which is centred at 2027.5).
@@ -147,11 +148,11 @@ bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, flo
  *   HAE = MSL + N,   MSL = HAE - N.
  *
  * Inputs:
- *   lat_deg : WGS84 geodetic latitude in degrees (clamped to [-90, 90]).
+ *   lat_deg : WGS84 geodetic latitude in degrees (clamped to [-90, 90]; NaN gives NaN).
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  */
 
-/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~692 B total; zero trig, zero sqrt). */
+/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~0.7 KiB total; zero trig, zero sqrt). */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg);
 
 /* Sparse geodetic spherical harmonics (L=70, M=47; ~1.8 KiB total, ~1.7 m RMS). */
@@ -465,7 +466,9 @@ bool mcu_geo_wgs84_ecef_q10_to_hae_mm(const mcu_geo_ecef_q10_t *p, int32_t *out)
 void mcu_geo_wgs84_rot_ned_from_ecef_q10(const mcu_geo_ecef_q10_t *anchor, mcu_geo_mat3_t *out);
 void mcu_geo_wgs84_down_ecef_q10(const mcu_geo_ecef_q10_t *p, float out_xyz[3]);
 
-/* Local NED displacement and offset in ECEF Q10 or direct fixed-point LLA e8 coordinates. */
+/* Local NED displacement and offset in ECEF Q10 or direct fixed-point LLA e8 coordinates.
+ * An offset that is not finite, or is 2e9 m or longer, gives a point far outside the ECEF shell.  The
+ * LLA form writes zero for any end point outside the shell. */
 void mcu_geo_wgs84_ecef_q10_delta_ned_m(const mcu_geo_ecef_q10_t *origin,
                                         const mcu_geo_ecef_q10_t *p, mcu_geo_ned_t *out);
 void mcu_geo_wgs84_ecef_q10_offset_ned_m(const mcu_geo_ecef_q10_t *origin,
@@ -480,7 +483,8 @@ void mcu_geo_wgs84_ned_transform(const mcu_geo_lla_e7_t *from_origin,
                                  const mcu_geo_lla_e7_t *to_origin,
                                  mcu_geo_ned_transform_t *out);
 
-/* WGS84 meridional (rm_out) and prime-vertical (rn_out) radii of curvature in metres. */
+/* WGS84 meridional (rm_out) and prime-vertical (rn_out) radii of curvature in metres.  The latitude
+ * is clamped to [-90, 90]; NaN gives NaN. */
 void mcu_geo_wgs84_radii_m(float lat_deg, float *rm_out, float *rn_out);
 
 /* Local second-order height correction for NED offsets in metres. Add this term to

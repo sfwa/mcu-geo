@@ -158,6 +158,16 @@ static int64_t wgs84_m_to_q10(float m)
     return ((int64_t)whole * 1024LL) + (int64_t)frac;
 }
 
+/* out = p + (dx, dy, dz), each below 2^31 m.  out may be p. */
+/* @implements REQ-WGS-LLR-001 */
+static void wgs84_add_m(const mcu_geo_ecef_q10_t *p, float dx, float dy, float dz,
+                        mcu_geo_ecef_q10_t *out)
+{
+    out->x_q10 = p->x_q10 + wgs84_m_to_q10(dx);
+    out->y_q10 = p->y_q10 + wgs84_m_to_q10(dy);
+    out->z_q10 = p->z_q10 + wgs84_m_to_q10(dz);
+}
+
 /* round(v * c) for |v| < 2^34 and c in Q36 with |c| <= 1: v = 8 vh + vl, c = 64 ch + cl, and the
  * neglected vl * cl is below 1e-8. */
 /* @implements REQ-WGS-LLR-001 */
@@ -655,9 +665,15 @@ void mcu_geo_wgs84_ecef_q10_offset_ned_m(const mcu_geo_ecef_q10_t *origin,
     float dx = (r.m[0] * ned->north_m) + (r.m[3] * ned->east_m) + (r.m[6] * ned->down_m);
     float dy = (r.m[1] * ned->north_m) + (r.m[4] * ned->east_m) + (r.m[7] * ned->down_m);
     float dz = (r.m[2] * ned->north_m) + (r.m[5] * ned->east_m) + (r.m[8] * ned->down_m);
-    out->x_q10 = origin->x_q10 + wgs84_m_to_q10(dx);
-    out->y_q10 = origin->y_q10 + wgs84_m_to_q10(dy);
-    out->z_q10 = origin->z_q10 + wgs84_m_to_q10(dz);
+    /* From 2e9 m up, end far outside the ECEF shell.  The bits of r2 sort like its value, with
+     * infinity and NaN above every limit. */
+    float r2 = (dx * dx) + (dy * dy) + (dz * dz);
+    if (mcu_geo_f32_to_u32(r2) >= mcu_geo_f32_to_u32(4.0e18f)) {
+        dx = 2.0e9f;
+        dy = 2.0e9f;
+        dz = 2.0e9f;
+    }
+    wgs84_add_m(origin, dx, dy, dz, out);
 }
 
 /* @implements REQ-WGS-LLR-007 */
@@ -965,9 +981,8 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
         const float radius = surface_r + ((float)(int32_t)hae_mm * 0.001f);
         const float along = (ct * radius) - r0;
         const float across = st * radius;
-        interp.x_q10 = p0->x_q10 + wgs84_m_to_q10((along * u0[0]) + (across * v[0]));
-        interp.y_q10 = p0->y_q10 + wgs84_m_to_q10((along * u0[1]) + (across * v[1]));
-        interp.z_q10 = p0->z_q10 + wgs84_m_to_q10((along * u0[2]) + (across * v[2]));
+        wgs84_add_m(p0, (along * u0[0]) + (across * v[0]), (along * u0[1]) + (across * v[1]),
+                    (along * u0[2]) + (across * v[2]), &interp);
     }
 
     /* Move the last metres to the requested height along the ellipsoid normal. */
@@ -976,9 +991,7 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
         wgs84_frame(&interp, &f);
         float dh = wgs84_q10_to_m(wgs84_mm_to_q10(hae_mm) - wgs84_asr(f.hae_q20, 10U));
         float dp = dh * f.n.cos_lat;
-        interp.x_q10 += wgs84_m_to_q10(dp * f.n.cos_lon);
-        interp.y_q10 += wgs84_m_to_q10(dp * f.n.sin_lon);
-        interp.z_q10 += wgs84_m_to_q10(dh * f.n.sin_lat);
+        wgs84_add_m(&interp, dp * f.n.cos_lon, dp * f.n.sin_lon, dh * f.n.sin_lat, &interp);
     }
     wgs84_copy_q10(out, &interp);
 }

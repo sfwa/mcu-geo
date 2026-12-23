@@ -80,6 +80,20 @@ static void check_finite(const char *label, float v)
     }
 }
 
+static void check_nan(const char *label, float v)
+{
+    if (v == v) {
+#ifdef MCU_GEO_QEMU_TEST
+        qemu_print("FAIL ");
+        qemu_print(label);
+        qemu_print(" (not NaN)\n");
+#else
+        fprintf(stderr, "FAIL %s: actual=%.6f expected=NaN\n", label, (double)v);
+#endif
+        failures++;
+    }
+}
+
 /* @verifies REQ-CORE-HLR-001, REQ-CORE-LLR-002, REQ-CORE-LLR-003 [normal, robustness] (test_mag_elements_octants) */
 /* @verifies REQ-WMM-HLR-002, REQ-WMM-LLR-007 [normal, robustness] (test_mag_elements_octants) */
 static void test_mag_elements_octants(void)
@@ -243,6 +257,20 @@ static void test_wmm2025_vectors(void)
         check_finite("lossless pole X", m.north_nt);
         check_finite("lossless pole Y", m.east_nt);
     }
+
+    /* A NaN latitude gives a NaN field */
+    const float nan_lats[] = {test_u32_to_f32(0x7fc00000U), test_u32_to_f32(0xffc00000U)};
+    for (size_t i = 0; i < sizeof(nan_lats) / sizeof(nan_lats[0]); ++i) {
+        mcu_geo_wmm2025_coarse(nan_lats[i], 37.0f, 0.0f, 2027.5f, &mc);
+        mcu_geo_wmm2025_sweet(nan_lats[i], 37.0f, 0.0f, 2027.5f, &ms);
+        mcu_geo_wmm2025_lossless(nan_lats[i], 37.0f, 0.0f, 2027.5f, &m);
+        const mcu_geo_mag_t *const fields[] = {&mc, &ms, &m};
+        for (size_t k = 0; k < sizeof(fields) / sizeof(fields[0]); ++k) {
+            check_nan("WMM NaN lat X", fields[k]->north_nt);
+            check_nan("WMM NaN lat Y", fields[k]->east_nt);
+            check_nan("WMM NaN lat Z", fields[k]->down_nt);
+        }
+    }
 }
 
 /* @verifies REQ-WMM-HLR-001, REQ-WMM-LLR-005 [normal] (test_wmm2025_sweet_accuracy) */
@@ -293,6 +321,10 @@ static void test_egm2008_edge_cases(void)
         check_near("sh S pole", mcu_geo_egm2008_sh(-90.0f, lons[i]), -30.1500f, 3.0f);
         check_near("tiny N pole", mcu_geo_egm2008_tiny(90.0f, lons[i]), 14.8980f, 1.0f);
         check_near("tiny S pole", mcu_geo_egm2008_tiny(-90.0f, lons[i]), -30.1500f, 1.0f);
+        check_near("tiny N pole single-valued", mcu_geo_egm2008_tiny(90.0f, lons[i]),
+                   mcu_geo_egm2008_tiny(90.0f, 0.0f), 0.0f);
+        check_near("tiny S pole single-valued", mcu_geo_egm2008_tiny(-90.0f, lons[i]),
+                   mcu_geo_egm2008_tiny(-90.0f, 0.0f), 0.0f);
     }
 
     /* Near-pole continuity across both interior and longitude-seam columns */
@@ -386,6 +418,17 @@ static void test_egm2008_edge_cases(void)
     check_near("tiny NaN lon -> 0", mcu_geo_egm2008_tiny(0.0f, nan_f), ref_tiny, 1e-5f);
     check_near("tiny Inf lon -> 0", mcu_geo_egm2008_tiny(0.0f, inf_f), ref_tiny, 1e-5f);
     check_near("tiny -720 lon -> 0", mcu_geo_egm2008_tiny(0.0f, -720.0f), ref_tiny, 1e-5f);
+    /* Latitude: NaN shows in the result, and everything past a pole, infinity included, is the pole */
+    float (*const geoid[])(float, float) = {mcu_geo_egm2008_tiny, mcu_geo_egm2008_sh,
+                                            mcu_geo_egm2008_dct15, mcu_geo_egm2008_dct32};
+    for (size_t i = 0; i < sizeof(geoid) / sizeof(geoid[0]); ++i) {
+        check_nan("geoid NaN lat", geoid[i](nan_f, 77.7f));
+        check_nan("geoid -NaN lat", geoid[i](test_u32_to_f32(0xffc00000U), 77.7f));
+        check_near("geoid lat 95", geoid[i](95.0f, 77.7f), geoid[i](90.0f, 77.7f), 0.0f);
+        check_near("geoid lat -95", geoid[i](-95.0f, 77.7f), geoid[i](-90.0f, 77.7f), 0.0f);
+        check_near("geoid lat +Inf", geoid[i](inf_f, 77.7f), geoid[i](90.0f, 77.7f), 0.0f);
+        check_near("geoid lat -Inf", geoid[i](-inf_f, 77.7f), geoid[i](-90.0f, 77.7f), 0.0f);
+    }
     /* nextafterf(-90.0f, 0.0f) == -89.99999237f: 90.0f - lat rounds to 180.0f (r == LAT_STEPS) */
     float lat_near_spole = test_u32_to_f32(0xc2b3ffffU);
     check_near("dct15 near-S-pole clamp", mcu_geo_egm2008_dct15(lat_near_spole, 0.0f), -30.1500f, 0.1f);
@@ -2851,6 +2894,10 @@ static void test_mag_validity(void)
     check_true("mag_valid nan N", !mcu_geo_mag_elements_valid(&m_n, &el));
     check_true("mag_valid inf E", !mcu_geo_mag_elements_valid(&m_e, &el));
     check_true("mag_valid nan D", !mcu_geo_mag_elements_valid(&m_d, &el));
+    /* The field from a NaN latitude is rejected as well */
+    mcu_geo_mag_t m_lat;
+    mcu_geo_wmm2025_sweet(qnan, 0.0f, 0.0f, 2026.0f, &m_lat);
+    check_true("mag_valid nan lat field", !mcu_geo_mag_elements_valid(&m_lat, &el));
     /* Overflow in x*x + y*y -> non-finite horizontal_nt; overflow in z*z -> non-finite total_nt */
     mcu_geo_mag_t m_ovf = {1e25f, 1e25f, 0.0f};
     check_true("mag_valid ovf H", !mcu_geo_mag_elements_valid(&m_ovf, &el));
@@ -3230,6 +3277,14 @@ static void test_wgs84(void)
     check_true("offset +half tick", tick_q.z_q10 == 1);
     check_true("offset -half tick", tick_q.y_q10 == -1);
     check_true("offset sub-half tick", tick_q.x_q10 == eq_origin.x_q10);
+    /* An offset below 2e9 m counts in full */
+    static const float long_steps[] = {1.0e9f, -1.0e9f, 1.9e9f, -1.9e9f};
+    for (size_t i = 0; i < sizeof(long_steps) / sizeof(long_steps[0]); ++i) {
+        const mcu_geo_ned_t long_step = {long_steps[i], 0.0f, 0.0f};
+        mcu_geo_wgs84_ecef_q10_offset_ned_m(&eq_origin, &long_step, &tick_q);
+        check_true("offset below 2e9 m", tick_q.x_q10 == eq_origin.x_q10 && tick_q.y_q10 == 0 &&
+                                             tick_q.z_q10 == ((int64_t)long_steps[i] * 1024LL));
+    }
 
     /* 4. LLA e8 delta NED & offset NED round-trip + antimeridian */
     static const mcu_geo_lla_e8_t orig8 = {-3780000000LL, 14490000000LL, 50000};
@@ -3241,6 +3296,21 @@ static void test_wgs84(void)
     check_near("lla_e8 ned N", back_ned.north_m, step_ned.north_m, 0.05f);
     check_near("lla_e8 ned E", back_ned.east_m, step_ned.east_m, 0.05f);
     check_near("lla_e8 ned D", back_ned.down_m, step_ned.down_m, 0.05f);
+
+    /* An offset that is not finite, or is 2e9 m or longer, ends far from the Earth */
+    const float bad_steps[] = {qnan, test_u32_to_f32(0xffc00000U), test_u32_to_f32(0x7f800000U),
+                               test_u32_to_f32(0xff800000U), 2.0e9f, -3.0e9f, 1.0e20f, -3.4e38f};
+    for (size_t i = 0; i < 3U * (sizeof(bad_steps) / sizeof(bad_steps[0])); ++i) {
+        const float bad = bad_steps[i / 3U];
+        const mcu_geo_ned_t far_step = {(i % 3U == 0U) ? bad : 10.0f, (i % 3U == 1U) ? bad : 20.0f,
+                                        (i % 3U == 2U) ? bad : 30.0f};
+        mcu_geo_ecef_q10_t far_q = {1, 2, 3};
+        mcu_geo_lla_e8_t far8 = {1, 2, 3};
+        mcu_geo_wgs84_ecef_q10_offset_ned_m(&eq_origin, &far_step, &far_q);
+        mcu_geo_wgs84_lla_e8_offset_ned_m(&orig8, &far_step, &far8);
+        check_true("bad offset is outside the shell", !mcu_geo_wgs84_is_ecef_q10(&far_q));
+        check_true("bad lla offset gives 0", far8.lat_e8 == 0 && far8.lon_e8 == 0 && far8.hae_mm == 0);
+    }
 
     /* @verifies REQ-WGS-LLR-009 [normal, robustness] (test_wgs84) */
     /* 5. Rigid NED transform between Melbourne and Sydney */
@@ -3267,6 +3337,9 @@ static void test_wgs84(void)
     mcu_geo_wgs84_radii_m(90.0f, &rm, &rn);
     check_near("radii pole M", rm, 6399593.6f, 2.0f);
     check_near("radii pole N", rn, 6399593.6f, 2.0f);
+    mcu_geo_wgs84_radii_m(qnan, &rm, &rn);
+    check_nan("radii NaN M", rm);
+    check_nan("radii NaN N", rn);
 
     /* @verifies REQ-WGS-LLR-013 [normal, robustness] (test_wgs84) */
     check_near("tangent origin", mcu_geo_wgs84_tangent_correction_m(0.0f, 0.0f), 0.0f, 0.0f);

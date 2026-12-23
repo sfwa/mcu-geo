@@ -156,11 +156,13 @@ static float DCT_EVAL_IMPL(float lat_deg, float lon_deg)
     float down = (90.0f - lat) * ((float)DCT_LAT_STEPS / 180.0f);
     float across = lon * ((float)DCT_GRID_COLS / 360.0f);
 
-    /* Grid rows run from the north pole (0) to the south pole (DCT_LAT_STEPS). */
-    unsigned r = (unsigned)down;
-    if (r >= DCT_LAT_STEPS) {
-        r = DCT_LAT_STEPS - 1U;
+    /* Grid rows run from the north pole (0) to the south pole (DCT_LAT_STEPS).  The last cell also
+     * takes the south pole and NaN, which v carries into the result. */
+    float row = (float)DCT_LAT_STEPS - 1.0f;
+    if (down < row) {
+        row = down;
     }
+    unsigned r = (unsigned)row;
     float v = down - (float)r;
     unsigned c = (unsigned)across;
     float u = across - (float)c;

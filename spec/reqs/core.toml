@@ -36,7 +36,7 @@ id = "REQ-CORE-LLR-001"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Half-turn minimax and degree sine/cosine (mcu_geo_sin_ht, mcu_geo_sin_deg, mcu_geo_cos_deg)"
-text = "mcu_geo_sin_ht, mcu_geo_sin_deg, and mcu_geo_cos_deg shall evaluate sin(deg) and cos(deg) via a degree-9 odd minimax half-turn polynomial with peak absolute error <= 1.9e-7 when MCU_GEO_NO_LIBM=1, or delegate to sinf/cosf when MCU_GEO_NO_LIBM=0."
+text = "mcu_geo_sin_ht, mcu_geo_sin_deg, and mcu_geo_cos_deg shall evaluate sin(deg) and cos(deg) via a degree-9 odd minimax half-turn polynomial with peak absolute error <= 1.9e-7 when MCU_GEO_NO_LIBM=1, or delegate to sinf/cosf when MCU_GEO_NO_LIBM=0. NaN shall give NaN without being converted to an integer."
 rationale = "Provides accurate single-precision trig across WMM2025, EGM2008, and WGS84 without libm dependencies."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -76,7 +76,7 @@ id = "REQ-CORE-LLR-005"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Symmetric latitude clamping (mcu_geo_clamp_lat)"
-text = "mcu_geo_clamp_lat(lat_deg, lim) shall return lim when lat_deg > lim, -lim when lat_deg < -lim, and lat_deg otherwise."
+text = "mcu_geo_clamp_lat(lat_deg, lim) shall return lim when lat_deg > lim, -lim when lat_deg < -lim, and lat_deg otherwise, so that NaN stays NaN."
 rationale = "Prevents out-of-domain latitude inputs from causing invalid grid indices or trigonometric singularities."
 verification = ["test"]
 test_types = ["normal", "robustness"]

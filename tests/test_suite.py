@@ -90,6 +90,10 @@ def find_arm_clang(tmp: Path) -> str | None:
     return cand if res.returncode == 0 else None
 
 
+# GCC leaves float-to-integer overflow out of its undefined group.
+SANITIZE = "-fsanitize=address,undefined,float-cast-overflow"
+
+
 def run_host_tests(tmp: Path, cc: str) -> None:
     san_env = {
         "ASAN_OPTIONS": "halt_on_error=1:abort_on_error=1",
@@ -103,23 +107,23 @@ def run_host_tests(tmp: Path, cc: str) -> None:
         ("host-no-libm-wmm-lut", ["-O2", "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_WMM_NORM_LUT=1"], [], {}),
         (
             "host-asan-ubsan",
-            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
-            ["-fsanitize=address,undefined"],
+            ["-O1", "-g", SANITIZE, "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=1"],
+            [SANITIZE],
             san_env,
         ),
         (
             "host-asan-ubsan-fast-le",
             [
-                "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                "-O1", "-g", SANITIZE, "-fno-sanitize-recover=all",
                 "-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_FAST_UNALIGNED_LE=1",
             ],
-            ["-fsanitize=address,undefined"],
+            [SANITIZE],
             san_env,
         ),
         (
             "host-asan-ubsan-libm",
-            ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=0"],
-            ["-fsanitize=address,undefined", "-lm"],
+            ["-O1", "-g", SANITIZE, "-fno-sanitize-recover=all", "-DMCU_GEO_NO_LIBM=0"],
+            [SANITIZE, "-lm"],
             san_env,
         ),
     ]

@@ -131,6 +131,9 @@ translation units under `src/`:
     check `mcu_geo_wmm2025_params_valid()` and `mcu_geo_mag_elements_valid()` before using
     WMM2025 outputs for heading/navigation solutions (especially inside the polar blackout zone
     `H < 2000 nT` or caution zone `H < 6000 nT`).
+  - The WMM2025 models, the EGM2008 models and `mcu_geo_wgs84_radii_m` clamp the latitude to
+    [-90, 90] deg and return NaN for a NaN latitude, so a bad latitude shows in the result. A NaN
+    or infinite longitude counts as 0 and does not show.
   - `mcu_geo_wgs84_distance_bearing_e7` loses accuracy near the antipode of the first point: the
     bearing error reaches about 4 deg 150 km from it, 15 deg 75 km from it and 90 deg close in, and
     the distance error 23 km. Callers should not steer by that bearing within 200 km of the
@@ -138,6 +141,10 @@ translation units under `src/`:
   - `mcu_geo_wgs84_destination_e7` returns the start point for a non-finite input or a distance
     beyond 1e9 m (25 laps of the Earth). It reports no error, so callers that could pass one should
     check first.
+  - `mcu_geo_wgs84_ecef_q10_offset_ned_m` returns a point outside the ECEF shell for an NED offset
+    that is not finite or ends far from the Earth; `mcu_geo_wgs84_is_ecef_q10()` rejects that point.
+    `mcu_geo_wgs84_lla_e8_offset_ned_m` returns latitude, longitude and height 0 for such an offset,
+    which looks like a real place, so callers that could pass one should check first.
   - Untrusted or removable-storage MGT1 terrain tiles **MUST** be verified with
     `mcu_geo_terrain_verify_crc()` or `mcu_geo_terrain_verify_crc_reader()` at mount/provisioning
     time before trusting O(1) point or TAWS block-max queries.
