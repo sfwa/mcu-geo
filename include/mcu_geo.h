@@ -110,7 +110,7 @@ typedef struct {
 void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float year,
                             mcu_geo_mag_t *out);
 
-/* Bit-packed sweet spot: N=10 main / N_sv=4 secular variation (centred at 2027.5), WGS84. */
+/* Bit-packed sweet spot: N=10 main / N_sv=5 secular variation (centred at 2027.5), WGS84. */
 void mcu_geo_wmm2025_sweet(float lat_deg, float lon_deg, float alt_m, float year,
                            mcu_geo_mag_t *out);
 

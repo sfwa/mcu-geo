@@ -390,6 +390,7 @@ if(MCU_GEO_BUILD_TESTS)
         test_mag_elements_octants
         test_mag_validity
         test_wmm2025_vectors
+        test_wmm2025_sweet_accuracy
         test_egm2008_edge_cases
         test_wgs84
         test_isa

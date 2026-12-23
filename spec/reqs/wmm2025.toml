@@ -66,8 +66,8 @@ id = "REQ-WMM-LLR-005"
 level = "LLR"
 parent = "REQ-WMM-HLR-001"
 title = "Bit-packed sweet-spot WMM2025 entrypoint (mcu_geo_wmm2025_sweet)"
-text = "mcu_geo_wmm2025_sweet shall evaluate the N=10 main / N_sv=4 secular-variation WGS84 WMM2025 model centred at 2027.5 via wmm2025_sweet_eval_impl."
-rationale = "Provides ~79 nT RMS global field-vector accuracy in ~1.2 KiB flash."
+text = "mcu_geo_wmm2025_sweet shall evaluate the N=10 main / N_sv=5 secular-variation WGS84 WMM2025 model centred at 2027.5 via wmm2025_sweet_eval_impl, with a sea-level field-vector error of at most 53 nT RMS (global area mean, 2025.0 to 2030.0) and 150 nT peak against mcu_geo_wmm2025_lossless."
+rationale = "Keeps the truncation and quantization error well below the 216 nT uncertainty of WMM2025 itself in ~1.2 KiB flash."
 verification = ["test"]
 test_types = ["normal", "robustness"]
 

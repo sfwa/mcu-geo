@@ -177,9 +177,9 @@ static void test_wmm2025_vectors(void)
     /* Sweet spot and coarse agree within their documented error bounds */
     mcu_geo_mag_t ms, mc;
     mcu_geo_wmm2025_sweet(-37.8f, 144.9f, 50.0f, 2026.5f, &ms);
-    check_near("Melb sweet X", ms.north_nt, 21256.86f, 250.0f);
-    check_near("Melb sweet Y", ms.east_nt, 4483.41f, 250.0f);
-    check_near("Melb sweet Z", ms.down_nt, -55868.61f, 250.0f);
+    check_near("Melb sweet X", ms.north_nt, 21256.86f, 150.0f);
+    check_near("Melb sweet Y", ms.east_nt, 4483.41f, 150.0f);
+    check_near("Melb sweet Z", ms.down_nt, -55868.61f, 150.0f);
 
     mcu_geo_wmm2025_coarse(-37.8f, 144.9f, 50.0f, 2026.5f, &mc);
     check_near("Melb coarse X", mc.north_nt, 21256.86f, 2500.0f);
@@ -188,8 +188,8 @@ static void test_wmm2025_vectors(void)
 
     /* Near-pole bounds for sweet and coarse */
     mcu_geo_wmm2025_sweet(-89.98f, 0.0f, 0.0f, 2025.0f, &ms);
-    check_near("S pole 89.98S sweet X", ms.north_nt, 14344.0368f, 250.0f);
-    check_near("S pole 89.98S sweet Z", ms.down_nt, -51697.7686f, 250.0f);
+    check_near("S pole 89.98S sweet X", ms.north_nt, 14344.0368f, 150.0f);
+    check_near("S pole 89.98S sweet Z", ms.down_nt, -51697.7686f, 150.0f);
     mcu_geo_wmm2025_coarse(-89.98f, 0.0f, 0.0f, 2025.0f, &mc);
     check_near("S pole 89.98S coarse X", mc.north_nt, 14344.0368f, 2500.0f);
     check_near("S pole 89.98S coarse Z", mc.down_nt, -51697.7686f, 2500.0f);
@@ -243,6 +243,38 @@ static void test_wmm2025_vectors(void)
         check_finite("lossless pole X", m.north_nt);
         check_finite("lossless pole Y", m.east_nt);
     }
+}
+
+/* @verifies REQ-WMM-HLR-001, REQ-WMM-LLR-005 [normal] (test_wmm2025_sweet_accuracy) */
+static void test_wmm2025_sweet_accuracy(void)
+{
+    /* 16 equal-area latitude bands (asin(odd / 16)) x 25 meridians; Simpson weights over the epochs
+     * average the squared error, which is quadratic in time, exactly over 2025.0 to 2030.0. */
+    static const float lats[] = {3.5833f,  10.8069f, 18.2100f, 25.9445f,
+                                 34.2289f, 43.4325f, 54.3409f, 69.6359f};
+    static const float years[] = {2025.0f, 2027.5f, 2030.0f};
+    static const float weights[] = {1.0f, 4.0f, 1.0f};
+    float sum = 0.0f;
+    float worst = 0.0f;
+    for (unsigned t = 0; t < 3U; ++t) {
+        for (unsigned i = 0; i < 16U; ++i) {
+            const float lat = (i < 8U) ? lats[i] : -lats[i - 8U];
+            for (unsigned j = 0; j < 25U; ++j) {
+                const float lon = 14.4f * (float)j - 180.0f;
+                mcu_geo_mag_t ms, ml;
+                mcu_geo_wmm2025_sweet(lat, lon, 0.0f, years[t], &ms);
+                mcu_geo_wmm2025_lossless(lat, lon, 0.0f, years[t], &ml);
+                const float dn = ms.north_nt - ml.north_nt;
+                const float de = ms.east_nt - ml.east_nt;
+                const float dd = ms.down_nt - ml.down_nt;
+                const float d2 = dn * dn + de * de + dd * dd;
+                sum += weights[t] * d2;
+                worst = (d2 > worst) ? d2 : worst;
+            }
+        }
+    }
+    check_near("WMM sweet mean square error", sum / (6.0f * 16.0f * 25.0f), 0.0f, 53.0f * 53.0f);
+    check_near("WMM sweet worst square error", worst, 0.0f, 150.0f * 150.0f);
 }
 
 /* @verifies REQ-CORE-HLR-001, REQ-CORE-HLR-002, REQ-CORE-LLR-006, REQ-CORE-LLR-007, REQ-CORE-LLR-008, REQ-CORE-LLR-009, REQ-CORE-LLR-010 [normal, robustness] (test_egm2008_edge_cases) */
@@ -3855,6 +3887,7 @@ int main(int argc, char **argv)
         {"test_mag_elements_octants", test_mag_elements_octants},
         {"test_mag_validity", test_mag_validity},
         {"test_wmm2025_vectors", test_wmm2025_vectors},
+        {"test_wmm2025_sweet_accuracy", test_wmm2025_sweet_accuracy},
         {"test_egm2008_edge_cases", test_egm2008_edge_cases},
         {"test_wgs84", test_wgs84},
         {"test_isa", test_isa},
@@ -3903,6 +3936,7 @@ int main(void)
     test_mag_elements_octants();
     test_mag_validity();
     test_wmm2025_vectors();
+    test_wmm2025_sweet_accuracy();
     test_egm2008_edge_cases();
     test_wgs84();
     test_isa();

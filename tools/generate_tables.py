@@ -1074,10 +1074,13 @@ def main() -> None:
     ap.add_argument("--egm2008", type=Path, default=ROOT.parent / "geoids" / "egm2008-1.pgm")
     ap.add_argument("--out-dir", type=Path, default=DATA_DIR,
                     help="Output directory for generated C headers (use a symlink on filesystems without RENAME_EXCHANGE for single-syscall switching)")
-    ap.add_argument("--wmm-sweet-qm", type=float, default=8.0,
-                    help="WMM2025 sweet-spot main-field quantization step in nT (default 8.0; e.g. 6.0 with --wmm-sweet-qs 6.25 for lower RMS at same 102 B size)")
-    ap.add_argument("--wmm-sweet-qs", type=float, default=3.0,
-                    help="WMM2025 sweet-spot secular-variation quantization step in nT/yr (default 3.0)")
+    # The default steps keep every sweet-spot (g, h) quad within one 32-bit peek, have a ratio (0.75)
+    # that fits a vmov.f32 immediate, and give a low worst-case declination error next to the 2000 nT
+    # blackout zones as well as a low RMS error.
+    ap.add_argument("--wmm-sweet-qm", type=float, default=3.64,
+                    help="WMM2025 sweet-spot main-field quantization step in nT (default 3.64)")
+    ap.add_argument("--wmm-sweet-qs", type=float, default=2.73,
+                    help="WMM2025 sweet-spot secular-variation quantization step in nT/yr (default 2.73)")
     ap.add_argument("--tiny-mode", choices=("sampled", "fitted"), default="sampled",
                     help="15 deg tiny grid mode: exact 15 deg node sampling or weighted least-squares fit")
     ap.add_argument("--dct15-mode", choices=("sampled", "fitted"), default="sampled",
@@ -1102,18 +1105,14 @@ def main() -> None:
     print("Generating WMM2025 tables...")
     g, h, gd, hd = load_wmm(args.wmm)
     staged.append(generate_wmm_coarse(g, h, gd, hd))
-    sweet_q_desc = (
-        "q=8/3"
-        if (args.wmm_sweet_qm == 8.0 and args.wmm_sweet_qs == 3.0)
-        else f"q={args.wmm_sweet_qm:g}/{args.wmm_sweet_qs:g}"
-    )
+    sweet_q_desc = f"q={args.wmm_sweet_qm:g}/{args.wmm_sweet_qs:g}"
     staged.append(
         generate_wmm_bitpack(
             "wmm2025_sweet_data.h",
             "MCU_GEO_WMM2025_SWEET_DATA_H",
             "wmm2025_sweet",
-            f"WMM2025 bit-packed sweet spot (N=10, N_sv=4, {sweet_q_desc}, centred 2027.5).",
-            g, h, gd, hd, N=10, Nsv=4, qm=args.wmm_sweet_qm, qs=args.wmm_sweet_qs, ref_yr=2027.5,
+            f"WMM2025 bit-packed sweet spot (N=10, N_sv=5, {sweet_q_desc}, centred 2027.5).",
+            g, h, gd, hd, N=10, Nsv=5, qm=args.wmm_sweet_qm, qs=args.wmm_sweet_qs, ref_yr=2027.5,
         )
     )
     staged.append(

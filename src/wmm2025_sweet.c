@@ -1,6 +1,6 @@
 /*
- * WMM2025 bit-packed sweet spot (N=10 main, N_sv=4 secular variation centred at 2027.5,
- * q_main=8 nT, q_sv=3 nT/yr, full WGS84 ellipsoid and altitude).  MIT licence.
+ * WMM2025 bit-packed sweet spot (N=10 main, N_sv=5 secular variation centred at 2027.5,
+ * q_main=3.64 nT, q_sv=2.73 nT/yr, full WGS84 ellipsoid and altitude).  MIT licence.
  */
 #include "mcu_geo_internal.h"
 #include "data/wmm2025_sweet_data.h"
