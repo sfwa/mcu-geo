@@ -9,7 +9,7 @@
   "statement_policy": "per-instantiation",
   "branch_policy": "per-instantiation",
   "mcdc_policy": "per-instantiation",
-  "git_commit": "46b082a",
+  "git_commit": "5be8641",
   "compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)",
   "llvm_cov": "Ubuntu LLVM version 18.1.3",
   "primary_config": "no-libm",
@@ -20,32 +20,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2284,
-          "covered": 2284,
+          "count": 2296,
+          "covered": 2296,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 196,
-          "covered": 196,
+          "count": 197,
+          "covered": 197,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 201,
-          "covered": 201,
+          "count": 202,
+          "covered": 202,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3603,
-          "covered": 3603,
+          "count": 3619,
+          "covered": 3619,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1362,
-          "covered": 1362,
+          "count": 1372,
+          "covered": 1372,
           "missed": 0,
           "percent": 100.0
         },
@@ -213,8 +213,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 201,
-            "covered": 201,
+            "count": 203,
+            "covered": 203,
             "missed": 0,
             "percent": 100.0
           },
@@ -285,8 +285,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -303,14 +303,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -420,8 +420,8 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 119,
-            "covered": 119,
+            "count": 124,
+            "covered": 124,
             "missed": 0,
             "percent": 100.0
           },
@@ -438,14 +438,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 175,
-            "covered": 175,
+            "count": 178,
+            "covered": 178,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 56,
-            "covered": 56,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -555,32 +555,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 303,
-            "covered": 303,
+            "count": 306,
+            "covered": 306,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 798,
-            "covered": 798,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 164,
-            "covered": 164,
+            "count": 166,
+            "covered": 166,
             "missed": 0,
             "percent": 100.0
           },
@@ -791,32 +791,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2233,
-          "covered": 2233,
+          "count": 2240,
+          "covered": 2240,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 195,
-          "covered": 195,
+          "count": 196,
+          "covered": 196,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 200,
-          "covered": 200,
+          "count": 201,
+          "covered": 201,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3538,
-          "covered": 3538,
+          "count": 3551,
+          "covered": 3551,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1326,
-          "covered": 1326,
+          "count": 1332,
+          "covered": 1332,
           "missed": 0,
           "percent": 100.0
         },
@@ -984,8 +984,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 201,
-            "covered": 201,
+            "count": 203,
+            "covered": 203,
             "missed": 0,
             "percent": 100.0
           },
@@ -1056,8 +1056,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -1074,14 +1074,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -1326,32 +1326,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 285,
-            "covered": 285,
+            "count": 288,
+            "covered": 288,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 767,
-            "covered": 767,
+            "count": 773,
+            "covered": 773,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 150,
-            "covered": 150,
+            "count": 152,
+            "covered": 152,
             "missed": 0,
             "percent": 100.0
           },
@@ -1562,32 +1562,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2281,
-          "covered": 2281,
+          "count": 2293,
+          "covered": 2293,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 196,
-          "covered": 196,
+          "count": 197,
+          "covered": 197,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 201,
-          "covered": 201,
+          "count": 202,
+          "covered": 202,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3598,
-          "covered": 3598,
+          "count": 3614,
+          "covered": 3614,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1362,
-          "covered": 1362,
+          "count": 1372,
+          "covered": 1372,
           "missed": 0,
           "percent": 100.0
         },
@@ -1755,8 +1755,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 193,
-            "covered": 193,
+            "count": 195,
+            "covered": 195,
             "missed": 0,
             "percent": 100.0
           },
@@ -1827,8 +1827,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -1845,14 +1845,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -1962,8 +1962,8 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 118,
-            "covered": 118,
+            "count": 123,
+            "covered": 123,
             "missed": 0,
             "percent": 100.0
           },
@@ -1980,14 +1980,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 178,
-            "covered": 178,
+            "count": 181,
+            "covered": 181,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 56,
-            "covered": 56,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -2097,32 +2097,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 303,
-            "covered": 303,
+            "count": 306,
+            "covered": 306,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 798,
-            "covered": 798,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 164,
-            "covered": 164,
+            "count": 166,
+            "covered": 166,
             "missed": 0,
             "percent": 100.0
           },
@@ -2333,32 +2333,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2284,
-          "covered": 2284,
+          "count": 2296,
+          "covered": 2296,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 196,
-          "covered": 196,
+          "count": 197,
+          "covered": 197,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 201,
-          "covered": 201,
+          "count": 202,
+          "covered": 202,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3607,
-          "covered": 3607,
+          "count": 3622,
+          "covered": 3622,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1362,
-          "covered": 1362,
+          "count": 1372,
+          "covered": 1372,
           "missed": 0,
           "percent": 100.0
         },
@@ -2526,8 +2526,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 201,
-            "covered": 201,
+            "count": 203,
+            "covered": 203,
             "missed": 0,
             "percent": 100.0
           },
@@ -2598,8 +2598,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -2616,14 +2616,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -2733,8 +2733,8 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 119,
-            "covered": 119,
+            "count": 124,
+            "covered": 124,
             "missed": 0,
             "percent": 100.0
           },
@@ -2751,14 +2751,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 179,
-            "covered": 179,
+            "count": 181,
+            "covered": 181,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 56,
-            "covered": 56,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -2868,32 +2868,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 303,
-            "covered": 303,
+            "count": 306,
+            "covered": 306,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 798,
-            "covered": 798,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 164,
-            "covered": 164,
+            "count": 166,
+            "covered": 166,
             "missed": 0,
             "percent": 100.0
           },
@@ -3104,32 +3104,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2292,
-          "covered": 2292,
+          "count": 2304,
+          "covered": 2304,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 196,
-          "covered": 196,
+          "count": 197,
+          "covered": 197,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 201,
-          "covered": 201,
+          "count": 202,
+          "covered": 202,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3603,
-          "covered": 3603,
+          "count": 3619,
+          "covered": 3619,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1362,
-          "covered": 1362,
+          "count": 1372,
+          "covered": 1372,
           "missed": 0,
           "percent": 100.0
         },
@@ -3297,8 +3297,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 201,
-            "covered": 201,
+            "count": 203,
+            "covered": 203,
             "missed": 0,
             "percent": 100.0
           },
@@ -3369,8 +3369,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -3387,14 +3387,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -3504,8 +3504,8 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 119,
-            "covered": 119,
+            "count": 124,
+            "covered": 124,
             "missed": 0,
             "percent": 100.0
           },
@@ -3522,14 +3522,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 175,
-            "covered": 175,
+            "count": 178,
+            "covered": 178,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 56,
-            "covered": 56,
+            "count": 60,
+            "covered": 60,
             "missed": 0,
             "percent": 100.0
           },
@@ -3639,32 +3639,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 303,
-            "covered": 303,
+            "count": 306,
+            "covered": 306,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 798,
-            "covered": 798,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 164,
-            "covered": 164,
+            "count": 166,
+            "covered": 166,
             "missed": 0,
             "percent": 100.0
           },
@@ -3875,32 +3875,32 @@
       "ldflags": [],
       "totals": {
         "regions": {
-          "count": 2286,
-          "covered": 2286,
+          "count": 2298,
+          "covered": 2298,
           "missed": 0,
           "percent": 100.0
         },
         "functions": {
-          "count": 196,
-          "covered": 196,
+          "count": 197,
+          "covered": 197,
           "missed": 0,
           "percent": 100.0
         },
         "instantiations": {
-          "count": 201,
-          "covered": 201,
+          "count": 202,
+          "covered": 202,
           "missed": 0,
           "percent": 100.0
         },
         "lines": {
-          "count": 3609,
-          "covered": 3609,
+          "count": 3625,
+          "covered": 3625,
           "missed": 0,
           "percent": 100.0
         },
         "branches": {
-          "count": 1364,
-          "covered": 1364,
+          "count": 1374,
+          "covered": 1374,
           "missed": 0,
           "percent": 100.0
         },
@@ -4068,8 +4068,8 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 201,
-            "covered": 201,
+            "count": 203,
+            "covered": 203,
             "missed": 0,
             "percent": 100.0
           },
@@ -4140,8 +4140,8 @@
         {
           "file": "src/egm2008_tiny.c",
           "regions": {
-            "count": 8,
-            "covered": 8,
+            "count": 12,
+            "covered": 12,
             "missed": 0,
             "percent": 100.0
           },
@@ -4158,14 +4158,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 27,
-            "covered": 27,
+            "count": 32,
+            "covered": 32,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 6,
-            "covered": 6,
+            "count": 10,
+            "covered": 10,
             "missed": 0,
             "percent": 100.0
           },
@@ -4275,8 +4275,8 @@
         {
           "file": "src/mcu_geo_internal.h",
           "regions": {
-            "count": 121,
-            "covered": 121,
+            "count": 126,
+            "covered": 126,
             "missed": 0,
             "percent": 100.0
           },
@@ -4293,14 +4293,14 @@
             "percent": 100.0
           },
           "lines": {
-            "count": 181,
-            "covered": 181,
+            "count": 184,
+            "covered": 184,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 58,
-            "covered": 58,
+            "count": 62,
+            "covered": 62,
             "missed": 0,
             "percent": 100.0
           },
@@ -4410,32 +4410,32 @@
         {
           "file": "src/wgs84.c",
           "regions": {
-            "count": 303,
-            "covered": 303,
+            "count": 306,
+            "covered": 306,
             "missed": 0,
             "percent": 100.0
           },
           "functions": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "instantiations": {
-            "count": 63,
-            "covered": 63,
+            "count": 64,
+            "covered": 64,
             "missed": 0,
             "percent": 100.0
           },
           "lines": {
-            "count": 798,
-            "covered": 798,
+            "count": 804,
+            "covered": 804,
             "missed": 0,
             "percent": 100.0
           },
           "branches": {
-            "count": 164,
-            "covered": 164,
+            "count": 166,
+            "covered": 166,
             "missed": 0,
             "percent": 100.0
           },

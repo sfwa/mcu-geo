@@ -396,12 +396,12 @@ Baseline snapshot (`sfwa-qa` `per-instantiation-v2`, Ubuntu Clang 18.1.3; full p
 
 | Suite / Configuration | Regions | Functions | Lines | Branches | MC/DC Conditions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unit` / `no-libm` (primary) | 2,284 / 2,284 (**100.00%**) | 196 / 196 (**100.00%**) | 3,603 / 3,603 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `libm` | 2,233 / 2,233 (**100.00%**) | 195 / 195 (**100.00%**) | 3,538 / 3,538 (**100.00%**) | 1,326 / 1,326 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-fast-le` | 2,281 / 2,281 (**100.00%**) | 196 / 196 (**100.00%**) | 3,598 / 3,598 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-soft-sqrt` | 2,284 / 2,284 (**100.00%**) | 196 / 196 (**100.00%**) | 3,607 / 3,607 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-wmm-lut` | 2,292 / 2,292 (**100.00%**) | 196 / 196 (**100.00%**) | 3,603 / 3,603 (**100.00%**) | 1,362 / 1,362 (**100.00%**) | 297 / 297 (**100.00%**) |
-| `unit` / `no-libm-soft-ctz` | 2,286 / 2,286 (**100.00%**) | 196 / 196 (**100.00%**) | 3,609 / 3,609 (**100.00%**) | 1,364 / 1,364 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm` (primary) | 2,296 / 2,296 (**100.00%**) | 197 / 197 (**100.00%**) | 3,619 / 3,619 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `libm` | 2,240 / 2,240 (**100.00%**) | 196 / 196 (**100.00%**) | 3,551 / 3,551 (**100.00%**) | 1,332 / 1,332 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-fast-le` | 2,293 / 2,293 (**100.00%**) | 197 / 197 (**100.00%**) | 3,614 / 3,614 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-soft-sqrt` | 2,296 / 2,296 (**100.00%**) | 197 / 197 (**100.00%**) | 3,622 / 3,622 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-wmm-lut` | 2,304 / 2,304 (**100.00%**) | 197 / 197 (**100.00%**) | 3,619 / 3,619 (**100.00%**) | 1,372 / 1,372 (**100.00%**) | 297 / 297 (**100.00%**) |
+| `unit` / `no-libm-soft-ctz` | 2,298 / 2,298 (**100.00%**) | 197 / 197 (**100.00%**) | 3,625 / 3,625 (**100.00%**) | 1,374 / 1,374 (**100.00%**) | 297 / 297 (**100.00%**) |
 
 Regenerating the checked-in `src/data/*.h` headers from source data (requires Python 3, `numpy`, `scipy`, NOAA `WMM.COF` or `wmm2025_coefficients.inc`, and GeographicLib `egm2008-1.pgm`; validates all 90 unique WMM2025 degree/order pairs, COF model/epoch, positive finite float32 scales, coefficient integer bounds, and bit-stream/index limits even under `python3 -O`; refuses to overwrite destinations containing unrecognized/caller-owned files; serializes publication under a process-lifetime `flock` and publishes atomically via kernel directory exchange or symlink switch — point `--out-dir` at a symlink on filesystems lacking `RENAME_EXCHANGE`/`RENAME_SWAP` for single-syscall cross-file switching):
 
