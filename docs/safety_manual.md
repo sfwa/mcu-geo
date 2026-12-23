@@ -180,6 +180,11 @@ translation units under `src/`:
     sea-level pressure to **50–120 kPa**. It uses a 6,356,766 m geopotential
     radius. The caller supplies altitude in the intended vertical datum.
     A WGS84 ellipsoid height may require a geoid correction first.
+  - The two-layer and the three-layer model both use g₀ = 9.80665 m/s² and the ICAO gas constant
+    287.05287 J/(kg·K). The 1976 standard implies 287.05307, so the three-layer pressure is
+    lower than its tables by 1.1 ppm at 11 km and 3.4 ppm at 32 km. Float32 rounding adds up to
+    2 ppm. The two-layer model holds its 500 km pressure and density above that altitude, so
+    they never reach zero.
   - State evaluation and state bounds replace each nonfinite input with zero
     before clamping. Log-density derivatives use the lower layer at each
     transition and return zero outside the altitude domain or for nonfinite
@@ -187,7 +192,7 @@ translation units under `src/`:
     clamped tails in the interval. A nonfinite endpoint requests the full
     gradient range including zero. Offsets are constant over each interval.
   - Bounds include float32 margins of 2 ppm for temperature and sound speed,
-    20 ppm for pressure and density, and 10 ppm for nonzero gradient limits.
+    5 ppm for pressure and density, and 10 ppm for nonzero gradient limits.
     They enclose model outputs. Account separately for atmospheric variability,
     altitude errors and uncertainty in the day offsets.
   - For the local WGS84 tangent approximation, supply finite metre offsets

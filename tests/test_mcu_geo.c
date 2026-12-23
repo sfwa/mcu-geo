@@ -3635,6 +3635,12 @@ static void test_isa76_profile(void)
         {5000.0f, {20.0f, 1500.0f}, {275.675543f, 57266.9032f, 0.723674994f, 332.846569f}},
         {15000.0f, {-20.0f, -1800.0f}, {196.65f, 9793.12517f, 0.173486410f, 281.120127f}},
         {25000.0f, {20.0f, 1500.0f}, {241.552065f, 3475.56067f, 0.050124751f, 311.566203f}},
+        /* Upper layer, where the pressure sums the rounding errors of three layers. */
+        {24000.0f, {0.0f, 0.0f}, {220.559729f, 2971.73943f, 0.0469377874f, 297.720044f}},
+        {28367.0f, {0.0f, 0.0f}, {224.890975f, 1529.23676f, 0.0236886771f, 300.629073f}},
+        {26000.0f, {-35.0f, 5000.0f}, {187.54409f, 1148.57231f, 0.0213350205f, 274.534327f}},
+        {31566.0f, {-50.0f, -51325.0f}, {178.060026f, 125.95803f, 0.00246432246f, 267.502707f}},
+        {31566.0f, {50.0f, 18675.0f}, {278.060026f, 2597.16756f, 0.032538649f, 334.282964f}},
         /* All three inputs saturated at opposite extremes. */
         {40000.0f, {-60.0f, -90000.0f}, {178.489719f, 116.001808f, 0.002264069f, 267.825280f}},
         {-3000.0f, {70.0f, 30000.0f}, {351.154091f, 146324.281f, 1.45163279f, 375.659028f}},
@@ -3645,8 +3651,8 @@ static void test_isa76_profile(void)
         mcu_geo_isa_state_t s;
         mcu_geo_isa76_at(h, &cases[i].offsets, &s);
         check_near("isa76 T", s.temperature_k, ref->temperature_k, 0.001f);
-        check_near("isa76 P", s.pressure_pa, ref->pressure_pa, 2e-5f * ref->pressure_pa);
-        check_near("isa76 density", s.density_kg_m3, ref->density_kg_m3, 2e-5f * ref->density_kg_m3);
+        check_near("isa76 P", s.pressure_pa, ref->pressure_pa, 2e-6f * ref->pressure_pa);
+        check_near("isa76 density", s.density_kg_m3, ref->density_kg_m3, 2e-6f * ref->density_kg_m3);
         check_near("isa76 sound", s.speed_of_sound_mps, ref->speed_of_sound_mps, 0.001f);
 
         float k, kh;
@@ -3716,6 +3722,11 @@ static void test_isa76_profile(void)
         mcu_geo_isa76_density_gradient(b, warm.temperature_offset_k, &after, &kh);
         check_true("isa76 seam k jump", before - after > 4.0e-6f);
     }
+    /* Pressure has no step at 11 km: 1 m there is worth 3.5565 Pa on the standard day. */
+    mcu_geo_isa_state_t below, above;
+    mcu_geo_isa76_at(seams[0] - 0.5f, NULL, &below);
+    mcu_geo_isa76_at(seams[0] + 0.5f, NULL, &above);
+    check_near("isa76 seam P step", below.pressure_pa - above.pressure_pa, 3.5565f, 0.01f);
 }
 
 /* @verifies REQ-ISA-LLR-009, REQ-ISA-LLR-011 [normal, robustness] (test_isa) */
@@ -3762,8 +3773,8 @@ static void test_isa76_bounds(void)
     mcu_geo_isa76_bounds(25000.0f, 0.0f, NULL, &lo, &hi);
     check_near("isa76 plateau T", lo.temperature_k, 216.65f, 0.001f);
     check_near("isa76 plateau sound", lo.speed_of_sound_mps, 295.0695f, 0.001f);
-    check_near("isa76 max P", hi.pressure_pa, 101325.0f, 4.0f);
-    check_near("isa76 min rho", lo.density_kg_m3, 0.040083811f, 2e-6f);
+    check_near("isa76 max P", hi.pressure_pa, 101325.0f, 0.6f);
+    check_near("isa76 min rho", lo.density_kg_m3, 0.040083811f, 3e-7f);
     mcu_geo_isa76_gradient_bounds(15000.0f, 15000.0f, 0.0f, &k_lo, &k_hi);
     check_near("isa76 lower k point", k_lo, -1.56946958e-4f, 5e-9f);
     check_near("isa76 upper k point", k_hi, -1.56946958e-4f, 5e-9f);
@@ -3780,6 +3791,136 @@ static void test_isa76_bounds(void)
     check_true("isa76 first endpoint full k range", k_lo < -1.6e-4f && k_hi >= 0.0f);
     mcu_geo_isa76_gradient_bounds(0.0f, pinf, qnan, &k_lo, &k_hi);
     check_true("isa76 second endpoint full k range", k_lo < -1.6e-4f && k_hi >= 0.0f);
+}
+
+/* @verifies REQ-ISA-HLR-001, REQ-ISA-HLR-002, REQ-ISA-LLR-001, REQ-ISA-LLR-002, REQ-ISA-LLR-003, REQ-ISA-LLR-004, REQ-ISA-LLR-005 [normal] (test_isa) */
+static void test_isa_accuracy(void)
+{
+    /* References in 40-digit decimal arithmetic, with g = 9.80665 m/s^2 and R = 287.05287
+     * J/(kg K).  Altitudes are geopotential metres. */
+    static const struct {
+        float alt_m, pressure_pa, density_ratio;
+    } profile[] = {
+        {-5000.0f, 177687.046f, 1.5758923f},     {-1000.0f, 113929.092f, 1.09958854f},
+        {1.0f, 101312.987f, 0.999904001f},       {1000.0f, 89874.5629f, 0.907463252f},
+        {5000.0f, 54019.8882f, 0.600910642f},    {8848.0f, 31443.9693f, 0.387711347f},
+        {11000.0f, 22632.0401f, 0.297075627f},   {11001.0f, 22628.4716f, 0.297028785f},
+        {15000.0f, 12044.5528f, 0.158100775f},   {20000.0f, 5474.87742f, 0.0718650477f},
+        {47000.0f, 77.5044234f, 0.00101734864f}, {80000.0f, 0.425970029f, 5.59142317e-06f},
+    };
+    for (size_t i = 0; i < sizeof(profile) / sizeof(profile[0]); ++i) {
+        const float tol = (profile[i].alt_m <= 11000.0f) ? 6e-7f : 2.5e-6f;
+        check_near("isa P ref", mcu_geo_isa_pressure_pa(profile[i].alt_m), profile[i].pressure_pa,
+                   tol * profile[i].pressure_pa);
+        check_near("isa sigma ref", mcu_geo_isa_density_ratio(profile[i].alt_m), profile[i].density_ratio,
+                   tol * profile[i].density_ratio);
+    }
+    /* Pressure has no step at 11 km, where 1 m is worth 3.5688 Pa. */
+    check_near("isa P step", mcu_geo_isa_pressure_pa(10999.5f) - mcu_geo_isa_pressure_pa(11000.5f),
+               3.5688f, 0.01f);
+    check_near("isa tropopause macro", MCU_GEO_ISA_TROPOPAUSE_PA, 22632.0401f, 0.002f);
+    check_near("isa76 tropopause macro", MCU_GEO_ISA76_TROP_PA, 22632.0401f, 0.002f);
+    check_near("isa76 20 km macro", MCU_GEO_ISA76_STRAT_PA, 5474.87742f, 0.0005f);
+
+    /* Altitude within 3 mm over 15..125 kPa, and within 4e-7 of itself near the datum. */
+    static const struct {
+        float static_pa, ref_pa, alt_m;
+    } baro[] = {
+        {15125.354f, 116451.719f, 14266.6578f},   {16065.413f, 101325.0f, 13103.9222f},
+        {15265.25f, 116056.297f, 14194.4524f},    {15000.0f, 50001.0f, 9075.90209f},
+        {22632.04f, 101325.0f, 11000.0003f},      {50000.0f, 101325.0f, 5574.43381f},
+        {67550.0f, 101325.0f, 3291.31298f},       {75993.75f, 101325.0f, 2361.24601f},
+        {99000.0f, 103000.0f, 332.827962f},       {101324.9921875f, 101325.0f, 0.000650329228f},
+        {101325.0f, 101325.0f, 0.0f},             {101325.0078125f, 101325.0f, -0.000650329188f},
+        {103000.0f, 99000.0f, -335.345681f},      {125000.0f, 119999.0f, -345.724941f},
+        {125000.0f, 50001.0f, -8442.85439f},
+    };
+    for (size_t i = 0; i < sizeof(baro) / sizeof(baro[0]); ++i) {
+        const float rel = 4e-7f * test_fabsf(baro[i].alt_m);
+        check_near("baro ref", mcu_geo_isa_pressure_to_alt_m(baro[i].static_pa, baro[i].ref_pa),
+                   baro[i].alt_m, (rel < 0.003f) ? rel : 0.003f);
+    }
+    /* Altitude never rises with pressure, across a change of the logarithm's power of two. */
+    float prev = mcu_geo_isa_pressure_to_alt_m(68556.0f, 101325.0f);
+    bool falling = true;
+    for (float p = 68556.0f; p < 68558.0f; p += 0.0078125f) {
+        const float alt = mcu_geo_isa_pressure_to_alt_m(p, 101325.0f);
+        falling = falling && (alt <= prev);
+        prev = alt;
+    }
+    check_true("baro monotonic", falling);
+
+    static const struct {
+        float u, ref;
+    } pow27[] = {
+        {1e-07f, 2.85714279e-08f},     {0.001f, 0.000285612317f}, {0.0327808f, 0.00925830112f},
+        {0.1136624f, 0.0312362219f},   {0.25f, 0.0658315583f},    {0.5f, 0.122824262f},
+        {0.50944728f, 0.124840235f},   {1.0f, 0.219013654f},      {3.0924861f, 0.495730986f},
+        {10.0f, 0.983995886f},         {64.0f, 2.29590925f},      {1e6f, 50.7947616f},
+        {1e15f, 19305.9772f},          {1e30f, 372759373.0f},     {3.4e38f, 1.02092532e+11f},
+    };
+    for (size_t i = 0; i < sizeof(pow27) / sizeof(pow27[0]); ++i) {
+        const float tol = (pow27[i].u <= 64.0f) ? 4e-7f : 6e-6f;
+        check_near("pow27 ref", mcu_geo_pow_two_sevenths_m1(pow27[i].u), pow27[i].ref, tol * pow27[i].ref);
+    }
+
+    static const struct {
+        float q_pa, static_pa, temp_k, tas_mps;
+    } tas[] = {
+        {0.01f, 10000.0f, 180.0f, 0.32146383f},
+        {1.0f, 101325.0f, 288.15f, 1.27775086f},
+        {552.7f, 101325.0f, 288.15f, 30.0102462f},
+        {552.7f, 54000.0f, 255.65f, 38.6879843f},
+        {8000.0f, 30000.0f, 230.0f, 179.699797f},
+        {8657.46094f, 24630.084f, 190.220505f, 185.341927f}, /* the largest errors found */
+        {36988.9375f, 99427.9922f, 329.251953f, 250.139778f},
+        {30000.0f, 120000.0f, 350.0f, 215.169671f},
+        {40000.0f, 22632.0f, 216.65f, 383.329034f},
+    };
+    for (size_t i = 0; i < sizeof(tas) / sizeof(tas[0]); ++i) {
+        check_near("tas ref", mcu_geo_airspeed_tas_mps(tas[i].q_pa, tas[i].static_pa, tas[i].temp_k),
+                   tas[i].tas_mps, 4e-7f * tas[i].tas_mps);
+    }
+}
+
+/* @verifies REQ-ISA-LLR-001, REQ-ISA-LLR-002, REQ-ISA-LLR-004, REQ-ISA-LLR-005, REQ-ISA-LLR-006, REQ-ISA-LLR-007 [robustness] (test_isa) */
+static void test_isa_extremes(void)
+{
+    const float subnormal = test_u32_to_f32(0x000116c2U); /* 1e-40 */
+    const float pinf = test_u32_to_f32(0x7f800000U);
+
+    /* The profile stays finite and above zero, so a density or an altitude computed from it
+     * never meets a zero or infinite pressure. */
+    static const float alts[] = {-3.4e38f, -1e11f, 5e5f, 6e5f, 3.4e38f};
+    for (size_t i = 0; i < sizeof(alts) / sizeof(alts[0]); ++i) {
+        const float p = mcu_geo_isa_pressure_pa(alts[i]);
+        const float sigma = mcu_geo_isa_density_ratio(alts[i]);
+        check_finite("isa extreme T", mcu_geo_isa_temperature_k(alts[i]));
+        check_finite("isa extreme P", p);
+        check_finite("isa extreme sigma", sigma);
+        check_true("isa extreme > 0", (p > 0.0f) && (sigma > 0.0f));
+    }
+    check_true("isa P limit", mcu_geo_isa_pressure_pa(3.4e38f) == mcu_geo_isa_pressure_pa(5e5f));
+
+    check_near("pow27 subnormal", mcu_geo_pow_two_sevenths_m1(subnormal), 0.0f, 0.0f);
+    check_near("pow27 inf", mcu_geo_pow_two_sevenths_m1(pinf), 0.0f, 0.0f);
+    check_near("tas inf", mcu_geo_airspeed_tas_mps(pinf, 101325.0f, 288.15f), 0.0f, 0.0f);
+    check_near("tas subnormal", mcu_geo_airspeed_tas_mps(subnormal, 101325.0f, 288.15f), 0.0f, 0.0f);
+    check_near("tas smallest", mcu_geo_airspeed_tas_mps(1.2e-38f, 101325.0f, 288.15f), 0.0f, 1e-16f);
+    check_finite("tas huge", mcu_geo_airspeed_tas_mps(3.4e38f, 10000.0f, 350.0f));
+
+    /* A subnormal density counts as invalid: rho0 / rho would overflow and 0 * inf is NaN. */
+    check_near("eas_to_tas 0 subnormal", mcu_geo_eas_to_tas_mps(0.0f, subnormal), 0.0f, 0.0f);
+    check_near("eas_to_tas subnormal", mcu_geo_eas_to_tas_mps(20.0f, subnormal), 20.0f, 1e-4f);
+    check_near("tas_to_eas subnormal", mcu_geo_tas_to_eas_mps(20.0f, subnormal), 20.0f, 1e-4f);
+
+    /* Static pressure and temperature above their limits fall back to sea level as well. */
+    const float var_sl = mcu_geo_airspeed_variance_mps2(25.0f, 4.0f, 101325.0f, 0.0f, 288.15f, 0.0f);
+    check_near("var P high", mcu_geo_airspeed_variance_mps2(25.0f, 4.0f, 120001.0f, 0.0f, 288.15f, 0.0f),
+               var_sl, 1e-9f);
+    check_near("var T high", mcu_geo_airspeed_variance_mps2(25.0f, 4.0f, 101325.0f, 0.0f, 351.0f, 0.0f),
+               var_sl, 1e-9f);
+    check_near("var sea level", var_sl, 0.0042593263f, 2e-9f);
 }
 
 /* @verifies REQ-ISA-HLR-001, REQ-ISA-HLR-002 [normal, robustness] (test_isa) */
@@ -3890,6 +4031,8 @@ static void test_isa(void)
     check_near("sos nan", mcu_geo_speed_of_sound_mps(qnan), 340.294f, 0.05f);
     check_near("sos <=0", mcu_geo_speed_of_sound_mps(0.0f), 340.294f, 0.05f);
 
+    test_isa_accuracy();
+    test_isa_extremes();
     test_isa76_profile();
     test_isa76_bounds();
 }

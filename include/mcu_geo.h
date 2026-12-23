@@ -526,7 +526,7 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 #define MCU_GEO_ISA_LAPSE_K_PER_M     0.0065f
 #define MCU_GEO_ISA_TROPOPAUSE_M      11000.0f
 #define MCU_GEO_ISA_TROPOPAUSE_K      216.65f
-#define MCU_GEO_ISA_TROPOPAUSE_PA     22632.06f
+#define MCU_GEO_ISA_TROPOPAUSE_PA     22632.04f
 #define MCU_GEO_ISA_R_AIR             287.05287f
 #define MCU_GEO_ISA_GAMMA_AIR         1.4f
 #define MCU_GEO_ISA_DENSITY_KG_M3     1.22500002f
@@ -535,20 +535,23 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 #define MCU_GEO_ISA_MIN_STATIC_TEMP_K 180.0f
 #define MCU_GEO_ISA_MAX_STATIC_TEMP_K 350.0f
 
-/* ISA standard atmosphere (troposphere <= 11 km and lower stratosphere > 11 km), zero powf/libm. */
+/* ISA standard atmosphere (troposphere <= 11 km and lower stratosphere > 11 km), zero powf/libm.
+ * Altitudes are geopotential metres.  Pressure and density ratio stay finite and above zero for
+ * every input: they keep their 500 km value above that, and NaN and infinities mean sea level. */
 float mcu_geo_isa_temperature_k(float alt_m);
 float mcu_geo_isa_pressure_pa(float alt_m);
 float mcu_geo_isa_density_ratio(float alt_m);
 
 /* @implements REQ-ISA-HLR-003 */
 /* Three-layer US Standard Atmosphere 1976. Altitudes are geometric metres.
- * This profile is separate from the two-layer ISA functions above. */
+ * This profile is separate from the two-layer ISA functions above. It uses the
+ * same gas constant, so pressure is up to 3.4 ppm below the 1976 tables. */
 #define MCU_GEO_ISA76_MIN_ALT_M      (-2000.0f)
 #define MCU_GEO_ISA76_MAX_ALT_M      32000.0f
 #define MCU_GEO_ISA76_EARTH_R_M      6356766.0f
 #define MCU_GEO_ISA76_STRAT_M        20000.0f
-#define MCU_GEO_ISA76_TROP_PA        22632.064f
-#define MCU_GEO_ISA76_STRAT_PA       5474.8887f
+#define MCU_GEO_ISA76_TROP_PA        22632.04f
+#define MCU_GEO_ISA76_STRAT_PA       5474.8774f
 #define MCU_GEO_ISA76_GAMMA_R        401.87402f
 
 typedef struct {
@@ -569,8 +572,10 @@ typedef struct {
 void mcu_geo_isa76_at(float geometric_alt_m, const mcu_geo_isa_offsets_t *offsets,
                       mcu_geo_isa_state_t *out);
 
-/* Componentwise enclosures over a closed interval in either order. Nonfinite
- * endpoints are individually replaced by zero. Use distinct output objects. */
+/* Componentwise enclosures over a closed interval in either order, with margins
+ * of 2 ppm for temperature and sound speed and 5 ppm for pressure and density.
+ * Nonfinite endpoints are individually replaced by zero. Use distinct output
+ * objects. */
 void mcu_geo_isa76_bounds(float alt_lo_m, float alt_hi_m, const mcu_geo_isa_offsets_t *offsets,
                           mcu_geo_isa_state_t *minimum, mcu_geo_isa_state_t *maximum);
 
@@ -592,7 +597,8 @@ float mcu_geo_isa_qnh_offset_m(float qnh_pa);
 /* Dry-air ideal gas density (kg/m^3), falling back to ISA sea-level density on invalid input. */
 float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k);
 
-/* Exact float32 (1 + u)^(2/7) - 1 for u >= 0 without powf/logf or double precision. */
+/* (1 + u)^(2/7) - 1 for u >= 0 without powf/logf or double precision, within 5 ulp up to u = 64
+ * and 6 ppm above.  Returns 0 for negative, subnormal and non-finite u. */
 float mcu_geo_pow_two_sevenths_m1(float u);
 
 /* Compressible subsonic Saint-Venant TAS/IAS (m/s), propagated variance ((m/s)^2), EAS<->TAS,
