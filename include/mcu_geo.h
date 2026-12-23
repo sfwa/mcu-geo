@@ -502,8 +502,10 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
                                            int32_t hae1_mm, int64_t num, int64_t den,
                                            mcu_geo_ecef_q10_t *out);
 
-/* WGS84 Andoyer-Lambert surface distance (metres) and cancellation-free initial bearing in
- * [0, 360) deg (`bearing_deg_out` may be NULL). */
+/* WGS84 surface distance (metres; Andoyer-Lambert beyond 50 km) and initial geodesic bearing in
+ * [0, 360) deg (`bearing_deg_out` may be NULL).  The bearing is within 0.0005 deg from 1 km to
+ * 10,000 km and 0.02 deg to 18,000 km, but only a rough direction within 200 km of the antipode.
+ * At a pole, bearings here and in the function below count from the lon1 meridian. */
 float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_t lat2_e7,
                                         int32_t lon2_e7, float *bearing_deg_out);
 

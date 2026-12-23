@@ -282,6 +282,10 @@ second-order curvature term. Great-circle interpolation projects the
 interpolated ray onto the ellipsoid at the requested height before geodetic
 refinement. This keeps off-equator legs in the plane of the two endpoints
 and the Earth's centre to within the numerical accuracy of the projection.
+`mcu_geo_wgs84_distance_bearing_e7` returns the initial geodesic bearing, within
+0.0005° from 1 km to 10,000 km and 0.02° to 18,000 km. It is only a rough
+direction within 200 km of the antipode. At a pole, this function and
+`mcu_geo_wgs84_destination_e7` both count bearings from the `lon1` meridian.
 
 Measured on bare-metal Cortex-M7 (`arm-none-eabi-gcc 15.2.1`, `MCU_GEO_NO_LIBM=1`, QEMU `mps2-an500 -icount shift=0`, zero `libm`, zero double soft-float, zero static RAM):
 
@@ -292,8 +296,8 @@ Measured on bare-metal Cortex-M7 (`arm-none-eabi-gcc 15.2.1`, `MCU_GEO_NO_LIBM=1
 | `mcu_geo_wgs84_ecef_q10_to_hae_mm` | `src/wgs84.c` | **291** / 320 | **301** / 320 | 96 B / 124 B |
 | `mcu_geo_wgs84_rot_ned_from_ecef_q10` | `src/wgs84.c` | **188** / 200 | **186** / 200 | 52 B / 60 B |
 | `mcu_geo_wgs84_great_circle_interp_q10` (0.2° leg) | `src/wgs84.c` | **1,012** / 1,040 | **1,080** / 1,120 | 212 B / 204 B |
-| `mcu_geo_wgs84_distance_bearing_e7` (10 km / global) | `src/wgs84.c` | **1,205** / **1,807** avg | **1,146** / **1,700** avg | 320 B / 284 B |
-| `mcu_geo_wgs84_destination_e7` (10 km / 714 km Vincenty) | `src/wgs84.c` | **1,585** / **955** avg | **1,583** / **948** avg | 344 B / 332 B |
+| `mcu_geo_wgs84_distance_bearing_e7` (10 km / global) | `src/wgs84.c` | **990** / **1,079** avg | **930** / **1,026** avg | 264 B / 228 B |
+| `mcu_geo_wgs84_destination_e7` (10 km / 714 km Vincenty) | `src/wgs84.c` | **1,593** / **842** avg | **1,576** / **874** avg | 344 B / 348 B |
 | `mcu_geo_isa76_at` (standard day) | `src/isa.c` | **167** / 200 | **173** / 200 | 12 B / 20 B |
 | `mcu_geo_isa76_at` (with offsets) | `src/isa.c` | **275** / 400 | **308** / 440 | 12 B / 20 B |
 | `mcu_geo_isa76_bounds` | `src/isa.c` | **632** / 800 | **703** / 920 | 76 B / 92 B |
@@ -327,7 +331,7 @@ On little-endian targets where unaligned 32-bit loads are permitted (e.g. Cortex
 | `egm2008_dct15` | 13,650 B | 13,674 B | 14,257 B | 14,068 B |
 | `egm2008_dct32` | 149,448 B | 149,480 B | 150,083 B | 149,888 B |
 | `terrain` (all 14 API fns) | 8,394 B | 8,414 B | 14,201 B | 12,568 B |
-| `wgs84` (all 32 API fns) | 8,050 B | 8,058 B | 11,315 B | 9,196 B |
+| `wgs84` (all 32 API fns) | 7,874 B | 7,882 B | 10,970 B | 8,976 B |
 | `isa` (all 17 API fns) | 4,124 B | 4,208 B | 4,997 B | 4,920 B |
 | `gnss_time` (all 8 API fns) | 1,052 B | 1,060 B | 1,315 B | 1,132 B |
 

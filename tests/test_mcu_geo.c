@@ -3422,24 +3422,61 @@ static void test_wgs84(void)
     check_near("dist -5km", d_short, 5000.0f, 1.0f);
     check_near("brg -5km", brg, 225.0f, 0.1f);
 
-    /* Melbourne -> Sydney (exact Vincenty: 713860.8 m, bearing 54.065 deg) */
-    float d_ms = mcu_geo_wgs84_distance_bearing_e7(melb.lat_e7, melb.lon_e7, syd.lat_e7, syd.lon_e7, &brg);
-    check_near("dist melb-syd", d_ms, 713860.8f, 15.0f);
-    check_near("brg melb-syd", brg, 54.065f, 0.3f);
+    /* Legs solved by GeographicLib 2.1, in both directions of the problem */
+    static const struct {
+        int32_t lat1, lon1, lat2, lon2;
+        float dist_m, brg_deg, dist_tol, brg_tol, dest_tol;
+    } legs[] = {
+        /* Melbourne -> Sydney, London -> Sydney */
+        {-378136280, 1449630580, -338688200, 1512092960, 713860.7843f, 54.065391f, 3.0f, 5e-4f, 3.0f},
+        {515073510, -1277583, -338688200, 1512092960, 16989297.3904f, 60.361860f, 100.0f, 0.02f, 10.0f},
+        /* Either side of the 50 km switch */
+        {-378000000, 1449000000, -374808384, 1452996493, 49990.0005f, 45.000003f, 0.02f, 1e-4f, 0.1f},
+        {-378000000, 1449000000, -374807104, 1452998085, 50010.0027f, 44.999999f, 0.2f, 1e-4f, 3.0f},
+        /* Each quadrant, across the antimeridian and the equator */
+        {-175000000, 1782000000, -231560489, -1743289142, 999999.9967f, 130.0f, 3.0f, 5e-4f, 3.0f},
+        {641000000, -219000000, 649016264, -278624059, 299999.9992f, 290.000001f, 3.0f, 5e-4f, 3.0f},
+        {386000000, -670000000, -3028088, -918239332, 5000000.0f, 216.5f, 20.0f, 5e-4f, 10.0f},
+        {-441000000, 213000000, 386996223, 609704842, 10000000.0f, 30.0f, 20.0f, 5e-4f, 10.0f},
+        {500000000, 100000000, 100000000, 100000000, 4434992.2084f, 180.0f, 20.0f, 0.0f, 10.0f},
+        {0, 1700000000, 0, -1700000000, 2226389.8159f, 90.0f, 3.0f, 1e-5f, 10.0f},
+        /* A bearing at a pole counts from the lon1 meridian */
+        {900000000, 900000000, 899000000, 900000000, 11169.3978f, 180.0f, 0.02f, 1e-4f, 0.1f},
+        {900000000, 900000000, 899000000, 0, 11169.3978f, 270.0f, 0.02f, 1e-4f, 0.1f},
+        {-900000000, 450000000, -899000000, 1350000000, 11169.3978f, 90.0f, 0.02f, 1e-4f, 0.1f},
+        {900000000, 900000000, 810000000, 1200000000, 1005162.6564f, 150.0f, 3.0f, 1e-4f, 3.0f},
+        {899000000, 900000000, 900000000, 0, 11169.3978f, 0.0f, 0.02f, 0.0f, 0.1f},
+    };
+    for (size_t i = 0; i < sizeof(legs) / sizeof(legs[0]); ++i) {
+        check_near("leg dist",
+                   mcu_geo_wgs84_distance_bearing_e7(legs[i].lat1, legs[i].lon1, legs[i].lat2, legs[i].lon2, &brg),
+                   legs[i].dist_m, legs[i].dist_tol);
+        check_near("leg brg", brg, legs[i].brg_deg, legs[i].brg_tol);
+        mcu_geo_wgs84_destination_e7(legs[i].lat1, legs[i].lon1, legs[i].brg_deg, legs[i].dist_m, &dlat2, &dlon2);
+        check_near("leg dest",
+                   mcu_geo_wgs84_distance_bearing_e7(dlat2, dlon2, legs[i].lat2, legs[i].lon2, NULL),
+                   0.0f, legs[i].dest_tol);
+    }
 
-    /* London -> Sydney (exact Vincenty: 16989297.4 m, bearing 60.362 deg) */
-    float d_ls = mcu_geo_wgs84_distance_bearing_e7(lon_lla.lat_e7, lon_lla.lon_e7, syd.lat_e7, syd.lon_e7, &brg);
-    check_near("dist lon-syd", d_ls, 16989297.4f, 100.0f);
-    check_near("brg lon-syd", brg, 60.362f, 0.5f);
-
-    /* Near-antipodal guard (c_term <= 1e-6f) */
+    /* Antipodal points: the guard, then legs whose turned end point would pass the opposite
+     * meridian (GeographicLib: 18.1 and 341.9 deg), which stop there and start due north */
     float d_anti = mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 1800000000, &brg);
-    check_near("dist antipodal", d_anti, 20003931.0f, 50000.0f);
+    check_near("dist antipodal", d_anti, 20003931.0f, 50.0f);
+    check_near("brg antipodal", brg, 0.0f, 0.0f);
+    d_anti = mcu_geo_wgs84_distance_bearing_e7(300000000, 0, -299000000, 1798000000, &brg);
+    check_near("dist near-antipodal E", d_anti, 19989832.8f, 20000.0f);
+    check_near("brg near-antipodal E", brg, 0.0f, 0.0f);
+    d_anti = mcu_geo_wgs84_distance_bearing_e7(300000000, 0, -299000000, -1798000000, &brg);
+    check_near("dist near-antipodal W", d_anti, 19989832.8f, 20000.0f);
+    check_near("brg near-antipodal W", brg, 0.0f, 0.0f);
 
-    /* Two longitudes at the pole are one point: distance 0, bearing defined as 0 */
-    check_near("dist same pole", mcu_geo_wgs84_distance_bearing_e7(900000000, 0, 900000000, 900000000, &brg),
-               0.0f, 0.0f);
-    check_near("brg same pole", brg, 0.0f, 0.0f);
+    /* Two longitudes at a pole are one point: distance 0, bearing defined as 0 */
+    static const int32_t poles[] = {900000000, -900000000};
+    for (size_t i = 0; i < 2U; ++i) {
+        check_near("dist same pole",
+                   mcu_geo_wgs84_distance_bearing_e7(poles[i], 0, poles[i], 900000000, &brg), 0.0f, 0.0f);
+        check_near("brg same pole", brg, 0.0f, 0.0f);
+    }
 
     /* Destination edge cases: zero, NaN, long hop across antimeridian & pole */
     mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, qnan, 1000.0f, &dlat2, &dlon2);

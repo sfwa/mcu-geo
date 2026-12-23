@@ -146,8 +146,8 @@ id = "REQ-WGS-LLR-012"
 level = "LLR"
 parent = "REQ-WGS-HLR-003"
 title = "Surface distance, initial bearing, and geodesic destination (mcu_geo_wgs84_distance_bearing_e7, mcu_geo_wgs84_destination_e7)"
-text = "mcu_geo_wgs84_distance_bearing_e7 shall return 0 for coincident points, use cancellation-free ECEF chord + arc correction for <= 50 km and Lambert (1942) ellipsoidal formula (with near-antipodal guard c_term <= 1e-6) for > 50 km, writing optional bearing in [0, 360) deg; mcu_geo_wgs84_destination_e7 shall normalize negative distances, project tangent-plane WGS84 steps for <= 50 km and 2-iteration Vincenty (1975) direct geodesics on WGS84 for > 50 km, and preserve origin on zero or non-finite inputs."
-rationale = "Delivers millimetre-accurate short-range and accurate global navigation leg calculations without float32 cancellation."
+text = "mcu_geo_wgs84_distance_bearing_e7 shall return 0 for coincident points and otherwise derive both results from the exact int64 ECEF chord: the distance by chord + arc correction for <= 50 km and by the Lambert (1942) ellipsoidal formula (with near-antipodal guard cos^2(sigma / 2) <= 1e-6) for > 50 km, and the optional bearing in [0, 360) deg as the initial geodesic azimuth, within 0.0005 deg from 1 km to 10,000 km and 0.02 deg to 18,000 km; mcu_geo_wgs84_destination_e7 shall normalize negative distances, project tangent-plane WGS84 steps for <= 50 km and 2-iteration Vincenty (1975) direct geodesics on WGS84 for > 50 km, and preserve origin on zero or non-finite inputs. Both shall count a bearing at a pole from the lon1 meridian."
+rationale = "Delivers millimetre-accurate short-range and accurate global navigation leg calculations without float32 cancellation, with bearings that the two functions agree on at every range."
 verification = ["test"]
 test_types = ["normal", "robustness"]
 

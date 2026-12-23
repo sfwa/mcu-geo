@@ -991,9 +991,10 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
     float dist_m = 0.0f;
     float brg_rad = 0.0f;
     if ((lat1_e7 != lat2_e7) || (dlon_e7 != 0)) {
-        /* Exact int64 WGS84 ECEF chord -> millimetre accuracy up to 50 km with zero cancellation. */
-        mcu_geo_lla_e7_t a = {lat1_e7, lon1_e7, 0};
-        mcu_geo_lla_e7_t b = {lat2_e7, lon2_e7, 0};
+        /* Exact int64 ECEF chord, so nothing cancels at any range.  With lon1 turned to 0, east is
+         * +Y and a bearing at a pole counts from the lon1 meridian. */
+        mcu_geo_lla_e7_t a = {lat1_e7, 0, 0};
+        mcu_geo_lla_e7_t b = {lat2_e7, dlon_e7, 0};
         mcu_geo_ecef_q10_t ea;
         mcu_geo_ecef_q10_t eb;
         mcu_geo_wgs84_lla_e7_to_ecef_q10(&a, &ea);
@@ -1001,61 +1002,54 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
         float d[3];
         wgs84_diff_m(&ea, &eb, d);
         float chord_m = mcu_geo_sqrtf(wgs84_dot3(d, d));
+
+        /* (x / a, y / a, z / b) maps the ellipsoid to the unit sphere of reduced latitudes: the
+         * first point becomes (cb1, 0, sb1) and d the chord on that sphere. */
+        float cb1 = wgs84_q10_to_m(ea.x_q10) * (1.0f / MCU_GEO_WGS84_A_M);
+        float sb1 = wgs84_q10_to_m(ea.z_q10) * (1.0f / MCU_GEO_WGS84_B_M);
+        d[0] *= 1.0f / MCU_GEO_WGS84_A_M;
+        d[1] *= 1.0f / MCU_GEO_WGS84_A_M;
+        d[2] *= 1.0f / MCU_GEO_WGS84_B_M;
+
+        float arc_ratio = 1.0f; /* sigma / sin(sigma) for the arc sigma between the points */
         if (chord_m <= 50000.0f) {
-            if (bearing_deg_out != NULL) {
-                mcu_geo_ned_t ned;
-                mcu_geo_wgs84_ecef_q10_delta_ned_m(&ea, &eb, &ned);
-                brg_rad = wgs84_atan2_rad(ned.east_m, ned.north_m);
-            }
-            float inv_r = 1.0f / MCU_GEO_EARTH_MEAN_R_M;
-            float cr = chord_m * inv_r;
+            /* Chord plus arc correction: millimetre accuracy. */
+            float cr = chord_m * (1.0f / MCU_GEO_EARTH_MEAN_R_M);
             dist_m = chord_m * (1.0f + ((cr * cr) * (1.0f / 24.0f)));
         } else {
-            float sl1 = 0.0f;
-            float cl1 = 1.0f;
-            float sl2 = 0.0f;
-            float cl2 = 1.0f;
-            float slh = 0.0f; /* sin and cos of half the longitude difference */
-            float clh = 1.0f;
-            wgs84_sincos_deg_e8_f32((int64_t)lat1_e7 * 10LL, &sl1, &cl1);
-            wgs84_sincos_deg_e8_f32((int64_t)lat2_e7 * 10LL, &sl2, &cl2);
-            wgs84_sincos_deg_e8_f32((int64_t)dlon_e7 * 5LL, &slh, &clh);
-            float slh2 = slh * slh;
-            float clh2 = clh * clh;
-            if (bearing_deg_out != NULL) {
-                float sdlat = 0.0f;
-                float cdlat = 1.0f;
-                wgs84_sincos_deg_e8_f32(((int64_t)lat2_e7 - (int64_t)lat1_e7) * 10LL, &sdlat, &cdlat);
-                brg_rad = wgs84_atan2_rad(2.0f * slh * clh * cl2, sdlat + (2.0f * sl1 * cl2 * slh2));
-            }
-
-            /* Lambert (1942) WGS84 ellipsoidal formula for global distances > 50 km. */
-            float b1 = wgs84_atan2_rad(MCU_GEO_WGS84_B_OVER_A * sl1, cl1);
-            float b2 = wgs84_atan2_rad(MCU_GEO_WGS84_B_OVER_A * sl2, cl2);
-            float sf = 0.0f;
-            float cf = 1.0f;
-            float sg = 0.0f;
-            float cg = 1.0f;
-            wgs84_sincos_rad(0.5f * (b1 + b2), &sf, &cf);
-            wgs84_sincos_rad(0.5f * (b1 - b2), &sg, &cg);
-
-            float sf2 = sf * sf;
-            float cf2 = cf * cf;
-            float sg2 = sg * sg;
-            float cg2 = cg * cg;
-            float s_term = (sg2 * clh2) + (cf2 * slh2);
-            float c_term = (cg2 * clh2) + (sf2 * slh2);
-            float omega = wgs84_atan2_rad(mcu_geo_sqrtf(s_term), mcu_geo_sqrtf(c_term));
-            float sig = 2.0f * omega;
-            if (c_term <= 1e-6f) {
+            /* Lambert (1942) with |d| = 2 sin(sigma / 2) and |sum of both points| = 2 cos(sigma / 2);
+             * their z components are twice cos P sin Q and sin P cos Q of the usual form. */
+            float sum[3] = {(2.0f * cb1) + d[0], d[1], (2.0f * sb1) + d[2]};
+            float s_term = wgs84_dot3(d, d);
+            float c_term = wgs84_dot3(sum, sum);
+            float s_half = mcu_geo_sqrtf(s_term);
+            float c_half = mcu_geo_sqrtf(c_term);
+            float sig = 2.0f * wgs84_atan2_rad(s_half, c_half);
+            if (c_term <= 4e-6f) {
                 /* Near-antipodal guard: avoids 1 / c_term blow-up. */
                 dist_m = sig * MCU_GEO_WGS84_A_M * (1.0f - (0.5f * WGS84_FLATTENING));
+                arc_ratio = 0.0f;
             } else {
-                float sin_sig = 2.0f * mcu_geo_sqrtf(s_term * c_term);
-                float x_term = ((sig - sin_sig) * (sf2 * cg2)) / c_term;
-                float y_term = ((sig + sin_sig) * (cf2 * sg2)) / s_term;
+                float sin_sig = 0.5f * s_half * c_half;
+                float x_term = ((sig - sin_sig) * (sum[2] * sum[2])) / c_term;
+                float y_term = ((sig + sin_sig) * (d[2] * d[2])) / s_term;
                 dist_m = MCU_GEO_WGS84_A_M * (sig - (0.5f * WGS84_FLATTENING * (x_term + y_term)));
+                arc_ratio = sig / sin_sig;
             }
+        }
+
+        if (bearing_deg_out != NULL) {
+            /* The geodesic is a great circle on that sphere once the second point, at (x2, d[1]), is
+             * turned east by delta = f sigma sin(alpha0), taken here to order f^2 for short lines. */
+            float x2 = cb1 + d[0];
+            float delta = arc_ratio * cb1 * d[1] *
+                          (MCU_GEO_WGS84_E2 * (0.5f + ((0.375f * MCU_GEO_WGS84_E2) * (cb1 * cb1))));
+            float dx = d[0] - (delta * (d[1] + (0.5f * delta * x2)));
+            float dy = d[1] + (delta * (x2 - (0.5f * delta * d[1])));
+            if ((dy * d[1]) < 0.0f) {
+                dy = 0.0f; /* near the antipode: stop at the opposite meridian */
+            }
+            brg_rad = wgs84_atan2_rad(dy, (cb1 * d[2]) - (sb1 * dx));
         }
     }
     if (bearing_deg_out != NULL) {
@@ -1088,7 +1082,7 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
         /* Tangent-plane step with exact radial arc-length correction + WGS84 projection. */
         float dr = dist_m * (1.0f / MCU_GEO_EARTH_MEAN_R_M);
         float d_tan = dist_m * (1.0f + ((dr * dr) * (1.0f / 3.0f)));
-        mcu_geo_lla_e7_t orig = {lat1_e7, lon1_e7, 0};
+        mcu_geo_lla_e7_t orig = {lat1_e7, 0, 0}; /* lon1 turned to 0, as in the inverse */
         mcu_geo_ecef_q10_t orig_q;
         mcu_geo_ecef_q10_t dst_q;
         mcu_geo_ned_t step = {d_tan * c_brg, d_tan * s_brg, 0.0f};
@@ -1097,7 +1091,7 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
         mcu_geo_lla_e7_t dst_lla;
         (void)mcu_geo_wgs84_ecef_q10_to_lla_e7(&dst_q, &dst_lla);
         *lat2_e7_out = dst_lla.lat_e7;
-        *lon2_e7_out = dst_lla.lon_e7;
+        *lon2_e7_out = mcu_geo_dlon_e7(lon1_e7, -dst_lla.lon_e7); /* lon1 + dlon, wrapped */
         return;
     }
 
@@ -1153,7 +1147,6 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 
     float lat2_deg = mcu_geo_clamp_lat(lat2_rad * MCU_GEO_RAD_TO_DEG, 90.0f);
     *lat2_e7_out = mcu_geo_deg_to_e7(lat2_deg);
-    int32_t dlon_e7 = mcu_geo_deg_to_e7(mcu_geo_wrap_lon_180(dlon_rad * MCU_GEO_RAD_TO_DEG));
-    *lon2_e7_out = (int32_t)wgs84_div10_round_i64(
-        mcu_geo_dlon_e8(((int64_t)lon1_e7 + (int64_t)dlon_e7) * 10LL, 0));
+    int32_t dlon_e7 = mcu_geo_deg_to_e7(dlon_rad * MCU_GEO_RAD_TO_DEG); /* within 181 deg */
+    *lon2_e7_out = mcu_geo_dlon_e7(lon1_e7, -dlon_e7);
 }
