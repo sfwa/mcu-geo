@@ -68,7 +68,7 @@ files = [
   "src/terrain.c",
   "src/wgs84.c",
 ]
-rationale = "These 11 functions (mcu_geo_days_from_civil, mcu_geo_gps_to_gps_epoch_us, mcu_geo_isa_pressure_to_alt_m, mcu_geo_air_density_kg_m3, mcu_geo_pow_two_sevenths_m1, mcu_geo_airspeed_tas_mps, mcu_geo_mag_elements, mcu_geo_terrain_hae_e7_m, mcu_geo_terrain_block_max_e7_m, mcu_geo_dlon_e7, mcu_geo_wrap_lon_180) are part of the documented public C ABI declared in include/mcu_geo.h and include/mcu_geo_terrain.h, and are also reused internally within their defining translation units. Standalone library analysis without downstream application callers observes only intra-TU calls; changing them to static would break the public ABI."
+rationale = "These 9 functions (mcu_geo_days_from_civil, mcu_geo_gps_to_gps_epoch_us, mcu_geo_isa_pressure_to_alt_m, mcu_geo_air_density_kg_m3, mcu_geo_airspeed_tas_mps, mcu_geo_mag_elements, mcu_geo_terrain_hae_e7_m, mcu_geo_terrain_block_max_e7_m, mcu_geo_dlon_e7) are part of the documented public C ABI declared in include/mcu_geo.h and include/mcu_geo_terrain.h, and are also reused internally within their defining translation units. Standalone library analysis without downstream application callers observes only intra-TU calls; changing them to static would break the public ABI."
 mitigation = "All exported symbols match explicit public declarations in include/mcu_geo.h or include/mcu_geo_terrain.h (enforced by -Wmissing-prototypes and MISRA Rule 8.4), are traced to requirements in spec/reqs/*.toml, and are exercised directly by the unit test suite at 100.00% MC/DC."
 approved_by = "Ben Dyer"
 
