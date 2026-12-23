@@ -46,7 +46,7 @@ id = "REQ-CORE-LLR-002"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Single-precision square root (mcu_geo_sqrtf_pos, mcu_geo_sqrtf)"
-text = "mcu_geo_sqrtf shall return 0.0f for x <= 0.0f under MCU_GEO_NO_LIBM=1 and compute sqrt(x) for positive x via single-instruction hardware sqrt (aarch64/ARM FPU/SSE/WASM) or 4-iteration Newton-Raphson when MCU_GEO_NO_HW_SQRT=1, or delegate to sqrtf when MCU_GEO_NO_LIBM=0."
+text = "mcu_geo_sqrtf_pos shall compute sqrt(x) for positive x via single-instruction hardware sqrt (aarch64/ARM FPU/SSE/WASM) or 4-iteration Newton-Raphson when MCU_GEO_NO_HW_SQRT=1; mcu_geo_sqrtf shall additionally return 0.0f for x <= 0.0f; both shall delegate to sqrtf when MCU_GEO_NO_LIBM=0."
 rationale = "Guarantees NaN-free square roots for boundary zero/negative inputs and supports both FPU and FPU-less microcontrollers."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -86,7 +86,7 @@ id = "REQ-CORE-LLR-006"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Exact modulo-360 longitude reduction (mcu_geo_wrap_lon_360, mcu_geo_wrap_lon_360_large)"
-text = "mcu_geo_wrap_lon_360 shall reduce any finite float32 longitude (including |lon| up to FLT_MAX via IEEE-754 exponent decomposition in mcu_geo_wrap_lon_360_large) into [0, 360) without float-to-int overflow UB, and return 0.0f for NaN or +/-Inf."
+text = "mcu_geo_wrap_lon_360 shall reduce any finite float32 longitude (including |lon| up to FLT_MAX via shift-and-subtract mantissa reduction modulo 360 * 2^15 in mcu_geo_wrap_lon_360_large) into [0, 360) without float-to-int overflow UB, and return 0.0f for NaN or +/-Inf."
 rationale = "Ensures Greenwich meridian continuity and robustness against unbounded or corrupted float32 longitudes."
 verification = ["test"]
 test_types = ["normal", "robustness"]

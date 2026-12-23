@@ -141,8 +141,8 @@ translation units under `src/`:
 ## Known Limitations, Deviations & Open Problem Reports
 
 - **MISRA-C:2012 static analysis:**
-  - Enforced in `strict` mode (0 undeviated findings permitted); all 10 audited Required/Advisory
-    deviations (`DEV-MISRA-001`–`DEV-MISRA-010`, 0 Mandatory deviations) are tracked with
+  - Enforced in `strict` mode (0 undeviated findings permitted); all 9 audited Required/Advisory
+    deviations (`DEV-MISRA-001`–`DEV-MISRA-010`; 008 is retired, 0 Mandatory deviations) are tracked with
     rationale, mitigation, and sign-off in `docs/misra_deviations.toml` with
     `fail_on_stale_deviations = true`.
   - Open-source `cppcheck --addon=misra` checks a subset of MISRA C:2012 rules (~131 rules,
