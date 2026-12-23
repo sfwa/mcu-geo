@@ -135,6 +135,9 @@ translation units under `src/`:
     bearing error reaches about 4 deg 150 km from it, 15 deg 75 km from it and 90 deg close in, and
     the distance error 23 km. Callers should not steer by that bearing within 200 km of the
     antipode.
+  - `mcu_geo_wgs84_destination_e7` returns the start point for a non-finite input or a distance
+    beyond 1e9 m (25 laps of the Earth). It reports no error, so callers that could pass one should
+    check first.
   - Untrusted or removable-storage MGT1 terrain tiles **MUST** be verified with
     `mcu_geo_terrain_verify_crc()` or `mcu_geo_terrain_verify_crc_reader()` at mount/provisioning
     time before trusting O(1) point or TAWS block-max queries.

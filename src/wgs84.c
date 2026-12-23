@@ -1058,12 +1058,16 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
     return dist_m;
 }
 
+#define WGS84_MAX_DIST_M 1.0e9f /* 25 laps of the Earth */
+
 /* @implements REQ-WGS-LLR-012 */
 void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearing_deg,
                                   float distance_m, int32_t *lat2_e7_out, int32_t *lon2_e7_out)
 {
-    if ((!mcu_geo_isfinite(bearing_deg)) || (!mcu_geo_isfinite(distance_m)) ||
-        (distance_m == 0.0f)) {
+    /* The bits of |distance_m| sort like its value, with infinity and NaN above every limit. */
+    uint32_t dist_bits = mcu_geo_f32_to_u32(distance_m) & 0x7fffffffU;
+    if ((!mcu_geo_isfinite(bearing_deg)) || (dist_bits == 0U) ||
+        (dist_bits > mcu_geo_f32_to_u32(WGS84_MAX_DIST_M))) {
         *lat2_e7_out = lat1_e7;
         *lon2_e7_out = lon1_e7;
         return;
@@ -1147,6 +1151,6 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
 
     float lat2_deg = mcu_geo_clamp_lat(lat2_rad * MCU_GEO_RAD_TO_DEG, 90.0f);
     *lat2_e7_out = mcu_geo_deg_to_e7(lat2_deg);
-    int32_t dlon_e7 = mcu_geo_deg_to_e7(dlon_rad * MCU_GEO_RAD_TO_DEG); /* within 181 deg */
+    int32_t dlon_e7 = mcu_geo_deg_to_e7(dlon_rad * MCU_GEO_RAD_TO_DEG); /* within 211 deg */
     *lon2_e7_out = mcu_geo_dlon_e7(lon1_e7, -dlon_e7);
 }

@@ -509,7 +509,8 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
 float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_t lat2_e7,
                                         int32_t lon2_e7, float *bearing_deg_out);
 
-/* Move from (lat1_e7, lon1_e7) along initial bearing (deg) by `distance_m` on WGS84. */
+/* Move from (lat1_e7, lon1_e7) along initial bearing (deg) by `distance_m` on WGS84.  Return the
+ * start point for a non-finite input or a distance beyond 1e9 m (25 laps of the Earth). */
 void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearing_deg,
                                   float distance_m, int32_t *lat2_e7_out, int32_t *lon2_e7_out);
 

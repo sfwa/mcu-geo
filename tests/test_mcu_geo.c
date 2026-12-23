@@ -3483,6 +3483,29 @@ static void test_wgs84(void)
     check_true("dest nan dist", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
     mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 90.0f, 0.0f, &dlat2, &dlon2);
     check_true("dest zero dist", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
+    /* 24.5 and 25 laps, solved by GeographicLib 2.1.  The first two longitude differences are
+     * -206 and 206 deg before wrapping. */
+    static const struct {
+        int32_t lat1, lon1;
+        float brg_deg, dist_m;
+        int32_t lat2, lon2;
+    } laps[] = {
+        {50000000, -1620000000, 108.0f, 9.79e8f, -41983122, -75715062},
+        {50000000, -60000000, 285.0f, 9.79e8f, -57702493, -1604405903},
+        {-20000000, -430000000, 121.0f, 1.0e9f, -67901429, -608192525},
+    };
+    for (size_t i = 0; i < sizeof(laps) / sizeof(laps[0]); ++i) {
+        mcu_geo_wgs84_destination_e7(laps[i].lat1, laps[i].lon1, laps[i].brg_deg, laps[i].dist_m, &dlat2, &dlon2);
+        check_near("dest laps",
+                   mcu_geo_wgs84_distance_bearing_e7(dlat2, dlon2, laps[i].lat2, laps[i].lon2, NULL), 0.0f, 250.0f);
+    }
+    /* Anything beyond 1e9 m returns the start point; 1000000064 is the next float32 */
+    const float too_far_m[] = {1000000064.0f, -1000000064.0f, 5.0e16f, -3.0e38f,
+                               test_u32_to_f32(0x7f800000U), test_u32_to_f32(0xff800000U)};
+    for (size_t i = 0; i < sizeof(too_far_m) / sizeof(too_far_m[0]); ++i) {
+        mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, 90.0f, too_far_m[i], &dlat2, &dlon2);
+        check_true("dest too far", dlat2 == melb.lat_e7 && dlon2 == melb.lon_e7);
+    }
     /* Continuity across 50 km branch boundary and long-range WGS84 ellipsoidal accuracy */
     int32_t lat50k = 0, lon50k = 0, lat50k1 = 0, lon50k1 = 0;
     mcu_geo_wgs84_destination_e7(0, 0, 90.0f, 50000.0f, &lat50k, &lon50k);
