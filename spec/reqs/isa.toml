@@ -86,8 +86,8 @@ id = "REQ-ISA-LLR-006"
 level = "LLR"
 parent = "REQ-ISA-HLR-002"
 title = "Propagated airspeed measurement variance (mcu_geo_airspeed_variance_mps2)"
-text = "mcu_geo_airspeed_variance_mps2 shall sanitize negative/non-finite airspeed, floor diff_pressure_var_pa2 at 0.25 Pa^2, fall back to ISA sea-level pressure/temperature when static_pressure_pa is outside [10000, 120000] Pa or static_temp_k is outside [180, 350] K, propagate differential-pressure variance with a zero-airspeed singularity-safe denominator, add optional positive static pressure and temperature variance terms, and clamp output to [1e-4, 1000] (m/s)^2, with 1e-4 for a non-finite result."
-rationale = "Provides well-conditioned airspeed observation noise variance for navigation state estimators down to zero airspeed."
+text = "mcu_geo_airspeed_variance_mps2 shall sanitize negative/non-finite airspeed, floor diff_pressure_var_pa2 at 0.25 Pa^2, fall back to ISA sea-level pressure/temperature when static_pressure_pa is outside [10000, 120000] Pa or static_temp_k is outside [180, 350] K, propagate differential-pressure variance with a zero-airspeed singularity-safe denominator, add optional positive static pressure and temperature variance terms, and clamp output to [1e-4, 1000] (m/s)^2. It shall return 1000 (m/s)^2 for a NaN or infinite diff_pressure_var_pa2 and for a result that overflows, and shall leave out the static pressure or temperature term if its variance is NaN or infinite."
+rationale = "Provides well-conditioned airspeed observation noise variance for navigation state estimators down to zero airspeed. An invalid measurement variance gives the least confident result, never the most confident one."
 verification = ["test"]
 test_types = ["normal", "robustness"]
 

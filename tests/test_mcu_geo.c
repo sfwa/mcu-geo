@@ -4008,13 +4008,31 @@ static void test_isa(void)
     check_near("var clamp hi",
                mcu_geo_airspeed_variance_mps2(0.0f, 1e8f, 101325.0f, 0.0f, 288.15f, 0.0f),
                1000.0f, 1e-4f);
-    check_near("var clamp inf",
+    /* An overflow, or a pressure variance that is NaN or infinite, gives the least confident value */
+    check_near("var overflow",
                mcu_geo_airspeed_variance_mps2(1e20f, 1.0f, 101325.0f, 1e20f, 288.15f, 0.0f),
-               1e-4f, 1e-6f);
-    /* Exercise invalid input fallbacks in variance (MC/DC) */
-    check_finite("var bad1", mcu_geo_airspeed_variance_mps2(qnan, qnan, qnan, qnan, qnan, qnan));
+               1000.0f, 0.0f);
+    check_near("var all nan", mcu_geo_airspeed_variance_mps2(qnan, qnan, qnan, qnan, qnan, qnan), 1000.0f, 0.0f);
+    check_near("var nan dq", mcu_geo_airspeed_variance_mps2(25.0f, qnan, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1000.0f, 0.0f);
+    check_near("var inf dq", mcu_geo_airspeed_variance_mps2(25.0f, pinf, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1000.0f, 0.0f);
+    check_near("var -inf dq", mcu_geo_airspeed_variance_mps2(25.0f, -pinf, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1000.0f, 0.0f);
+    check_near("var huge dq", mcu_geo_airspeed_variance_mps2(25.0f, 3e38f, 101325.0f, 0.0f, 288.15f, 0.0f),
+               1000.0f, 0.0f);
+    /* A smaller one counts as 0.25 Pa^2, and an invalid static or temperature variance as none */
+    const float v_floor = mcu_geo_airspeed_variance_mps2(25.0f, 0.25f, 101325.0f, 0.0f, 288.15f, 0.0f);
+    check_near("var floor", v_floor, 0.000266468584f, 1e-10f);
+    check_near("var zero dq", mcu_geo_airspeed_variance_mps2(25.0f, 0.0f, 101325.0f, 0.0f, 288.15f, 0.0f),
+               v_floor, 0.0f);
+    check_near("var negative dq", mcu_geo_airspeed_variance_mps2(25.0f, -4.0f, 101325.0f, 0.0f, 288.15f, 0.0f),
+               v_floor, 0.0f);
+    check_near("var inf optional", mcu_geo_airspeed_variance_mps2(25.0f, 0.0f, 101325.0f, pinf, 288.15f, pinf),
+               v_floor, 0.0f);
+    check_near("var nan optional", mcu_geo_airspeed_variance_mps2(25.0f, 0.0f, 101325.0f, qnan, 288.15f, qnan),
+               v_floor, 0.0f);
     check_finite("var bad2", mcu_geo_airspeed_variance_mps2(-5.0f, 0.1f, 5000.0f, -1.0f, 100.0f, -1.0f));
-    check_finite("var inf pvar", mcu_geo_airspeed_variance_mps2(20.0f, 1.0f, 101325.0f, pinf, 288.15f, pinf));
 
     /* EAS <-> TAS and speed of sound */
     check_near("eas_to_tas", mcu_geo_eas_to_tas_mps(20.0f, 0.25f * MCU_GEO_ISA_DENSITY_KG_M3), 40.0f, 1e-3f);

@@ -230,8 +230,7 @@ float mcu_geo_airspeed_variance_mps2(float airspeed_mps, float diff_pressure_var
                                      float static_temp_k, float static_temp_var_k2)
 {
     const float v_mps = isa_is_positive(airspeed_mps) ? airspeed_mps : 0.0f;
-    const float dq_var = isa_is_positive(diff_pressure_var_pa2) ?
-                             isa_max(0.25f, diff_pressure_var_pa2) : 0.25f;
+    const float dq_var = isa_max(0.25f, diff_pressure_var_pa2);
     const float ps = isa_static_pa(static_pressure_pa);
     const float tk = isa_static_temp_k(static_temp_k);
     const float rho = mcu_geo_air_density_kg_m3(ps, tk);
@@ -248,7 +247,9 @@ float mcu_geo_airspeed_variance_mps2(float airspeed_mps, float diff_pressure_var
         const float dv_dt = half_v / tk;
         var += (dv_dt * dv_dt) * static_temp_var_k2;
     }
-    return isa_sanitise(var, 1e-4f, 1000.0f);
+    /* An invalid pressure variance must not look like a precise measurement. */
+    const float limited = isa_min(1000.0f, isa_max(1e-4f, var));
+    return mcu_geo_isfinite(diff_pressure_var_pa2) ? limited : 1000.0f;
 }
 
 /* speed * sqrt(num / den) for positive num and den, or 0 for a non-finite speed */

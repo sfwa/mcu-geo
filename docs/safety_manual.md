@@ -206,6 +206,10 @@ translation units under `src/`:
     `mcu_geo_isa_pressure_pa` / `mcu_geo_isa_density_ratio`.
   - Compressible airspeed (`mcu_geo_airspeed_tas_mps`) uses the subsonic Saint-Venant
     isentropic relation (valid for Mach < 1).
+  - `mcu_geo_airspeed_variance_mps2` returns 1000 (m/s)², its largest value, if the
+    differential-pressure variance is NaN or infinite. Zero and negative values count as
+    0.25 Pa², which gives a small airspeed variance, so do not pass 0 for an unknown variance.
+    A static pressure or temperature variance that is NaN or infinite counts as zero.
   - Open Problem Reports are captured in the QDP `OPR.json` / `OPR.md` snapshot from GitHub Issues.
 
 ## Integrator Verification Responsibilities

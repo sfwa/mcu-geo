@@ -602,7 +602,11 @@ float mcu_geo_air_density_kg_m3(float static_pressure_pa, float static_temp_k);
 float mcu_geo_pow_two_sevenths_m1(float u);
 
 /* Compressible subsonic Saint-Venant TAS/IAS (m/s), propagated variance ((m/s)^2), EAS<->TAS,
- * and dry-air speed of sound (m/s). */
+ * and dry-air speed of sound (m/s).
+ * The propagated variance is between 1e-4 and 1000. It is 1000, the least confident value, if the
+ * differential-pressure variance is NaN or infinite. One below 0.25 Pa^2, such as 0, counts as
+ * 0.25 Pa^2. The static pressure and temperature variances are optional: values that are not
+ * positive and finite count as 0. */
 float mcu_geo_airspeed_tas_mps(float diff_pressure_pa, float static_pressure_pa,
                                float static_temp_k);
 float mcu_geo_airspeed_ias_mps(float diff_pressure_pa);
