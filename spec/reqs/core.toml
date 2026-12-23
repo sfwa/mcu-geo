@@ -15,7 +15,7 @@ spec_ref = "include/mcu_geo.h"
 id = "REQ-CORE-HLR-002"
 level = "HLR"
 title = "Alignment-safe, UB-free packed bitstream and entropy-decoding primitives"
-text = "The library shall provide UB-free LSB-first packed bitstream readers, sign extension, zigzag decoding, trailing-zero counting, and Golomb-Rice decoding supporting both naturally 4-byte-aligned word loads (CCR.UNALIGN_TRP=1 safe) and optional unaligned little-endian loads."
+text = "The library shall provide UB-free LSB-first packed bitstream readers, zigzag decoding, trailing-zero counting, Golomb-Rice decoding, and sparse Exp-Golomb coefficient decoding supporting both naturally 4-byte-aligned word loads (CCR.UNALIGN_TRP=1 safe) and optional unaligned little-endian loads."
 rationale = "WMM2025, EGM2008, and MGT1 terrain models share compact bit-packed ROM/storage streams that must decode safely on strict-alignment Cortex-M targets."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -46,7 +46,7 @@ id = "REQ-CORE-LLR-002"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Single-precision square root (mcu_geo_sqrtf_pos, mcu_geo_sqrtf)"
-text = "mcu_geo_sqrtf shall return 0.0f for x <= 0.0f under MCU_GEO_NO_LIBM=1 and compute sqrt(x) for positive x via single-instruction hardware sqrt (aarch64/ARM FPU/SSE/WASM) or 4-iteration Newton-Raphson when MCU_GEO_NO_HW_SQRT=1, or delegate to sqrtf when MCU_GEO_NO_LIBM=0."
+text = "mcu_geo_sqrtf_pos shall compute sqrt(x) for positive x via single-instruction hardware sqrt (aarch64/ARM FPU/SSE/WASM) or 4-iteration Newton-Raphson when MCU_GEO_NO_HW_SQRT=1; mcu_geo_sqrtf shall additionally return 0.0f for x <= 0.0f; both shall delegate to sqrtf when MCU_GEO_NO_LIBM=0."
 rationale = "Guarantees NaN-free square roots for boundary zero/negative inputs and supports both FPU and FPU-less microcontrollers."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -86,7 +86,7 @@ id = "REQ-CORE-LLR-006"
 level = "LLR"
 parent = "REQ-CORE-HLR-001"
 title = "Exact modulo-360 longitude reduction (mcu_geo_wrap_lon_360, mcu_geo_wrap_lon_360_large)"
-text = "mcu_geo_wrap_lon_360 shall reduce any finite float32 longitude (including |lon| up to FLT_MAX via IEEE-754 exponent decomposition in mcu_geo_wrap_lon_360_large) into [0, 360) without float-to-int overflow UB, and return 0.0f for NaN or +/-Inf."
+text = "mcu_geo_wrap_lon_360 shall reduce any finite float32 longitude (including |lon| up to FLT_MAX via shift-and-subtract mantissa reduction modulo 360 * 2^15 in mcu_geo_wrap_lon_360_large) into [0, 360) without float-to-int overflow UB, and return 0.0f for NaN or +/-Inf."
 rationale = "Ensures Greenwich meridian continuity and robustness against unbounded or corrupted float32 longitudes."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -95,9 +95,9 @@ test_types = ["normal", "robustness"]
 id = "REQ-CORE-LLR-007"
 level = "LLR"
 parent = "REQ-CORE-HLR-002"
-title = "Sign extension and zigzag decoding (mcu_geo_sext, mcu_geo_unzigzag)"
-text = "mcu_geo_sext(u, w) shall sign-extend the low w bits (1 <= w <= 24) to int32_t without signed shift UB, and mcu_geo_unzigzag(u) shall map 0->0, 1->-1, 2->+1, 3->-2, ... without overflow."
-rationale = "Core integer bit-unpacking operations for WMM2025, EGM2008, and MGT1 terrain streams."
+title = "Zigzag decoding (mcu_geo_unzigzag)"
+text = "mcu_geo_unzigzag(u) shall map 0->0, 1->-1, 2->+1, 3->-2, ... without overflow."
+rationale = "Maps unsigned Golomb-Rice symbols to signed residuals in the EGM2008 and MGT1 terrain streams."
 verification = ["test"]
 test_types = ["normal", "robustness"]
 
@@ -105,8 +105,8 @@ test_types = ["normal", "robustness"]
 id = "REQ-CORE-LLR-008"
 level = "LLR"
 parent = "REQ-CORE-HLR-002"
-title = "LSB-first bitstream peek and fixed-width readers (mcu_geo_peek32_aligned, mcu_geo_peek25, mcu_geo_read_sbits, mcu_geo_read_ubits)"
-text = "mcu_geo_peek32_aligned and mcu_geo_peek25 shall extract at least 25 (32 when aligned) LSB-first bits from a uint32_t bitstream terminated by a trailing zero guard word; mcu_geo_read_ubits and mcu_geo_read_sbits shall extract w-bit (1 <= w <= 24) unsigned and signed integers and advance *pos by w."
+title = "LSB-first bitstream peek and fixed-width reader (mcu_geo_peek32_aligned, mcu_geo_peek25, mcu_geo_read_ubits)"
+text = "mcu_geo_peek32_aligned and mcu_geo_peek25, and their expression forms MCU_GEO_PEEK32_ALIGNED and MCU_GEO_PEEK25, shall extract at least 25 (32 when aligned) LSB-first bits from a uint32_t bitstream terminated by a trailing zero guard word; mcu_geo_read_ubits shall extract a w-bit (1 <= w <= 24) unsigned integer and advance *pos by w."
 rationale = "Supports strict 4-byte-aligned reads on CCR.UNALIGN_TRP=1 targets as well as optional fast unaligned LE reads."
 verification = ["test"]
 test_types = ["normal", "robustness"]
@@ -138,6 +138,16 @@ parent = "REQ-CORE-HLR-003"
 title = "Power-of-two bias scaling and finiteness check (mcu_geo_pow2_bias, mcu_geo_isfinite)"
 text = "mcu_geo_pow2_bias(exp_bias) shall construct exact float32 2^(exp_bias - 127) via IEEE-754 exponent bits, and mcu_geo_isfinite(x) shall return true if and only if the float32 exponent field is not 0xFF."
 rationale = "Enables compact exponent scaling in WMM2025 coarse tables and zero-libm NaN/Inf detection throughout the library."
+verification = ["test"]
+test_types = ["normal", "robustness"]
+
+[[requirement]]
+id = "REQ-CORE-LLR-012"
+level = "LLR"
+parent = "REQ-CORE-HLR-002"
+title = "Sparse coefficient entry decoding (mcu_geo_sparse_entry)"
+text = "mcu_geo_sparse_entry(raw, step, val) shall decode one sparse table entry from peeked LSB-first bits as an Exp-Golomb-0 zero run (returned plus one in *step), an Exp-Golomb-0 magnitude minus one, and a sign bit, and return the entry length in bits, for every entry of at most 32 bits that lies entirely within raw."
+rationale = "Shared by the EGM2008 spherical harmonic and DCT evaluators; the table generator proves the maximum entry length of every table."
 verification = ["test"]
 test_types = ["normal", "robustness"]
 

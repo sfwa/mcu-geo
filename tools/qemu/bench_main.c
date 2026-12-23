@@ -1,6 +1,6 @@
 /*
- * Bare-metal Cortex-M7 instruction count & stack benchmark for sfwa/mcu-geo
- * and uncompressed reference baselines under QEMU mps2-an500 (-icount shift=0).
+ * Bare-metal Cortex-M7 instruction count & stack benchmark for the sfwa/mcu-geo models and
+ * WGS84 conversions, and uncompressed reference baselines, under QEMU mps2-an500 (-icount shift=0).
  * MIT licence.
  */
 #include "mcu_geo.h"
@@ -196,6 +196,71 @@ static void bench_dct32_seams(void)
     report("egm2008_dct32_seam2", seam_tot / seam_cnt, seam_mx, stk);
     report("egm2008_dct32_corner4", corner_tot / corner_cnt, corner_mx, stk);
 }
+
+/* Time CALL, an expression using sample index i, once per sample point. */
+#define RUN_WGS(NAME, CALL)                                                    \
+    do {                                                                       \
+        unsigned i = 0U;                                                       \
+        CALL;                                                                  \
+        qemu_timer_start();                                                    \
+        qemu_stack_paint();                                                    \
+        uint64_t total = 0U, mx = 0U;                                          \
+        for (i = 0U; i < 64U; ++i) {                                           \
+            uint64_t t0 = qemu_instructions();                                 \
+            CALL;                                                              \
+            uint64_t dt = qemu_instructions() - t0;                            \
+            total += dt;                                                       \
+            if (dt > mx) mx = dt;                                              \
+        }                                                                      \
+        report(NAME, total / 64U, mx, qemu_stack_used());                      \
+    } while (0)
+
+static void bench_wgs84(void)
+{
+    static mcu_geo_lla_e8_t lla[64];     /* sample points, 0 to 6.3 km up */
+    static mcu_geo_lla_e7_t near_e7[64]; /* 0.06 deg away in latitude and longitude */
+    static mcu_geo_ecef_q10_t p0[64];
+    static mcu_geo_ecef_q10_t p1[64]; /* 0.2 deg away in latitude */
+    static mcu_geo_lla_e7_t lla7[64];
+    static mcu_geo_lla_e8_t lla8;
+    static mcu_geo_ecef_q10_t p;
+    static mcu_geo_mat3_t rot;
+    static int32_t hae_mm, lat2, lon2;
+    static float bearing;
+
+    for (unsigned i = 0U; i < 64U; ++i) {
+        float lat = kPts[i][0];
+        float lon = (kPts[i][1] >= 180.0f) ? (kPts[i][1] - 360.0f) : kPts[i][1];
+        float toward = (lat > 0.0f) ? -1.0f : 1.0f;
+        lla7[i] = (mcu_geo_lla_e7_t){(int32_t)(lat * 1e7f), (int32_t)(lon * 1e7f), (int32_t)i * 100000};
+        near_e7[i] = lla7[i];
+        near_e7[i].lat_e7 += (int32_t)(toward * 600000.0f);
+        near_e7[i].lon_e7 += (lon > 0.0f) ? -600000 : 600000;
+        lla[i] = (mcu_geo_lla_e8_t){(int64_t)lla7[i].lat_e7 * 10 + 3, (int64_t)lla7[i].lon_e7 * 10 + 7,
+                                    lla7[i].hae_mm};
+        mcu_geo_lla_e8_t leg = lla[i];
+        leg.lat_e8 += (int64_t)(toward * 20000000.0f);
+        mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla[i], &p0[i]);
+        mcu_geo_wgs84_lla_e8_to_ecef_q10(&leg, &p1[i]);
+    }
+    RUN_WGS("wgs84_lla_e8_to_ecef_q10", mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla[i], &p));
+    RUN_WGS("wgs84_ecef_q10_to_lla_e8", (void)mcu_geo_wgs84_ecef_q10_to_lla_e8(&p0[i], &lla8));
+    RUN_WGS("wgs84_ecef_q10_to_hae_mm", (void)mcu_geo_wgs84_ecef_q10_to_hae_mm(&p0[i], &hae_mm));
+    RUN_WGS("wgs84_rot_ned_from_ecef_q10", mcu_geo_wgs84_rot_ned_from_ecef_q10(&p0[i], &rot));
+    RUN_WGS("wgs84_great_circle_interp_q10", mcu_geo_wgs84_great_circle_interp_q10(
+                                                 &p0[i], &p1[i], 1000, 2000, 3, 7, &p));
+    RUN_WGS("wgs84_distance_bearing_10km",
+            g_sink_f = mcu_geo_wgs84_distance_bearing_e7(lla7[i].lat_e7, lla7[i].lon_e7, near_e7[i].lat_e7,
+                                                         near_e7[i].lon_e7, &bearing));
+    RUN_WGS("wgs84_distance_bearing_global",
+            g_sink_f = mcu_geo_wgs84_distance_bearing_e7(lla7[i].lat_e7, lla7[i].lon_e7,
+                                                         lla7[(i + 21U) & 63U].lat_e7,
+                                                         lla7[(i + 21U) & 63U].lon_e7, &bearing));
+    RUN_WGS("wgs84_destination_10km",
+            mcu_geo_wgs84_destination_e7(lla7[i].lat_e7, lla7[i].lon_e7, 5.6f * (float)i, 10000.0f, &lat2, &lon2));
+    RUN_WGS("wgs84_destination_714km",
+            mcu_geo_wgs84_destination_e7(lla7[i].lat_e7, lla7[i].lon_e7, 5.6f * (float)i, 714000.0f, &lat2, &lon2));
+}
 #endif /* BENCH_WMM_ONLY */
 
 int main(void)
@@ -257,6 +322,7 @@ int main(void)
     RUN_EGM("egm2008_dct32", mcu_geo_egm2008_dct32);
     bench_dct15_seams();
     bench_dct32_seams();
+    bench_wgs84();
 #endif
 
     qemu_print("BENCH_DONE\n");

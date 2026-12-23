@@ -410,7 +410,7 @@ def main() -> int:
 
         for q_m in quants:
             q_mm = int(round(q_m * 1000.0))
-            q_dct_mm = int(round(q_m * 1500.0))
+            q_dct_mm = et.default_q_dct_mm(q_mm)
             print(f"\n=== MGT1 v2 Pyramid Benchmarks (B={b}, s={stride}, q={q_m:g} m ceil, q_dct={q_dct_mm/1000:g} m) ===")
             print(
                 f"{'Profile':24s} | {'Size':>10s} | {'bpp':>5s} | {'Ratio':>6s} | "

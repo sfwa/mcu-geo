@@ -63,9 +63,10 @@ extern "C" {
 #define MCU_GEO_FAST_UNALIGNED_LE 0
 #endif
 
-/* Set to 1 on FPU-less cores (e.g. Cortex-M0+/M3) to precompute WMM2025 Schmidt normalization
- * square roots in flash (256 B for sweet, 356 B for lossless), cutting soft-float instruction
- * count by ~40%.  Defaults to 0 (computed on the fly, preferred on hardware-FPU cores). */
+/* Set to 1 to take the WMM2025 (sweet, lossless) Schmidt normalization square roots from a 96 B
+ * flash table, for 110-140 B more flash in total.  Cuts instructions on FPU-less cores (e.g.
+ * Cortex-M0+/M3) by ~39%.  On hardware-FPU cores it executes more instructions but avoids almost
+ * every vsqrt.f32 / vdiv.f32.  Defaults to 0 (computed on the fly, smallest flash). */
 #ifndef MCU_GEO_WMM_NORM_LUT
 #define MCU_GEO_WMM_NORM_LUT 0
 #endif
@@ -109,7 +110,7 @@ typedef struct {
 void mcu_geo_wmm2025_coarse(float lat_deg, float lon_deg, float alt_m, float year,
                             mcu_geo_mag_t *out);
 
-/* Bit-packed sweet spot: N=10 main / N_sv=4 secular variation (centred at 2027.5), WGS84. */
+/* Bit-packed sweet spot: N=10 main / N_sv=5 secular variation (centred at 2027.5), WGS84. */
 void mcu_geo_wmm2025_sweet(float lat_deg, float lon_deg, float alt_m, float year,
                            mcu_geo_mag_t *out);
 
@@ -150,16 +151,16 @@ bool mcu_geo_wmm2025_params_valid(float lat_deg, float lon_deg, float alt_m, flo
  *   lon_deg : WGS84 geodetic longitude in degrees (any finite value; wrapped modulo 360).
  */
 
-/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~764 B total; zero trig, zero sqrt). */
+/* Ultra-tiny 15 deg x 15 deg uint8 bilinear grid (~692 B total; zero trig, zero sqrt). */
 float mcu_geo_egm2008_tiny(float lat_deg, float lon_deg);
 
-/* Bit-packed geodetic spherical harmonics (L=106, M=83, q=0.0625 m; ~2.4 KiB total). */
+/* Sparse geodetic spherical harmonics (L=70, M=47; ~1.8 KiB total, ~1.7 m RMS). */
 float mcu_geo_egm2008_sh(float lat_deg, float lon_deg);
 
-/* Random-access 15x15 2D-DCT tiles on a 30' grid (q=4.0 m; ~15 KiB total, ~0.53 m RMS). */
+/* Random-access 15x15 2D-DCT tiles on a 30' grid (q=3.15 m; ~13.3 KiB total, ~0.53 m RMS). */
 float mcu_geo_egm2008_dct15(float lat_deg, float lon_deg);
 
-/* Random-access 32x32 2D-DCT tiles on a 5' grid (q=1.5 m; ~170 KiB total, ~0.11 m RMS). */
+/* Random-access 32x32 2D-DCT tiles on a 5' grid (q=1.2 m; ~146 KiB total, ~0.11 m RMS). */
 float mcu_geo_egm2008_dct32(float lat_deg, float lon_deg);
 
 /* ---- Compressed WGS84 HAE terrain elevation tiles (MGT1 format) -------------------------- */
@@ -445,8 +446,8 @@ float mcu_geo_wrap_bearing_360(float deg);
  * down to a multiple of 1,024 m by arithmetic shift before the squared-radius test. */
 bool mcu_geo_wgs84_is_ecef_q10(const mcu_geo_ecef_q10_t *p);
 
-/* Pure int64 Q30 + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit division,
- * <= 10 mm global accuracy for e7 and <= 3 mm for e8). */
+/* Integer Q36 trigonometry + float32 Bowring WGS84 geodetic <-> ECEF (zero double, zero 64-bit
+ * division, <= 10 mm global accuracy for e7 and <= 3 mm for e8). */
 void mcu_geo_wgs84_lla_e7_to_ecef_q10(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_q10_t *out);
 void mcu_geo_wgs84_lla_e8_to_ecef_q10(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_q10_t *out);
 bool mcu_geo_wgs84_ecef_q10_to_lla_e7(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e7_t *out);
@@ -459,8 +460,8 @@ bool mcu_geo_wgs84_ecef_mm_to_lla_e7(const mcu_geo_ecef_mm_t *p, mcu_geo_lla_e7_
  * refinement and conversion. Outside the ECEF shell, write zero and return false. */
 bool mcu_geo_wgs84_ecef_q10_to_hae_mm(const mcu_geo_ecef_q10_t *p, int32_t *out);
 
-/* Deterministic 2-iteration unit-sphere Bowring R_ned_from_ecef (<= 0.06 arcsec) and local Down
- * unit vector in ECEF axes.  Return identity / (0, 0, 1) when outside the ECEF shell. */
+/* Closed-form Bowring R_ned_from_ecef (<= 0.07 arcsec) and local Down unit vector in ECEF axes.
+ * Return identity / (0, 0, 1) when outside the ECEF shell. */
 void mcu_geo_wgs84_rot_ned_from_ecef_q10(const mcu_geo_ecef_q10_t *anchor, mcu_geo_mat3_t *out);
 void mcu_geo_wgs84_down_ecef_q10(const mcu_geo_ecef_q10_t *p, float out_xyz[3]);
 

@@ -390,10 +390,12 @@ if(MCU_GEO_BUILD_TESTS)
         test_mag_elements_octants
         test_mag_validity
         test_wmm2025_vectors
+        test_wmm2025_sweet_accuracy
         test_egm2008_edge_cases
         test_wgs84
         test_isa
         test_gnss_time
+        test_sparse_entry
         test_terrain
         test_terrain_validation_mcdc
         test_terrain_coords_and_predictors

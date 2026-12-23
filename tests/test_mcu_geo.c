@@ -9,15 +9,11 @@
 #ifdef MCU_GEO_ENABLE_TEST_HOOKS
 extern float mcu_geo_test_wrap_lon_360_large(float lon_deg);
 extern uint32_t mcu_geo_test_read_urice(const uint32_t *buf, uint32_t *pos, unsigned k);
+extern unsigned mcu_geo_test_sparse_entry(uint32_t raw, unsigned *step, float *val);
 extern uint32_t mcu_geo_test_terrain_scale_index(uint32_t delta, uint32_t num, uint32_t den,
                                                  uint32_t limit);
 extern bool mcu_geo_test_terrain_win_peek25(const mcu_geo_terrain_t *tile, uint32_t bit_pos,
                                             uint32_t *w_out);
-extern bool mcu_geo_test_terrain_decode_dpcm_q(const mcu_geo_terrain_t *tile, uint32_t pos,
-                                               uint32_t ac_bits, int32_t dc, unsigned mode,
-                                               unsigned ly0, unsigned lx0, unsigned ly1,
-                                               unsigned lx1, bool full_block, int16_t *out_q,
-                                               size_t out_stride, int16_t q_win[4]);
 #endif
 
 #ifdef MCU_GEO_QEMU_TEST
@@ -181,9 +177,9 @@ static void test_wmm2025_vectors(void)
     /* Sweet spot and coarse agree within their documented error bounds */
     mcu_geo_mag_t ms, mc;
     mcu_geo_wmm2025_sweet(-37.8f, 144.9f, 50.0f, 2026.5f, &ms);
-    check_near("Melb sweet X", ms.north_nt, 21256.86f, 250.0f);
-    check_near("Melb sweet Y", ms.east_nt, 4483.41f, 250.0f);
-    check_near("Melb sweet Z", ms.down_nt, -55868.61f, 250.0f);
+    check_near("Melb sweet X", ms.north_nt, 21256.86f, 150.0f);
+    check_near("Melb sweet Y", ms.east_nt, 4483.41f, 150.0f);
+    check_near("Melb sweet Z", ms.down_nt, -55868.61f, 150.0f);
 
     mcu_geo_wmm2025_coarse(-37.8f, 144.9f, 50.0f, 2026.5f, &mc);
     check_near("Melb coarse X", mc.north_nt, 21256.86f, 2500.0f);
@@ -192,8 +188,8 @@ static void test_wmm2025_vectors(void)
 
     /* Near-pole bounds for sweet and coarse */
     mcu_geo_wmm2025_sweet(-89.98f, 0.0f, 0.0f, 2025.0f, &ms);
-    check_near("S pole 89.98S sweet X", ms.north_nt, 14344.0368f, 250.0f);
-    check_near("S pole 89.98S sweet Z", ms.down_nt, -51697.7686f, 250.0f);
+    check_near("S pole 89.98S sweet X", ms.north_nt, 14344.0368f, 150.0f);
+    check_near("S pole 89.98S sweet Z", ms.down_nt, -51697.7686f, 150.0f);
     mcu_geo_wmm2025_coarse(-89.98f, 0.0f, 0.0f, 2025.0f, &mc);
     check_near("S pole 89.98S coarse X", mc.north_nt, 14344.0368f, 2500.0f);
     check_near("S pole 89.98S coarse Z", mc.down_nt, -51697.7686f, 2500.0f);
@@ -247,6 +243,38 @@ static void test_wmm2025_vectors(void)
         check_finite("lossless pole X", m.north_nt);
         check_finite("lossless pole Y", m.east_nt);
     }
+}
+
+/* @verifies REQ-WMM-HLR-001, REQ-WMM-LLR-005 [normal] (test_wmm2025_sweet_accuracy) */
+static void test_wmm2025_sweet_accuracy(void)
+{
+    /* 16 equal-area latitude bands (asin(odd / 16)) x 25 meridians; Simpson weights over the epochs
+     * average the squared error, which is quadratic in time, exactly over 2025.0 to 2030.0. */
+    static const float lats[] = {3.5833f,  10.8069f, 18.2100f, 25.9445f,
+                                 34.2289f, 43.4325f, 54.3409f, 69.6359f};
+    static const float years[] = {2025.0f, 2027.5f, 2030.0f};
+    static const float weights[] = {1.0f, 4.0f, 1.0f};
+    float sum = 0.0f;
+    float worst = 0.0f;
+    for (unsigned t = 0; t < 3U; ++t) {
+        for (unsigned i = 0; i < 16U; ++i) {
+            const float lat = (i < 8U) ? lats[i] : -lats[i - 8U];
+            for (unsigned j = 0; j < 25U; ++j) {
+                const float lon = 14.4f * (float)j - 180.0f;
+                mcu_geo_mag_t ms, ml;
+                mcu_geo_wmm2025_sweet(lat, lon, 0.0f, years[t], &ms);
+                mcu_geo_wmm2025_lossless(lat, lon, 0.0f, years[t], &ml);
+                const float dn = ms.north_nt - ml.north_nt;
+                const float de = ms.east_nt - ml.east_nt;
+                const float dd = ms.down_nt - ml.down_nt;
+                const float d2 = dn * dn + de * de + dd * dd;
+                sum += weights[t] * d2;
+                worst = (d2 > worst) ? d2 : worst;
+            }
+        }
+    }
+    check_near("WMM sweet mean square error", sum / (6.0f * 16.0f * 25.0f), 0.0f, 53.0f * 53.0f);
+    check_near("WMM sweet worst square error", worst, 0.0f, 150.0f * 150.0f);
 }
 
 /* @verifies REQ-CORE-HLR-001, REQ-CORE-HLR-002, REQ-CORE-LLR-006, REQ-CORE-LLR-007, REQ-CORE-LLR-008, REQ-CORE-LLR-009, REQ-CORE-LLR-010 [normal, robustness] (test_egm2008_edge_cases) */
@@ -362,11 +390,11 @@ static void test_egm2008_edge_cases(void)
     float lat_near_spole = test_u32_to_f32(0xc2b3ffffU);
     check_near("dct15 near-S-pole clamp", mcu_geo_egm2008_dct15(lat_near_spole, 0.0f), -30.1500f, 0.1f);
     check_near("dct32 near-S-pole clamp", mcu_geo_egm2008_dct32(lat_near_spole, 0.0f), -30.1500f, 0.1f);
-    /* dct15 tile (3, 28) has nonzero AC on lower-triangle anti-diagonals d >= 15 */
-    check_finite("dct15 d>=B tile (3,28)", mcu_geo_egm2008_dct15(63.75f, 213.75f));
-    /* dct32 tiles (27, 27) and (29, 27) exercise urice slow-path ubits (>32b) and inv==0 loop */
-    check_finite("dct32 urice slow ubits tile (27,27)", mcu_geo_egm2008_dct32(16.6667f, 73.3333f));
-    check_finite("dct32 urice inv==0 tile (29,27)", mcu_geo_egm2008_dct32(11.3333f, 73.3333f));
+    /* dct15 tile (9, 38) has nonzero AC on lower-triangle anti-diagonals d >= 15 */
+    check_near("dct15 d>=B tile (9,38)", mcu_geo_egm2008_dct15(18.75f, 288.75f), -28.194f, 2.0f);
+    /* dct32 tile (11, 126) starts a sub-row with a DC code longer than 32 bits */
+    check_near("dct32 urice slow ubits tile (11,126)",
+               mcu_geo_egm2008_dct32(59.3333f, 337.3333f), 61.146f, 0.5f);
 
 #ifdef MCU_GEO_ENABLE_TEST_HOOKS
     /* @verifies REQ-TER-LLR-014, REQ-CORE-LLR-006, REQ-CORE-LLR-010 [normal, robustness] (test_egm2008_edge_cases) */
@@ -537,6 +565,44 @@ static void bw_put_sparse_entry(test_bw_t *bw, uint32_t step, int32_t val)
     uint32_t neg = (val < 0) ? 1U : 0U;
     bw_put_ueg0(bw, mag);
     bw_put_bits(bw, neg, 1U);
+}
+
+/* @verifies REQ-CORE-HLR-002, REQ-CORE-LLR-012, REQ-TER-LLR-014 [normal, robustness] (test_sparse_entry) */
+static void test_sparse_entry(void)
+{
+#ifdef MCU_GEO_ENABLE_TEST_HOOKS
+    /* Shortest entries: run 0, |v| = 1, sign. */
+    unsigned step = 0U;
+    float val = 0.0f;
+    check_near("sparse +1 bits", (float)mcu_geo_test_sparse_entry(0x3U, &step, &val), 3.0f, 0.0f);
+    check_near("sparse +1 step", (float)step, 1.0f, 0.0f);
+    check_near("sparse +1 val", val, 1.0f, 0.0f);
+    check_near("sparse -1 bits", (float)mcu_geo_test_sparse_entry(0x7U, &step, &val), 3.0f, 0.0f);
+    check_near("sparse -1 val", val, -1.0f, 0.0f);
+
+    /* Round trip against the bit writer up to the longest entry that fits a 32-bit peek
+     * (z_run + z_mag = 14 gives 31 bits), with set bits after the entry that must not leak in. */
+    static const uint32_t mags[] = {1U, 2U, 3U, 4U, 7U, 8U, 21U, 64U, 127U, 128U, 200U, 1000U, 4095U,
+                                    8191U, 16383U};
+    const size_t n_mags = sizeof(mags) / sizeof(mags[0]);
+    for (size_t i = 0U; i < n_mags; ++i) {
+        for (size_t j = 0U; j < (2U * n_mags); ++j) {
+            uint32_t words[2];
+            test_bw_t bw;
+            int32_t v = ((j & 1U) != 0U) ? -(int32_t)mags[j / 2U] : (int32_t)mags[j / 2U];
+            bw_init(&bw, words, 2U);
+            bw_put_sparse_entry(&bw, mags[i], v);
+            uint32_t len = bw.bit_pos;
+            if (len <= 32U) {
+                bw_put_ones(&bw, 32U - (unsigned)len);
+                check_near("sparse bits", (float)mcu_geo_test_sparse_entry(words[0], &step, &val),
+                           (float)len, 0.0f);
+                check_near("sparse step", (float)step, (float)mags[i], 0.0f);
+                check_near("sparse val", val, (float)v, 0.0f);
+            }
+        }
+    }
+#endif
 }
 
 static uint32_t bw_words_with_guard(const test_bw_t *bw)
@@ -2235,26 +2301,15 @@ static void test_terrain_modes_and_base(void)
     size_t dp4rb = test_mgt1_pack(res_words, &dp4rcfg, chk, 1U, bbuf, bw_words_with_guard(&bw));
     check_true("dpcm4 res open", mcu_geo_terrain_open_with_base(res_words, dp4rb, &base_t, NULL, &res_t));
     check_true("dpcm4 L725 HAS_BASE (0,0)", mcu_geo_terrain_hae_e7_m(&res_t, 9000000, 1000000, &h));
-#ifdef MCU_GEO_ENABLE_TEST_HOOKS
-    /* Exercise retained guards in terrain_decode_dpcm_q (L708 has_base && ac_bits==0, L716 out_q==NULL && q_win==NULL) */
-    int16_t qw[4];
-    check_true("internal dpcm_q has_base const",
-               mcu_geo_test_terrain_decode_dpcm_q(&res_t, 0U, 0U, 99, 0U, 0U, 0U, 0U, 0U, false,
-                                                  NULL, 0U, qw));
-    check_true("internal dpcm_q has_base val==0", qw[0] == 0);
-    check_true("internal dpcm_q null outputs",
-               mcu_geo_test_terrain_decode_dpcm_q(&base_t, 0U, 0U, 7, 0U, 0U, 0U, 0U, 0U, true,
-                                                  NULL, 0U, NULL));
-#endif
 
     /* 3b. dpcm_init & decode_dpcm_{q,m} failure variants:
      *     0: ac_bits=2 (L626), 1: RICE ac_bits=6 (L649), 2: RICE k=14 (L658),
      *     3: SPARSE bad 2nd entry (L680), 4: RICE trailing padding bits (L795, L1174),
-     *     5: int16 pixel overflow (L1148) */
-    for (unsigned knd = 0U; knd < 6U; ++knd) {
+     *     5: int16 pixel overflow (L1148), 6: non-DPCM mode, 7: RICE unary run past the payload */
+    for (unsigned knd = 0U; knd < 8U; ++knd) {
         bw_init(&bw, bbuf, 256U);
         bw_init(&pbw, ptmp, 64U);
-        bw_put_bits(&pbw, 0U, 2U); /* DPCM_MED */
+        bw_put_bits(&pbw, (knd == 6U) ? 2U : 0U, 2U); /* SPARSE_FIX (needs HAS_BASE) or DPCM_MED */
         if (knd == 0U) {
             /* ac_bits=2 -> pos>=end_pos in dpcm_init */
         } else if (knd == 1U) {
@@ -2274,6 +2329,12 @@ static void test_terrain_modes_and_base(void)
             bw_put_rice(&pbw, 0, 0U);
             bw_put_rice(&pbw, 0, 0U);
             bw_put_bits(&pbw, 0U, 2U); /* trailing bits -> st.pos != st.end_pos */
+        } else if (knd == 6U) {
+            bw_put_bits(&pbw, 3U, 2U);
+        } else if (knd == 7U) {
+            bw_put_bits(&pbw, 1U, 1U);
+            bw_put_bits(&pbw, 0U, 4U);
+            bw_put_ones(&pbw, 40U);
         } else {
             bw_put_bits(&pbw, 0U, 1U); /* SPARSE with dc=32767 + err=5 -> L1148 */
             bw_put_sparse_entry(&pbw, 1U, 5);
@@ -2423,14 +2484,64 @@ static void test_terrain_modes_and_base(void)
         check_true("dct err bmax", !mcu_geo_terrain_block_max_e7_m(&res_t, 5000000, 5000000, &h));
     }
 
-    /* 4d. terrain_dct_parse_hdr L1198 reader peek fail at hdr.pos+2 */
+    /* 4d. DCT_GUARD surface against the analytic DCT-II sum
+     *     10 + (2 / B) * sum(c * a_v * a_u * cos(pi*v*(2y+1)/(2B)) * cos(pi*u*(2x+1)/(2B))) with
+     *     c(0,1) = 40, c(1,0) = -90, c(2,1) = 25, c(3,B-1) = -7: odd and even v and u, and the last
+     *     column, which completes the zero-padded group of four of the horizontal pass. */
+    for (unsigned big = 0U; big < 2U; ++big) {
+        static const float ref[2][6] = {
+            {8.46162f, -5.52479f, 25.52479f, 10.0f, 11.53838f, 4.12482f},
+            {9.27735f, 2.24900f, 17.79925f, 8.10000f, 10.67440f, 6.14273f},
+        };
+        unsigned bs = (big != 0U) ? 30U : 15U;
+        const unsigned cells[6][2] = {{0U, 0U},      {0U, bs - 1U},       {bs - 1U, 0U},
+                                      {7U, 7U},      {bs - 1U, bs - 1U},  {4U, bs / 2U}};
+        test_mgt1_cfg_t scfg = make_base_cfg((uint16_t)bs, (uint16_t)bs, (uint8_t)bs, 1U, 0U);
+        scfg.q_dct_mm = 1000U;
+        bw_init(&bw, bbuf, 256U);
+        bw_init(&pbw, ptmp, 64U);
+        bw_put_bits(&pbw, 3U, 2U); /* DCT_GUARD */
+        bw_put_bits(&pbw, 0U, 1U); /* has_out=0 */
+        bw_put_sparse_entry(&pbw, 2U, 40);
+        bw_put_sparse_entry(&pbw, 1U, -90);
+        bw_put_sparse_entry(&pbw, 6U, 25);
+        bw_put_sparse_entry(&pbw, (big != 0U) ? 514U : 139U, -7);
+        chk[0] = 0U;
+        bw_put_rice(&bw, 10, 2U);
+        bw_put_urice(&bw, pbw.bit_pos, 2U);
+        for (unsigned i = 0U; i < pbw.bit_pos; ++i) {
+            bw_put_bits(&bw, (ptmp[i >> 5U] >> (i & 31U)) & 1U, 1U);
+        }
+        size_t sb = test_mgt1_pack(res_words, &scfg, chk, 1U, bbuf, bw_words_with_guard(&bw));
+        check_true("dct surface open", mcu_geo_terrain_open(res_words, sb, &res_t));
+        check_true("dct surface blk", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
+        for (unsigned i = 0U; i < 6U; ++i) {
+            check_near("dct surface value", out_m[(cells[i][0] * bs) + cells[i][1]], ref[big][i], 1e-4f);
+        }
+        float top = out_m[0];
+        for (unsigned i = 0U; i < (bs * bs); ++i) {
+            top = (out_m[i] > top) ? out_m[i] : top;
+        }
+        check_true("dct surface bmax", mcu_geo_terrain_block_max_e7_m(&res_t, 5000000, 5000000, &h));
+        check_near("dct surface bmax val", h, top, 1e-5f);
+        for (unsigned y = 0U; y < bs; ++y) {
+            unsigned x = (y * 7U) % bs;
+            int32_t half = 5000000 / (int32_t)bs;
+            int32_t la = 10000000 - (((2 * (int32_t)y) + 1) * half);
+            int32_t lo = ((2 * (int32_t)x) + 1) * half;
+            check_true("dct surface cell", mcu_geo_terrain_hae_e7_m(&res_t, la, lo, &h));
+            check_near("dct surface cell val", h, out_m[(y * bs) + x], 1e-5f);
+        }
+    }
+
+    /* 4e. terrain_open_payload reader peek fail at hdr.pos */
     bw_init(&bw, bbuf, 256U);
     chk[0] = 0U;
     bw_put_rice(&bw, 0, 2U);
     bw_put_urice(&bw, 0U, 2U);
-    /* dc=0 (3b), ac_bits=3 (3b): hdr=6b; hdr.pos+2 == 288 => chk[1] = 280 */
-    bw.bit_pos = 280U;
-    chk[1] = 280U;
+    /* dc=0 (3b), ac_bits=3 (3b): hdr=6b; hdr.pos == 288 (word 9, past the window) => chk[1] = 282 */
+    bw.bit_pos = 282U;
+    chk[1] = 282U;
     bw_put_rice(&bw, 0, 2U);
     bw_put_urice(&bw, 3U, 2U);
     bw_put_bits(&bw, 3U, 2U);
@@ -2439,11 +2550,11 @@ static void test_terrain_modes_and_base(void)
     sd15_2.q_dct_mm = 1000U;
     d15b = test_mgt1_pack(res_words, &sd15_2, chk, 2U, bbuf, 12U);
     test_fault_reader_t dfr = {(const uint8_t *)res_words, d15b, 0U, -1, 0U, 0U};
-    check_true("dct L1198 open_reader",
+    check_true("dct peek open_reader",
                mcu_geo_terrain_open_reader(test_fault_read_cb, &dfr, d15b, win, sizeof(win), &res_t));
-    check_true("dct L1198 prime", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
+    check_true("dct peek prime", mcu_geo_terrain_decode_block_m(&res_t, 0U, 0U, out_m));
     dfr.fail_on_read = (int)(dfr.reads + 1U);
-    check_true("dct L1198 peek fail", !mcu_geo_terrain_decode_block_m(&res_t, 0U, 1U, out_m));
+    check_true("dct peek fail", !mcu_geo_terrain_decode_block_m(&res_t, 0U, 1U, out_m));
 }
 
 /* @verifies REQ-TER-HLR-003, REQ-TER-LLR-015, REQ-TER-LLR-016, REQ-TER-LLR-017, REQ-TER-LLR-018 [normal, robustness] (test_terrain_api_and_faults) */
@@ -2947,6 +3058,101 @@ static void test_wgs84(void)
     mcu_geo_wgs84_lla_e8_to_ecef_mm(&np8, &np_mm);
     check_true("np z_mm", np_mm.z_mm >= 6356752300LL && np_mm.z_mm <= 6356752330LL);
 
+    /* Positions against an 80-bit reference (ECEF in micrometres): the three-dimensional error stays
+     * within the 3 mm (e8) and 10 mm (e7) of REQ-WGS-HLR-002, coordinate rounding included. */
+    static const struct {
+        int64_t lat_e8;
+        int64_t lon_e8;
+        int32_t hae_mm;
+        int64_t xyz_um[3];
+        float cos_lat;
+    } refs[] = {
+        {0LL, 0LL, 0, {6378137000000LL, 0LL, 0LL}, 1.0f},
+        {-3781362837LL, 14496305812LL, 50432,
+         {-4130901517273LL, 2896459459252LL, -3889153203590LL}, 0.7900092f},
+        {1LL, -17999999999LL, -1, {-6378136999000LL, -1113LL, 1106LL}, 1.0f},
+        {4515056123LL, -14207753077LL, 8848860,
+         {-3559247879378LL, -2773041259888LL, 4505437923593LL}, 0.7052462f},
+        {8999999999LL, 1234567891LL, 500123, {1091LL, 239LL, 6357252437245LL}, 1.745329e-10f},
+        {-8999999950LL, -12345678901LL, 2835000,
+         {-30803LL, -46614LL, -6359587314245LL}, 8.726646e-09f},
+        {6414658213LL, -2194263509LL, 200000000,
+         {2667751067642LL, -1074735679122LL, 5896841976209LL}, 0.4360703f},
+        {-6599083012LL, -8997228034LL, 11451600,
+         {1261309761LL, -2607092595839LL, -5813992402457LL}, 0.4068828f},
+        {3150000000LL, 3550000000LL, -430000,
+         {4431121217524LL, 3160688047471LL, 3313062343178LL}, 0.8526402f},
+        {-4499999999LL, 4500000001LL, 1234567,
+         {3195036428559LL, 3195036429674LL, -4488221378777LL}, 0.7071068f},
+        {4500000001LL, -13500000001LL, -100000,
+         {-3194369145062LL, -3194369143947LL, 4487277698974LL}, 0.7071068f},
+        {520657LL, 9026713409LL, 120000000,
+         {-30296605315LL, 6498066346236LL, 586617321LL}, 1.0f},
+        {-1791690LL, 10369242510LL, -12345,
+         {-1509763890468LL, 6196860750281LL, -1981144350LL}, 1.0f},
+        {9000000000LL, 18000000000LL, 1000, {0LL, 0LL, 6356753314245LL}, 0.0f},
+        {-9000000000LL, -18000000000LL, -1000, {0LL, 0LL, -6356751314245LL}, 0.0f},
+    };
+    for (size_t i = 0; i < sizeof(refs) / sizeof(refs[0]); ++i) {
+        const mcu_geo_lla_e8_t in8 = {refs[i].lat_e8, refs[i].lon_e8, refs[i].hae_mm};
+        mcu_geo_ecef_q10_t fq;
+        mcu_geo_ecef_mm_t fm;
+        mcu_geo_wgs84_lla_e8_to_ecef_q10(&in8, &fq);
+        mcu_geo_wgs84_lla_e8_to_ecef_mm(&in8, &fm);
+        const int64_t got_q10[3] = {fq.x_q10, fq.y_q10, fq.z_q10};
+        const int64_t got_mm[3] = {fm.x_mm, fm.y_mm, fm.z_mm};
+        int64_t in_q10[3];
+        int64_t in_mm[3];
+        float sq_q10 = 0.0f, sq_mm = 0.0f;
+        for (unsigned k = 0U; k < 3U; ++k) {
+            const int64_t um = refs[i].xyz_um[k];
+            const float dq = (float)((got_q10[k] * 15625LL) / 16LL - um); /* 1e6 / 1024 */
+            const float dm = (float)(got_mm[k] * 1000LL - um);
+            sq_q10 += dq * dq;
+            sq_mm += dm * dm;
+            in_q10[k] = (um * 16LL + ((um < 0) ? -7812LL : 7812LL)) / 15625LL;
+            in_mm[k] = (um + ((um < 0) ? -500LL : 500LL)) / 1000LL;
+        }
+        check_true("ref e8->q10 <= 3 mm", sq_q10 <= 9.0e6f);
+        check_true("ref e8->mm <= 3 mm", sq_mm <= 9.0e6f);
+        if ((in8.lat_e8 % 10LL) == 0 && (in8.lon_e8 % 10LL) == 0) {
+            const mcu_geo_lla_e7_t in7 = {(int32_t)(in8.lat_e8 / 10LL), (int32_t)(in8.lon_e8 / 10LL),
+                                          in8.hae_mm};
+            mcu_geo_ecef_q10_t fq7;
+            mcu_geo_ecef_mm_t fm7;
+            mcu_geo_wgs84_lla_e7_to_ecef_q10(&in7, &fq7);
+            mcu_geo_wgs84_lla_e7_to_ecef_mm(&in7, &fm7);
+            check_true("ref e7 == e8 q10", fq7.x_q10 == fq.x_q10 && fq7.y_q10 == fq.y_q10 &&
+                                               fq7.z_q10 == fq.z_q10);
+            check_true("ref e7 == e8 mm",
+                       fm7.x_mm == fm.x_mm && fm7.y_mm == fm.y_mm && fm7.z_mm == fm.z_mm);
+        }
+
+        const mcu_geo_ecef_q10_t rq = {in_q10[0], in_q10[1], in_q10[2]};
+        const mcu_geo_ecef_mm_t rm3 = {in_mm[0], in_mm[1], in_mm[2]};
+        mcu_geo_lla_e8_t o8;
+        mcu_geo_lla_e7_t o7, o7m;
+        check_true("ref q10->lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&rq, &o8));
+        check_true("ref q10->lla7", mcu_geo_wgs84_ecef_q10_to_lla_e7(&rq, &o7));
+        check_true("ref mm->lla7", mcu_geo_wgs84_ecef_mm_to_lla_e7(&rm3, &o7m));
+        check_true("ref lla8 in range", mcu_geo_lla_e8_valid(o8.lat_e8, o8.lon_e8));
+        const mcu_geo_lla_e8_t outs[3] = {
+            o8,
+            {(int64_t)o7.lat_e7 * 10LL, (int64_t)o7.lon_e7 * 10LL, o7.hae_mm},
+            {(int64_t)o7m.lat_e7 * 10LL, (int64_t)o7m.lon_e7 * 10LL, o7m.hae_mm},
+        };
+        for (unsigned k = 0U; k < 3U; ++k) {
+            /* 1e-8 deg of arc is 1.152 mm at a height of 200 km and less below it. */
+            const float north = (float)(outs[k].lat_e8 - in8.lat_e8) * 1.152f;
+            const float east = (float)mcu_geo_dlon_e8(outs[k].lon_e8, in8.lon_e8) * 1.152f *
+                               refs[i].cos_lat;
+            const float up = (float)(outs[k].hae_mm - in8.hae_mm);
+            const float limit_mm = (k == 0U) ? 3.0f : 10.0f;
+            check_true((k == 0U) ? "ref inverse e8 <= 3 mm" : "ref inverse e7 <= 10 mm",
+                       north * north + east * east + up * up <= limit_mm * limit_mm);
+        }
+    }
+
     /* Near-pole horizontal preservation (< 6.4 m from polar axis must preserve longitude & mm pos) */
     static const mcu_geo_lla_e7_t near_poles[] = {
         {899999500, 900000000, 0},         /* 89.99995 N, 90 E (~5.6 m from pole) */
@@ -2974,20 +3180,34 @@ static void test_wgs84(void)
         check_true("near_pole ecef err <= 20 mm", dx * dx + dy * dy + dz * dz <= 20LL * 20LL);
     }
 
-    /* Exact poles (pu == 0) and sub-surface near-pole points hitting lat64 clamp (> +90e8 / < -90e8) */
-    static const mcu_geo_ecef_q10_t np_q = {0, 0, 6356752LL * 1024LL};
-    static const mcu_geo_ecef_q10_t sp_q = {0, 0, -6356752LL * 1024LL};
-    static const mcu_geo_ecef_q10_t np_clamp_q = {-2, -2, 6255000LL * 1024LL};
-    static const mcu_geo_ecef_q10_t sp_clamp_q = {-2, -2, -6255000LL * 1024LL};
+    /* On the axis the latitude is exactly +/-90 deg. A few ticks (0.98 mm) away it already differs,
+     * and it never passes 90 deg, from the bottom of the ECEF shell to the top. */
+    static const struct {
+        int64_t x;
+        int64_t y;
+        int64_t z_m;
+        int32_t colat_e8; /* (distance / (R_pole + height)) in 1e-8 deg */
+    } near_axis[] = {
+        {0, 0, 6356752LL, 0},
+        {0, 0, 6255000LL, 0},
+        {1, 0, 6356752LL, 1},
+        {-2, -2, 6255000LL, 3},
+        {0, -3, 6255000LL, 3},
+        {300, -400, 6590000LL, 422},
+    };
     mcu_geo_lla_e8_t pole_out;
-    check_true("np_q lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&np_q, &pole_out));
-    check_true("np_q lat", pole_out.lat_e8 == MCU_GEO_LAT_MAX_E8);
-    check_true("sp_q lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&sp_q, &pole_out));
-    check_true("sp_q lat", pole_out.lat_e8 == -MCU_GEO_LAT_MAX_E8);
-    check_true("np_clamp lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&np_clamp_q, &pole_out));
-    check_true("np_clamp lat", pole_out.lat_e8 == MCU_GEO_LAT_MAX_E8);
-    check_true("sp_clamp lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&sp_clamp_q, &pole_out));
-    check_true("sp_clamp lat", pole_out.lat_e8 == -MCU_GEO_LAT_MAX_E8);
+    for (size_t i = 0; i < 2U * (sizeof(near_axis) / sizeof(near_axis[0])); ++i) {
+        const int64_t sign = ((i & 1U) != 0U) ? -1LL : 1LL;
+        const size_t row = i / 2U;
+        const mcu_geo_ecef_q10_t pole_q = {near_axis[row].x, near_axis[row].y,
+                                           sign * near_axis[row].z_m * 1024LL};
+        check_true("near axis lla8", mcu_geo_wgs84_ecef_q10_to_lla_e8(&pole_q, &pole_out));
+        const int64_t colat = MCU_GEO_LAT_MAX_E8 - (sign * pole_out.lat_e8);
+        const int64_t miss = colat - (int64_t)near_axis[row].colat_e8;
+        const int64_t tol = (near_axis[row].colat_e8 == 0) ? 0LL : 1LL;
+        check_true("near axis lat <= 90 deg", colat >= 0);
+        check_true("near axis lat", miss >= -tol && miss <= tol);
+    }
     static const mcu_geo_ecef_q10_t axis_cases[] = {
         {0, -1, 6356752LL * 1024LL},
         {-1, 0, -6356752LL * 1024LL},
@@ -3149,7 +3369,7 @@ static void test_wgs84(void)
     mcu_geo_wgs84_lla_e7_to_ecef_q10(&lon_lla, &lon_q);
     mcu_geo_wgs84_great_circle_interp_q10(&lon_q, &syd_q, 25000, 150000, 1, 2, &mid_q);
     check_true("gc long chord valid", mcu_geo_wgs84_is_ecef_q10(&mid_q));
-    /* Exact antipodal points -> cn < 1e-6 fallback returns p0 */
+    /* Exact antipodal points have no unique great circle: returns p0 */
     static const mcu_geo_lla_e7_t anti0 = {0, 0, 0};
     static const mcu_geo_lla_e7_t anti1 = {0, 1800000000, 0};
     mcu_geo_ecef_q10_t anti0_q, anti1_q;
@@ -3157,14 +3377,27 @@ static void test_wgs84(void)
     mcu_geo_wgs84_lla_e7_to_ecef_q10(&anti1, &anti1_q);
     mcu_geo_wgs84_great_circle_interp_q10(&anti0_q, &anti1_q, 0, 0, 1, 2, &mid_q);
     check_true("gc antipodal fallback", mid_q.x_q10 == anti0_q.x_q10);
-    /* Exercise wgs84_lerp_i64 64-bit branches: adj overflow (+/-) in 32-bit branch and den > INT32_MAX */
+    /* Linear fallback: ratios below and above INT32_MAX, and one that rounds to exactly 1 */
     static const mcu_geo_ecef_q10_t big_a = {0, 1000000000LL, 0};
     static const mcu_geo_ecef_q10_t big_b = {1000000000LL, 0, 5000000000LL};
     mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 1000000000LL, 2000000001LL, &mid_q);
-    check_true("gc lerp adj64", mid_q.x_q10 > 499999990LL && mid_q.x_q10 < 500000010LL &&
+    check_true("gc lerp ratio", mid_q.x_q10 > 499999990LL && mid_q.x_q10 < 500000010LL &&
                                     mid_q.y_q10 > 499999990LL && mid_q.y_q10 < 500000010LL);
     mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 1500000000LL, 3000000000LL, &mid_q);
     check_true("gc lerp den64", mid_q.z_q10 == 2500000000LL && mid_q.y_q10 == 500000000LL);
+    mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 1000000000LL, 3000000000LL, &mid_q);
+    check_true("gc lerp one third", mid_q.x_q10 >= 333333332LL && mid_q.x_q10 <= 333333334LL &&
+                                        mid_q.y_q10 >= 666666666LL && mid_q.y_q10 <= 666666668LL);
+    mcu_geo_wgs84_great_circle_interp_q10(&big_a, &big_b, 0, 0, 8589934592LL, 8589934593LL, &mid_q);
+    check_true("gc lerp num == den - 1", mid_q.x_q10 == big_b.x_q10 && mid_q.y_q10 == big_b.y_q10 &&
+                                             mid_q.z_q10 == big_b.z_q10);
+    /* Heights that leave the ECEF shell are still interpolated along the great circle */
+    mcu_geo_wgs84_great_circle_interp_q10(&eq0_q, &eq90_q, -300000000, -300000000, 1, 2, &mid_q);
+    check_true("gc below shell", !mcu_geo_wgs84_is_ecef_q10(&mid_q));
+    /* (6378137 - 300000) m * cos(45 deg) = 4401041295 ticks, within 2 m */
+    check_true("gc below shell xy", mid_q.x_q10 >= 4401039247LL && mid_q.x_q10 <= 4401043343LL &&
+                                        mid_q.y_q10 >= 4401039247LL && mid_q.y_q10 <= 4401043343LL);
+    check_true("gc below shell z", mid_q.z_q10 >= -2048LL && mid_q.z_q10 <= 2048LL);
 
     /* @verifies REQ-WGS-LLR-012 [normal, robustness] (test_wgs84) */
     /* 8. Geodesic distance, bearing & destination */
@@ -3202,6 +3435,11 @@ static void test_wgs84(void)
     /* Near-antipodal guard (c_term <= 1e-6f) */
     float d_anti = mcu_geo_wgs84_distance_bearing_e7(0, 0, 0, 1800000000, &brg);
     check_near("dist antipodal", d_anti, 20003931.0f, 50000.0f);
+
+    /* Two longitudes at the pole are one point: distance 0, bearing defined as 0 */
+    check_near("dist same pole", mcu_geo_wgs84_distance_bearing_e7(900000000, 0, 900000000, 900000000, &brg),
+               0.0f, 0.0f);
+    check_near("brg same pole", brg, 0.0f, 0.0f);
 
     /* Destination edge cases: zero, NaN, long hop across antimeridian & pole */
     mcu_geo_wgs84_destination_e7(melb.lat_e7, melb.lon_e7, qnan, 1000.0f, &dlat2, &dlon2);
@@ -3649,10 +3887,12 @@ int main(int argc, char **argv)
         {"test_mag_elements_octants", test_mag_elements_octants},
         {"test_mag_validity", test_mag_validity},
         {"test_wmm2025_vectors", test_wmm2025_vectors},
+        {"test_wmm2025_sweet_accuracy", test_wmm2025_sweet_accuracy},
         {"test_egm2008_edge_cases", test_egm2008_edge_cases},
         {"test_wgs84", test_wgs84},
         {"test_isa", test_isa},
         {"test_gnss_time", test_gnss_time},
+        {"test_sparse_entry", test_sparse_entry},
         {"test_terrain", test_terrain},
         {"test_terrain_validation_mcdc", test_terrain_validation_mcdc},
         {"test_terrain_coords_and_predictors", test_terrain_coords_and_predictors},
@@ -3696,10 +3936,12 @@ int main(void)
     test_mag_elements_octants();
     test_mag_validity();
     test_wmm2025_vectors();
+    test_wmm2025_sweet_accuracy();
     test_egm2008_edge_cases();
     test_wgs84();
     test_isa();
     test_gnss_time();
+    test_sparse_entry();
     test_terrain();
     test_terrain_validation_mcdc();
     test_terrain_coords_and_predictors();

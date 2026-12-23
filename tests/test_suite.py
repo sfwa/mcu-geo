@@ -12,6 +12,7 @@ import ctypes
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -136,6 +137,103 @@ def run_host_tests(tmp: Path, cc: str) -> None:
         env.update(env_extra)
         out = subprocess.check_output([str(exe)], text=True, env=env).strip()
         print(f"[PASS] {cc} {name:24s}: {out}")
+
+
+WGS84_ACCURACY_C = r"""
+#include "mcu_geo.h"
+#include <math.h>
+#include <stdio.h>
+
+static double err2(const double a[3], double x, double y, double z)
+{
+    return (a[0] - x) * (a[0] - x) + (a[1] - y) * (a[1] - y) + (a[2] - z) * (a[2] - z);
+}
+
+/* Binary64 forward transform in metres: about 1 nm of rounding. */
+static void exact(int64_t lat_e8, int64_t lon_e8, int32_t hae_mm, double out[3])
+{
+    const double rad = 3.14159265358979323846 / 180.0e8, f = 1.0 / 298.257223563;
+    const double e2 = f * (2.0 - f), h = (double)hae_mm * 1e-3;
+    const double sl = sin((double)lat_e8 * rad), cl = cos((double)lat_e8 * rad);
+    const double n = 6378137.0 / sqrt(1.0 - e2 * sl * sl);
+    out[0] = (n + h) * cl * cos((double)lon_e8 * rad);
+    out[1] = (n + h) * cl * sin((double)lon_e8 * rad);
+    out[2] = (n * (1.0 - e2) + h) * sl;
+}
+
+static uint64_t rng = 88172645463325252ULL;
+
+static uint64_t next(uint64_t span)
+{
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return (rng >> 1) % span;
+}
+
+int main(void)
+{
+    double worst[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    for (long i = 0; i < 300000; ++i) {
+        const int32_t top_mm = (i % 2 == 0) ? 12000000 : 200000000;
+        const mcu_geo_lla_e8_t in = {(int64_t)next(18000000001ULL) - 9000000000LL,
+                                     (int64_t)next(36000000001ULL) - 18000000000LL,
+                                     (int32_t)next((uint64_t)top_mm + 500001ULL) - 500000};
+        mcu_geo_ecef_q10_t q;
+        mcu_geo_ecef_mm_t m;
+        mcu_geo_lla_e8_t o8;
+        mcu_geo_lla_e7_t o7, o7m;
+        double want[3], got[3], e[5];
+        exact(in.lat_e8, in.lon_e8, in.hae_mm, want);
+        mcu_geo_wgs84_lla_e8_to_ecef_q10(&in, &q);
+        mcu_geo_wgs84_lla_e8_to_ecef_mm(&in, &m);
+        const double qx = (double)q.x_q10 / 1024.0, qy = (double)q.y_q10 / 1024.0, qz = (double)q.z_q10 / 1024.0;
+        const double mx = (double)m.x_mm / 1000.0, my = (double)m.y_mm / 1000.0, mz = (double)m.z_mm / 1000.0;
+        e[0] = err2(want, qx, qy, qz);
+        e[1] = err2(want, mx, my, mz);
+        if (!mcu_geo_wgs84_ecef_q10_to_lla_e8(&q, &o8) || !mcu_geo_wgs84_ecef_q10_to_lla_e7(&q, &o7) ||
+            !mcu_geo_wgs84_ecef_mm_to_lla_e7(&m, &o7m)) {
+            return 1;
+        }
+        exact(o8.lat_e8, o8.lon_e8, o8.hae_mm, got);
+        e[2] = err2(got, qx, qy, qz);
+        exact((int64_t)o7.lat_e7 * 10LL, (int64_t)o7.lon_e7 * 10LL, o7.hae_mm, got);
+        e[3] = err2(got, qx, qy, qz);
+        exact((int64_t)o7m.lat_e7 * 10LL, (int64_t)o7m.lon_e7 * 10LL, o7m.hae_mm, got);
+        e[4] = err2(got, mx, my, mz);
+        for (int k = 0; k < 5; ++k) {
+            worst[k] = (e[k] > worst[k]) ? e[k] : worst[k];
+        }
+    }
+    for (int k = 0; k < 5; ++k) {
+        printf("%.4f ", 1e3 * sqrt(worst[k]));
+    }
+    return 0;
+}
+"""
+
+
+def run_wgs84_accuracy_tests(tmp: Path, cc: str) -> None:
+    """Sweep the WGS84 transforms over the globe against binary64 at the REQ-WGS-HLR-002 limits."""
+    src = tmp / "wgs84_accuracy.c"
+    src.write_text(WGS84_ACCURACY_C, encoding="ascii")
+    names = ("e8->Q10", "e8->mm", "Q10->e8", "Q10->e7", "mm->e7")
+    limits_mm = (3.0, 3.0, 3.0, 10.0, 10.0)
+    for cfg, flags in (
+        ("libm", ["-DMCU_GEO_NO_LIBM=0"]),
+        ("no-libm", ["-DMCU_GEO_NO_LIBM=1"]),
+        ("no-libm-soft-sqrt", ["-DMCU_GEO_NO_LIBM=1", "-DMCU_GEO_NO_HW_SQRT=1"]),
+    ):
+        exe = tmp / f"wgs84_accuracy_{cfg}"
+        subprocess.check_call(
+            [cc] + STRICT_FLAGS + ["-O2"] + flags + [str(src), str(ROOT / "src" / "wgs84.c"), "-lm", "-o", str(exe)]
+        )
+        worst = [float(v) for v in subprocess.check_output([str(exe)], text=True).split()]
+        assert len(worst) == len(names), f"WGS84 {cfg}: inverse rejected a valid ECEF point"
+        for name, got, limit in zip(names, worst, limits_mm):
+            assert got <= limit, f"WGS84 {cfg} {name}: worst 3-D error {got} mm exceeds {limit} mm"
+        report = ", ".join(f"{n} {w:.2f}" for n, w in zip(names, worst))
+        print(f"[PASS] {cc} wgs84-{cfg:18s}: worst 3-D error in mm over 300,000 points: {report}")
 
 
 def _check_no_libm_syms(archive: Path) -> None:
@@ -600,13 +698,76 @@ else:
             got = float(fn(la, lo))
             assert got == ref_v, f"DCT format mismatch ({tag}) at ({la}, {lo}): {got} != {ref_v}"
 
-    # 10. Verify combined aligned WMM read matches unaligned path bit-for-bit on shipped tables
-    #     AND on a synthetic wide custom table (MAX_PAIR_BITS > 32).
+    # 9b. Verify the table facts the evaluator specializes on: entries wider than the 25-bit peek,
+    #     occupied lower-triangle anti-diagonals, and a truncated basis; plus rate-distortion
+    #     optimized levels, which must save bits and respect the per-tile peak error cap.
+    smooth_g30 = 45.0 * np.sin(np.deg2rad(2.0 * lat30)) * np.cos(np.deg2rad(3.0 * lon30))
+    # Level +/-200 at (v, u) = (9, 8): 15-bit zero run + 15-bit magnitude + sign = 31-bit entries.
+    ty, tx = np.divmod(np.arange(360), 15), np.divmod(np.arange(720), 15)
+    basis_g30 = (
+        (-1.0) ** (ty[0][:, None] + tx[0][None, :])
+        * np.cos(np.pi * 9.0 * (2 * ty[1] + 1) / 30.0)[:, None]
+        * np.cos(np.pi * 8.0 * (2 * tx[1] + 1) / 30.0)[None, :]
+    )
+    wide_g30 = 20.0 + (200.0 * 0.05 * 2.0 / 15.0) * basis_g30
+    payload = {}
+    for tag, grid, q_t, lam, cap, want, max_err in (
+        ("wide", wide_g30, 0.05, 0.0, np.inf, "_UPPER_TRI_ONLY 0\n", 0.05),
+        ("smooth", smooth_g30, 2.0, 0.0, np.inf, "_UPPER_TRI_ONLY 1\n", 2.0),
+        ("plain", rich_g30, 2.0, 0.0, np.inf, "_FORMAT         2U\n", 5.0),
+        ("rdo", rich_g30, 2.0, 0.15, 2.5, "_FORMAT         2U\n", 2.5),
+    ):
+        _, hdr_t = mod.generate_egm2008_dct(
+            fn_d, "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15", f"{tag} test.", grid,
+            lat_steps=360, B=15, q=q_t, sub_stride=8, npole_m=14.5, spole_m=-29.5,
+            rdo_lambda=lam, rdo_peak_m=cap,
+        )
+        facts = dict(re.findall(r"#define EGM2008_DCT15_(\w+) +(\d+)U?\n", hdr_t))
+        assert want in hdr_t, f"{tag}: expected {want!r} in generated header"
+        payload[tag] = int(re.search(r"/\* (\d+) packed bits", hdr_t).group(1))
+        if tag == "wide":
+            assert facts["MAX_ENTRY_BITS"] == "31", facts
+        if tag == "smooth":
+            assert int(facts["N_BASIS"]) < 15, facts
+        ddir = tmp / f"dct_fact_{tag}"
+        ddir.mkdir()
+        for h in (ROOT / "src" / "data").glob("*.h"):
+            shutil.copy2(h, ddir / h.name)
+        (ddir / fn_d).write_text(hdr_t, encoding="ascii")
+        for fast_le in (0, 1):
+            lib = bench_mod.load_shared_lib(
+                tmp, no_libm=1, data_dir=ddir, with_helper=True,
+                extra_defs=[f"-DMCU_GEO_FAST_UNALIGNED_LE={fast_le}"],
+            )
+            grid_out = np.empty((361, 720), dtype=np.float64)
+            lib.bench_eval_dct15_grid.argtypes = [f_ptr]
+            lib.bench_eval_dct15_grid(grid_out.ctypes.data_as(f_ptr))
+            err = float(np.max(np.abs(grid_out[1:360] - grid[1:360])))
+            assert err <= max_err + 1e-3, f"{tag} (fast_le={fast_le}): peak node error {err} m > {max_err} m"
+    assert payload["rdo"] < payload["plain"], payload
+    x_rdo = rng.laplace(scale=0.6, size=400)
+    assert np.array_equal(mod.rdo_sparse_levels(x_rdo, 0.0), np.rint(x_rdo).astype(np.int64))
+    lev = mod.rdo_sparse_levels(x_rdo, 0.2)
+    assert np.all(np.abs(lev) <= np.abs(np.rint(x_rdo))) and np.count_nonzero(lev) < np.count_nonzero(np.rint(x_rdo))
+    try:
+        mod.generate_egm2008_dct(
+            fn_d, "MCU_GEO_EGM2008_DCT15_DATA_H", "egm2008_dct15", "Too wide.",
+            20.0 + (3000.0 * 0.05 * 2.0 / 15.0) * basis_g30,
+            lat_steps=360, B=15, q=0.05, sub_stride=8, npole_m=14.5, spole_m=-29.5,
+        )
+        raise AssertionError("DCT entries beyond the 32-bit peek must be rejected")
+    except ValueError as exc:
+        assert "32-bit peek" in str(exc), exc
+
+    # 10. Verify WMM output is identical for aligned and fast-LE builds and agrees with the
+    #     normalization LUT build, reject coefficient pairs beyond the 32-bit peek, and check a
+    #     table at exactly 32 bits per pair against the double-precision reference.
     class Mag(ctypes.Structure):
         _fields_ = [("n", ctypes.c_float), ("e", ctypes.c_float), ("d", ctypes.c_float)]
 
     lib_wmm_aln = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
     lib_wmm_fle = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
+    lib_wmm_lut = bench_mod.load_shared_lib(tmp, no_libm=1, extra_defs=["-DMCU_GEO_WMM_NORM_LUT=1"])
     for fn_name in ("mcu_geo_wmm2025_sweet", "mcu_geo_wmm2025_lossless"):
         f0 = getattr(lib_wmm_aln, fn_name)
         f1 = getattr(lib_wmm_fle, fn_name)
@@ -623,6 +784,12 @@ else:
             f0(float(la), float(lo), float(alt), float(yr), ctypes.byref(m0))
             f1(float(la), float(lo), float(alt), float(yr), ctypes.byref(m1))
             assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"{fn_name} aligned/fast-LE mismatch"
+            f2 = getattr(lib_wmm_lut, fn_name)
+            f2.argtypes = f0.argtypes
+            f2.restype = None
+            f2(float(la), float(lo), float(alt), float(yr), ctypes.byref(m1))
+            lut_err = max(abs(m0.n - m1.n), abs(m0.e - m1.e), abs(m0.d - m1.d))
+            assert lut_err < 0.12, f"{fn_name} NORM_LUT differs by {lut_err} nT"
 
     wide_dir = tmp / "wide_wmm"
     wide_dir.mkdir()
@@ -640,12 +807,20 @@ else:
             hw[n, m] = -8.0 / n
             gdw[n, m] = 1.0 / n
             hdw[n, m] = -0.5 / n
-    fn_w, hdr_w = mod.generate_wmm_bitpack(
-        "wmm2025_lossless_data.h", "MCU_GEO_WMM2025_LOSSLESS_DATA_H", "wmm2025_lossless",
-        "Wide >32-bit pair test.", gw, hw, gdw, hdw, N=12, Nsv=12, qm=0.01, qs=0.01, ref_yr=2025.0,
-    )
-    assert "WMM2025_LOSSLESS_MAX_PAIR_BITS 3" in hdr_w, "Expected MAX_PAIR_BITS > 32 in wide test"
+    def wide_wmm(qm: float, qs: float) -> tuple[str, str]:
+        return mod.generate_wmm_bitpack(
+            "wmm2025_lossless_data.h", "MCU_GEO_WMM2025_LOSSLESS_DATA_H", "wmm2025_lossless",
+            "Wide pair test.", gw, hw, gdw, hdw, N=12, Nsv=12, qm=qm, qs=qs, ref_yr=2025.0,
+        )
+
+    try:
+        wide_wmm(0.02, 0.05)
+        raise AssertionError("WMM pairs beyond the 32-bit peek must be rejected")
+    except ValueError as exc:
+        assert "32-bit peek" in str(exc), exc
+    fn_w, hdr_w = wide_wmm(0.05, 0.05)  # 21-bit g(1,0) + 11-bit secular variation
     (wide_dir / fn_w).write_text(hdr_w, encoding="ascii")
+    wide_q = [np.rint(c / 0.05) * 0.05 for c in (gw, hw, gdw, hdw)]
     lw0 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=0"])
     lw1 = bench_mod.load_shared_lib(tmp, no_libm=1, data_dir=wide_dir, extra_defs=["-DMCU_GEO_FAST_UNALIGNED_LE=1"])
     fw0, fw1 = lw0.mcu_geo_wmm2025_lossless, lw1.mcu_geo_wmm2025_lossless
@@ -656,7 +831,14 @@ else:
     for la, lo, yr in ((-37.8, 144.9, 2026.5), (80.0, 0.0, 2025.0), (90.0, 45.0, 2029.0)):
         fw0(la, lo, 0.0, yr, ctypes.byref(m0))
         fw1(la, lo, 0.0, yr, ctypes.byref(m1))
-        assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"Wide WMM >32b pair mismatch: {m0} != {m1}"
+        assert (m0.n, m0.e, m0.d) == (m1.n, m1.e, m1.d), f"Wide WMM pair mismatch: {m0} != {m1}"
+        # The reference uses the quantized coefficients, so only float32 rounding is left.
+        la_ref = min(la, 89.9999)  # the reference divides by cos(latitude)
+        ref = bench_mod.eval_wmm_ref_batch(
+            np.array([la_ref]), np.array([lo]), np.array([0.0]), np.array([yr]), *wide_q
+        )
+        wide_err = max(abs(got - float(want[0])) for got, want in zip((m0.n, m0.e, m0.d), ref))
+        assert wide_err < 0.25, f"Wide WMM table differs from the reference by {wide_err} nT at ({la}, {lo}, {yr})"
 
     print(f"[PASS] {'generate_tables':28s}: WMM parser, -O bounds, caller guard, atomic/fallback, DCT v1/v2 & WMM wide verified")
 
@@ -880,7 +1062,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
     # Build matching 360x360 300m base where [0.2..0.3N, 0.3..0.4E] holds area-max of fine_01
     coarse_base = np.full((360, 360), 400.0, dtype=np.float64)
     coarse_base[72:108, 108:144] = et.area_max_pool(fine_01, 10)
-    for q_mm, q_dct_mm in ((2000, 3000), (8000, 12000)):
+    for q_mm in (2000, 8000):
         b_blob, _, _ = et.encode_hae_grid(
             coarse_base, 340_000_000, -1_200_000_000, 10_000_000,
             q_step_mm=q_mm, block_size=30, include_bmax=True, max_pooled=True,
@@ -889,7 +1071,7 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
         r_blob, r_rec, r_st = et.encode_hae_grid(
             fine_01, 347_000_000, -1_197_000_000, 1_000_000,
             q_step_mm=q_mm, block_size=30, include_bmax=False,
-            base_meta=bm, base_q=bq, q_dct_mm=q_dct_mm,
+            base_meta=bm, base_q=bq, q_dct_mm=et.default_q_dct_mm(q_mm),
         )
         assert r_st.n_dct_guard > 0 or r_st.n_const > 0, f"Expected DCT/SKIP blocks in residual: {r_st}"
         et.verify_with_c_decoder(r_blob, r_rec, fine_01, "ceil", q_mm, base_blob=b_blob)
@@ -909,6 +1091,52 @@ def run_terrain_encoder_tests(tmp: Path, cc: str, require: bool) -> None:
             assert libs[0].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh0), la, lo, ctypes.byref(f0))
             assert libs[1].mcu_geo_terrain_hae_e7_m(ctypes.byref(rh1), la, lo, ctypes.byref(f1))
             assert f0.value == f1.value
+
+    # 2b. DCT bit-cost search.  The size model must equal the real coder, the state after a sweep must
+    #     equal a fresh evaluation of its levels, and more effort must give smaller tiles that decode
+    #     within the guarantee (B=30/15, ceil/nearest, residual/standalone).
+    lev = np.zeros((60, 225), dtype=np.int32)
+    for i, row in enumerate(lev):
+        at = rng.choice(225, size=i, replace=False)
+        row[at] = rng.choice([-1, 1], size=i) * np.minimum(2.0 ** rng.uniform(0.0, 12.5, size=i), 4095.0).astype(np.int32)
+    pos = np.flatnonzero(lev)
+    bits = et._sparse_row_bits(pos, np.abs(lev.reshape(-1)[pos]), lev.shape)
+    assert bits.tolist() == [et._sparse_encode_stream(row)[0] for row in lev]
+
+    def dct_state(lev_i16, want):  # want: surface to approximate, relative to the window centre
+        err = np.einsum("ij,jk->ik", lev_i16.astype(np.float32), basis) - want
+        nz = np.flatnonzero(lev_i16)
+        c_bits = et._sparse_row_bits(nz, np.abs(lev_i16.reshape(-1)[nz]).astype(np.int32), lev_i16.shape)
+        f_bits = et._guard_fix_bits(err, 3.99, 0.25)
+        return et._DctState(np.arange(len(err)), lev_i16.copy(), err, c_bits, f_bits, et._dct_block_bits(c_bits, f_bits))
+
+    t15 = et._build_dct_basis_f32(15)
+    ad_v, ad_u = et._antidiag_order(15)
+    basis = (t15[ad_v][:, :, None] * t15[ad_u][:, None, :]).reshape(225, 225) * np.float32(8.8 * 2.0 / 15.0)
+    coef = (rng.normal(size=(50, 225)) * 6.0 * np.exp(-np.arange(225) / 40.0)).astype(np.float32)
+    want = np.einsum("ij,jk->ik", coef, basis) + rng.normal(0.0, 1.5, size=(50, 225)).astype(np.float32)
+    st = dct_state(np.rint(coef).astype(np.int16), want)
+    for cand, grow in ((None, False), (np.abs(coef) > 0.25, True), (None, False)):
+        before = st.bits.copy()
+        away = coef > 0 if grow else st.lev < 0
+        et._sweep_dct_levels(st, st.lev != 0 if cand is None else cand, away, basis, 3.99, 0.25)
+        ref = dct_state(st.lev, want)
+        assert np.array_equal(st.coef_bits, ref.coef_bits) and np.array_equal(st.bits, et._dct_block_bits(st.coef_bits, st.fix_bits))
+        assert np.allclose(st.err, ref.err, atol=2e-3)
+        assert np.all(st.bits <= before) and st.bits.sum() < before.sum()
+
+    for b, qmode, residual in ((30, "ceil", True), (15, "nearest", True), (30, "nearest", False), (15, "ceil", False)):
+        sizes = []
+        for effort in range(et.MAX_DCT_EFFORT + 1):
+            blob, rec, st_e = et.encode_hae_grid(
+                fine_01, 347_000_000, -1_197_000_000, 1_000_000, q_step_mm=8000, quant_mode=qmode, block_size=b,
+                include_bmax=not residual, base_meta=bm if residual else None, base_q=bq if residual else None,
+                q_dct_mm=et.default_q_dct_mm(8000), dct_effort=effort,
+            )
+            assert st_e.n_dct_guard > 0, f"No DCT blocks at effort {effort}: {st_e}"
+            sizes.append(len(blob))
+        assert sizes[2] < sizes[1] < sizes[0], f"B={b} {qmode}: search did not shrink the tile {sizes}"
+        et.verify_with_c_decoder(blob, rec, fine_01, qmode, 8000, base_blob=b_blob if residual else None)
 
     # 3. End-to-end HGT datum, convert-each-post-before-max, void policy, filename coords, and water-mask tests
     #    Build a steep synthetic EGM96 PGM geoid (+20 m/deg gradient) so convert-after-max would fail!
@@ -1465,6 +1693,7 @@ def main() -> int:
         tmp = Path(td)
         if not args.arm_only:
             run_host_tests(tmp, args.cc)
+            run_wgs84_accuracy_tests(tmp, args.cc)
             run_makefile_tests(tmp, args.cc)
             run_generator_tests(tmp, args.cc, require=args.require_generator_tests)
             run_terrain_encoder_tests(tmp, args.cc, require=args.require_generator_tests)

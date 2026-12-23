@@ -1,52 +1,82 @@
 /*
  * WGS84 ellipsoid, fixed-point e7/e8 coordinates, ECEF <-> LLA <-> local NED transforms,
  * curvature radii, Somigliana normal gravity, great-circle interpolation, and geodesic helpers.
- * Pure C11 int64 Q30 + float32: zero double promotion, zero 64-bit integer divisions,
+ * Pure C11 int64 fixed-point + float32: zero double promotion, zero 64-bit integer divisions,
  * zero static RAM, zero heap, and zero libm calls when built with MCU_GEO_NO_LIBM=1.
  * MIT licence.
  */
 #include "mcu_geo_internal.h"
 
 #define WGS84_Q10_SCALE_M        (1.0f / 1024.0f)
-#define WGS84_INV_A_M            (1.0f / MCU_GEO_WGS84_A_M)
 #define WGS84_INV_Q30            (1.0f / 1073741824.0f)
 #define WGS84_FLATTENING         (1.0f / MCU_GEO_WGS84_INV_F)
-#define WGS84_MIN_ECEF_R2_KM1024 37250000LL /* (~6,250 km)^2 in 1,024 m units */
-#define WGS84_MAX_ECEF_R2_KM1024 41545000LL /* (~6,600 km)^2 in 1,024 m units */
+#define WGS84_MIN_ECEF_R2_KM1024 37250000 /* (~6,250 km)^2 in 1,024 m units */
+#define WGS84_MAX_ECEF_R2_KM1024 41545000 /* (~6,600 km)^2 in 1,024 m units */
 #define WGS84_FULL_TURN_E7       3600000000LL
 #define WGS84_HALF_TURN_E7       1800000000LL
-#define WGS84_FULL_TURN_E8       36000000000ULL
+#define WGS84_FULL_TURN_E8       36000000000LL
 #define WGS84_HALF_TURN_E8       18000000000LL
+#define WGS84_A_Q10              6531212288LL          /* a = 6378137 m */
+#define WGS84_A_Q40              7012835795048333312LL /* a = 6378137 m */
 
-/* Exact unsigned 64-bit divmod without emitting __aeabi_uldivmod on 32-bit ARM. */
+/* High word of a 32 x 32-bit product: one UMULL, so an expression rather than a call. */
+#define WGS84_MULHI(a, b) ((uint32_t)(((uint64_t)(a) * (uint64_t)(b)) >> 32U))
+
+/* floor(v / 2^n): every arithmetic right shift of a signed value in this file. */
 /* @implements REQ-WGS-LLR-001 */
-static uint64_t wgs84_udivmod64(uint64_t num, uint64_t den, uint64_t *rem_out)
+static inline int64_t wgs84_asr(int64_t v, uint32_t n)
 {
-    uint64_t q = 0ULL;
-    if (num < den) {
-        *rem_out = num;
-    } else {
-        uint64_t rem = num;
-        uint64_t bit = 1ULL;
-        uint64_t d = den;
-        while (d <= (rem >> 1U)) {
-            d <<= 1U;
-            bit <<= 1U;
+    return v >> n;
+}
+
+/* Exact 64-bit divmod by a divisor below 2^16: three 32-bit divisions. */
+/* @implements REQ-WGS-LLR-001 */
+static uint64_t wgs84_udivmod_u16(uint64_t num, uint32_t den, uint32_t *rem_out)
+{
+    uint32_t hi = (uint32_t)(num >> 32U);
+    uint32_t lo = (uint32_t)num;
+    uint32_t q2 = hi / den;
+    uint32_t part = ((hi - (q2 * den)) << 16U) | (lo >> 16U);
+    uint32_t q1 = part / den;
+    part = ((part - (q1 * den)) << 16U) | (lo & 0xffffU);
+    uint32_t q0 = part / den;
+    *rem_out = part - (q0 * den);
+    q0 += q1 << 16U;
+    return (((uint64_t)q2) << 32U) | (uint64_t)q0;
+}
+
+/* Any angle in 1e-8 degrees reduced exactly into [-360, 360] deg.  360e8 = 17578125 * 2^11, so the
+ * rare large input needs four 32-bit remainders (7 new bits after the first). */
+/* @implements REQ-WGS-LLR-001 */
+static int64_t wgs84_mod_turn_e8(int64_t deg_e8)
+{
+    int64_t res = deg_e8;
+    if ((deg_e8 > WGS84_FULL_TURN_E8) || (deg_e8 < (-WGS84_FULL_TURN_E8))) {
+        uint64_t mag = (deg_e8 < 0) ? (0ULL - (uint64_t)deg_e8) : (uint64_t)deg_e8;
+        uint32_t rem = (uint32_t)(mag >> 32U) % 17578125U;
+        uint32_t lo = (uint32_t)mag;
+        for (unsigned i = 0U; i < 3U; ++i) {
+            rem = ((rem << 7U) | (lo >> 25U)) % 17578125U;
+            lo <<= 7U;
         }
-        for (;;) {
-            if (rem >= d) {
-                rem -= d;
-                q |= bit;
-            }
-            if (bit == 1ULL) {
-                *rem_out = rem;
-                break;
-            }
-            d >>= 1U;
-            bit >>= 1U;
-        }
+        uint64_t rem_e8 = (((uint64_t)rem) << 11U) | (mag & 2047ULL);
+        res = (deg_e8 < 0) ? (-(int64_t)rem_e8) : (int64_t)rem_e8;
     }
-    return q;
+    return res;
+}
+
+/* An angle within a few turns wrapped into (-180, 180] deg, in 1e-8 degrees. */
+/* @implements REQ-WGS-LLR-001 */
+static int64_t wgs84_wrap_half_turn_e8(int64_t deg_e8)
+{
+    int64_t d = deg_e8;
+    while (d > WGS84_HALF_TURN_E8) {
+        d -= WGS84_FULL_TURN_E8;
+    }
+    while (d <= (-WGS84_HALF_TURN_E8)) {
+        d += WGS84_FULL_TURN_E8;
+    }
+    return d;
 }
 
 /* @implements REQ-WGS-LLR-001 */
@@ -61,9 +91,9 @@ static int64_t wgs84_div10_round_i64(int64_t v)
 {
     bool neg = v < 0;
     uint64_t mag = neg ? (0ULL - (uint64_t)v) : (uint64_t)v;
-    uint64_t rem = 0ULL;
-    uint64_t q = wgs84_udivmod64(mag, 10ULL, &rem);
-    if (rem >= 5ULL) {
+    uint32_t rem = 0U;
+    uint64_t q = wgs84_udivmod_u16(mag, 10U, &rem);
+    if (rem >= 5U) {
         q++;
     }
     return neg ? (-(int64_t)q) : (int64_t)q;
@@ -74,10 +104,10 @@ static int64_t wgs84_mm_to_q10(int64_t mm)
 {
     bool neg = mm < 0;
     uint64_t mag = neg ? (0ULL - (uint64_t)mm) : (uint64_t)mm;
-    uint64_t rem = 0ULL;
-    uint64_t m = wgs84_udivmod64(mag, 1000ULL, &rem);
-    uint32_t rem_q10 = (((uint32_t)rem * 1024U) + 500U) / 1000U;
-    uint64_t q10_u = (m * 1024ULL) + (uint64_t)rem_q10;
+    uint32_t rem = 0U;
+    uint64_t q = wgs84_udivmod_u16(mag, 125U, &rem);
+    uint32_t rem_q10 = ((rem * 128U) + 62U) / 125U; /* 1024 / 1000 = 128 / 125 */
+    uint64_t q10_u = (q << 7U) + (uint64_t)rem_q10;
     int64_t q10 = (int64_t)q10_u;
     return neg ? (-q10) : q10;
 }
@@ -85,20 +115,39 @@ static int64_t wgs84_mm_to_q10(int64_t mm)
 /* @implements REQ-WGS-LLR-001 */
 static int64_t wgs84_q10_to_mm(int64_t q10)
 {
-    bool neg = q10 < 0;
-    uint64_t mag = neg ? (0ULL - (uint64_t)q10) : (uint64_t)q10;
-    uint64_t mm = ((mag * 1000ULL) + 512ULL) >> 10U;
-    return neg ? (-(int64_t)mm) : (int64_t)mm;
+    return wgs84_asr((q10 * 125LL) + 64LL, 7U); /* 1000 / 1024 = 125 / 128 */
 }
 
 /* @implements REQ-WGS-LLR-001 */
 static float wgs84_q10_to_m(int64_t ticks)
 {
-    int64_t m_part_i64 = ticks >> 10;
-    int32_t m_part = (int32_t)m_part_i64;
-    int64_t f_part_i64 = ticks - ((int64_t)m_part * 1024LL);
-    int32_t f_part = (int32_t)f_part_i64;
+    int32_t m_part = (int32_t)wgs84_asr(ticks, 10U);
+    int32_t f_part = (int32_t)(ticks & 1023);
     return (float)m_part + ((float)f_part * WGS84_Q10_SCALE_M);
+}
+
+/* @implements REQ-WGS-LLR-001 */
+static float wgs84_dot3(const float a[3], const float b[3])
+{
+    return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+}
+
+/* out = k * (a x b); out may not alias a or b. */
+/* @implements REQ-WGS-LLR-001 */
+static void wgs84_cross3(const float a[3], const float b[3], float k, float out[3])
+{
+    out[0] = ((a[1] * b[2]) - (a[2] * b[1])) * k;
+    out[1] = ((a[2] * b[0]) - (a[0] * b[2])) * k;
+    out[2] = ((a[0] * b[1]) - (a[1] * b[0])) * k;
+}
+
+/* p - origin in metres. */
+/* @implements REQ-WGS-LLR-001 */
+static void wgs84_diff_m(const mcu_geo_ecef_q10_t *origin, const mcu_geo_ecef_q10_t *p, float d[3])
+{
+    d[0] = wgs84_q10_to_m(p->x_q10 - origin->x_q10);
+    d[1] = wgs84_q10_to_m(p->y_q10 - origin->y_q10);
+    d[2] = wgs84_q10_to_m(p->z_q10 - origin->z_q10);
 }
 
 /* @implements REQ-WGS-LLR-001 */
@@ -109,54 +158,56 @@ static int64_t wgs84_m_to_q10(float m)
     return ((int64_t)whole * 1024LL) + (int64_t)frac;
 }
 
+/* round(v * c) for |v| < 2^34 and c in Q36 with |c| <= 1: v = 8 vh + vl, c = 64 ch + cl, and the
+ * neglected vl * cl is below 1e-8. */
 /* @implements REQ-WGS-LLR-001 */
-static int64_t wgs84_mul_q10_q30(int64_t v_q10, int64_t c_q30)
+static int64_t wgs84_mul_q36(int64_t v, int64_t c_q36)
 {
-    int64_t hi = v_q10 >> 10;
-    int64_t lo = v_q10 - (hi * 1024LL);
-    return ((hi * c_q30) >> 20) + ((lo * c_q30) >> 30);
+    int32_t vh = (int32_t)wgs84_asr(v, 3U);
+    int32_t ch = (int32_t)wgs84_asr(c_q36, 6U);
+    int32_t vl8 = ((int32_t)(v & 7)) * 8;
+    int32_t cl = (int32_t)(c_q36 & 63);
+    int64_t cross = ((int64_t)vl8 * (int64_t)ch) + ((int64_t)vh * (int64_t)cl);
+    int64_t p = ((int64_t)vh * (int64_t)ch) + wgs84_asr(cross, 6U);
+    return wgs84_asr(p + 67108864LL, 27U);
 }
 
 #if MCU_GEO_NO_LIBM
-/* ~1 ULP atan(x) via 3-segment reduction to |z| <= tan(pi/8) + degree-9 odd minimax polynomial. */
-/* @implements REQ-WGS-LLR-004 */
-static float wgs84_atan_rad(float x)
-{
-    bool neg = x < 0.0f;
-    float ax = neg ? (-x) : x;
-    float base = 0.0f;
-    float z = ax;
-    if (ax > 2.414213562373095f) {
-        base = 1.5707963267948966f;
-        z = -1.0f / ax;
-    } else if (ax > 0.4142135623730950f) {
-        base = 0.7853981633974483f;
-        z = (ax - 1.0f) / (ax + 1.0f);
-    } else {
-        /* |x| <= tan(pi/8): base=0, z=ax. */
-    }
-    float z2 = z * z;
-    float y = base + z +
-              ((z * z2) * (-3.33329491539e-1f +
-                           (z2 * (1.99777106478e-1f +
-                                  (z2 * (-1.38776856032e-1f + (z2 * 8.05374449538e-2f)))))));
-    return neg ? (-y) : y;
-}
-
+/* ~1 ULP atan2(y, x): reduction to |z| <= tan(pi/8) with a single division, then a degree-9 odd
+ * minimax polynomial.  atan2(0, 0) is 0. */
 /* @implements REQ-WGS-LLR-004 */
 static float wgs84_atan2_rad(float y, float x)
 {
-    float ax = (x < 0.0f) ? (-x) : x;
-    float ay = (y < 0.0f) ? (-y) : y;
-    float res;
-    if ((ax == 0.0f) && (ay == 0.0f)) {
-        res = 0.0f;
-    } else if (ax <= (1e-30f * ay)) {
-        res = (y >= 0.0f) ? 1.5707963267948966f : -1.5707963267948966f;
-    } else if (x > 0.0f) {
-        res = wgs84_atan_rad(y / x);
+    float num = (y < 0.0f) ? (-y) : y;
+    float den = (x < 0.0f) ? (-x) : x;
+    float base = 0.0f;
+    if (num > (2.414213562373095f * den)) {
+        float t = den;
+        base = 1.5707963267948966f;
+        den = num;
+        num = -t;
+    } else if (num > (0.4142135623730950f * den)) {
+        float t = den;
+        base = 0.7853981633974483f;
+        den = num + t;
+        num -= t;
     } else {
-        res = wgs84_atan_rad(y / x) + ((y >= 0.0f) ? MCU_GEO_PI : (-MCU_GEO_PI));
+        /* |y / x| <= tan(pi/8): base = 0. */
+    }
+    float res = 0.0f;
+    if (den > 0.0f) {
+        float z = num / den;
+        float z2 = z * z;
+        res = base + (z + ((z * z2) *
+                           (-3.33329491539e-1f +
+                            (z2 * (1.99777106478e-1f +
+                                   (z2 * (-1.38776856032e-1f + (z2 * 8.05374449538e-2f))))))));
+        if (x < 0.0f) {
+            res = MCU_GEO_PI - res;
+        }
+        if (y < 0.0f) {
+            res = -res;
+        }
     }
     return res;
 }
@@ -181,177 +232,210 @@ static void wgs84_sincos_rad(float rad, float *s_out, float *c_out)
 #endif
 }
 
-/* Pure int64 Q30 sin/cos of any angle in 1e-8 degrees (<= 1.5 LSB = < 1 cm on Earth's radius;
- * zero double arithmetic, 32-bit divisions only). */
+/* Q36 sin/cos of any angle in 1e-8 degrees, within 8.3e-11 (0.53 mm on the Earth's surface) and
+ * exact at multiples of 90 deg once scaled to Q10 metres.  32 x 32-bit multiplies only. */
 /* @implements REQ-WGS-LLR-004 */
-static void wgs84_sincos_deg_e8_q30(int64_t deg_e8, int64_t *sin_q30, int64_t *cos_q30)
+static void wgs84_sincos_deg_e8(int64_t deg_e8, int64_t *sin_q36, int64_t *cos_q36)
 {
-    uint64_t rem360 = 0ULL;
-    if (deg_e8 >= 0) {
-        (void)wgs84_udivmod64((uint64_t)deg_e8, WGS84_FULL_TURN_E8, &rem360);
-    } else {
-        uint64_t r = 0ULL;
-        (void)wgs84_udivmod64(0ULL - (uint64_t)deg_e8, WGS84_FULL_TURN_E8, &r);
-        rem360 = (r == 0ULL) ? 0ULL : (WGS84_FULL_TURN_E8 - r);
+    int64_t a = wgs84_mod_turn_e8(deg_e8);
+    /* Nearest quarter turn q (1024819115 = 2^63 / 90e8) and |remainder| <= 45 deg. */
+    int64_t turn = (int64_t)(int32_t)wgs84_asr(a, 5U) * 1024819115LL;
+    int32_t q = (int32_t)wgs84_asr(turn + 144115188075855872LL, 58U);
+    int64_t rem = a - ((int64_t)q * 9000000000LL);
+    uint64_t mag = (rem < 0) ? (0ULL - (uint64_t)rem) : (uint64_t)rem;
+
+    /* r = |remainder| in Q64 radians, 3219564204 = 2^64 * pi / 180e8. */
+    uint64_t r_q64 = mag * 3219564204ULL;
+    uint32_t r = (uint32_t)(r_q64 >> 32U);
+    uint64_t r2_q64 = ((uint64_t)r * (uint64_t)r) + (((uint64_t)WGS84_MULHI(r, (uint32_t)r_q64)) << 1U);
+    uint32_t r2 = (uint32_t)(r2_q64 >> 32U);
+
+    /* cos(r) = 1 - r^2 (1/2 - r^2/24 + r^4/720 - r^6/40320 + r^8/3628800), fitted with truncation.
+     * The last product keeps the low word of r^2, worth up to 0.7 mm on the Earth's radius. */
+    uint32_t t = 213061U - WGS84_MULHI(r2, 2370U);
+    t = 11930469U - WGS84_MULHI(r2, t);
+    t = 357913941U - WGS84_MULHI(r2, t);
+    t = 4294967295U - WGS84_MULHI(r2, t);
+    uint64_t v_q65 = ((uint64_t)r2 * (uint64_t)t) + (uint64_t)WGS84_MULHI((uint32_t)r2_q64, t);
+    uint64_t c_u = 68719476736ULL - (v_q65 >> 29U);
+
+    /* sin(r) = r - r^3 (1/6 - r^2/120 + r^4/5040 - r^6/362880), fitted with truncation. */
+    t = 3408031U - WGS84_MULHI(r2, 46469U);
+    t = 143165339U - WGS84_MULHI(r2, t);
+    t = 2863311493U - WGS84_MULHI(r2, t);
+    t = WGS84_MULHI(r2, t) + 5U;
+    uint64_t s_u = (r_q64 >> 28U) - (((uint64_t)r * (uint64_t)t) >> 30U);
+
+    int64_t c = (int64_t)c_u;
+    int64_t s = (int64_t)s_u;
+    if (rem < 0) {
+        s = -s;
     }
-
-    int64_t rem_e8 = (int64_t)rem360;
-    unsigned q = 0U;
-    while (rem_e8 >= 4500000000LL) {
-        rem_e8 -= 9000000000LL;
-        q++;
+    uint32_t quad = (uint32_t)q;
+    if ((quad & 1U) != 0U) {
+        int64_t swap = s;
+        s = c;
+        c = -swap;
     }
-
-    /* round((pi / 180e8) * 2^62) = 804891051; |rem_e8| <= 4.5e9 -> product <= 3.62e18 < 2^62. */
-    const int64_t k_e8_to_rad_q62 = 804891051LL;
-    const uint64_t k_one = 1ULL << 30U;
-    const uint64_t k_half = 1ULL << 29U;
-    const int64_t k_half32 = 2147483648LL;
-    int64_t r = ((rem_e8 * k_e8_to_rad_q62) + k_half32) >> 32;
-    int64_t r_sq_i = r * r;
-    uint64_t r2 = ((uint64_t)r_sq_i + k_half) >> 30U;
-
-    /* 6-term Horner series on [-pi/4, +pi/4]; all numerators < 2^30 (32-bit UDIV). */
-    uint32_t q_s = (uint32_t)r2 / 110U;
-    uint64_t s_acc = k_one - (uint64_t)q_s;
-    uint64_t t_s = ((r2 * s_acc) + k_half) >> 30U;
-    q_s = (uint32_t)t_s / 72U;
-    s_acc = k_one - (uint64_t)q_s;
-    t_s = ((r2 * s_acc) + k_half) >> 30U;
-    q_s = (uint32_t)t_s / 42U;
-    s_acc = k_one - (uint64_t)q_s;
-    t_s = ((r2 * s_acc) + k_half) >> 30U;
-    q_s = (uint32_t)t_s / 20U;
-    s_acc = k_one - (uint64_t)q_s;
-    t_s = ((r2 * s_acc) + k_half) >> 30U;
-    q_s = (uint32_t)t_s / 6U;
-    s_acc = k_one - (uint64_t)q_s;
-    int64_t sr = ((r * (int64_t)s_acc) + (int64_t)k_half) >> 30;
-
-    uint32_t q_c = (uint32_t)r2 / 90U;
-    uint64_t c_acc = k_one - (uint64_t)q_c;
-    uint64_t t_c = ((r2 * c_acc) + k_half) >> 30U;
-    q_c = (uint32_t)t_c / 56U;
-    c_acc = k_one - (uint64_t)q_c;
-    t_c = ((r2 * c_acc) + k_half) >> 30U;
-    q_c = (uint32_t)t_c / 30U;
-    c_acc = k_one - (uint64_t)q_c;
-    t_c = ((r2 * c_acc) + k_half) >> 30U;
-    q_c = (uint32_t)t_c / 12U;
-    c_acc = k_one - (uint64_t)q_c;
-    t_c = ((r2 * c_acc) + k_half) >> 30U;
-    q_c = ((uint32_t)t_c) >> 1U;
-    uint64_t cr_u = k_one - (uint64_t)q_c;
-    int64_t cr = (int64_t)cr_u;
-
-    switch (q & 3U) {
-    case 0U:
-        *sin_q30 = sr;
-        *cos_q30 = cr;
-        break;
-    case 1U:
-        *sin_q30 = cr;
-        *cos_q30 = -sr;
-        break;
-    case 2U:
-        *sin_q30 = -sr;
-        *cos_q30 = -cr;
-        break;
-    default:
-        *sin_q30 = -cr;
-        *cos_q30 = sr;
-        break;
+    if ((quad & 2U) != 0U) {
+        s = -s;
+        c = -c;
     }
+    *sin_q36 = s;
+    *cos_q36 = c;
 }
 
-/* 2-iteration unit-sphere Bowring geodetic sin/cos(lat, lon) in pure float32 (<= 0.06 arcsec). */
+/* wgs84_sincos_deg_e8 rounded to float32. */
 /* @implements REQ-WGS-LLR-004 */
-static void wgs84_bowring_sincos(const mcu_geo_ecef_q10_t *p, float *sin_lat, float *cos_lat,
-                                 float *sin_lon, float *cos_lon, float *lat_rad, float *lon_rad)
+static void wgs84_sincos_deg_e8_f32(int64_t deg_e8, float *s_out, float *c_out)
 {
-    float xu = wgs84_q10_to_m(p->x_q10) * WGS84_INV_A_M;
-    float yu = wgs84_q10_to_m(p->y_q10) * WGS84_INV_A_M;
-    float zu = wgs84_q10_to_m(p->z_q10) * WGS84_INV_A_M;
-    float pu = mcu_geo_sqrtf((xu * xu) + (yu * yu));
-    /* Only fall back to exact pole when horizontal radius is sub-tick (< 0.06 mm, i.e. x=y=0). */
-    if (pu < 1e-11f) {
-        *lat_rad = (zu >= 0.0f) ? 1.5707963267948966f : -1.5707963267948966f;
-        *lon_rad = 0.0f;
-        *sin_lat = (zu >= 0.0f) ? 1.0f : -1.0f;
-        *cos_lat = 0.0f;
-        *sin_lon = 0.0f;
-        *cos_lon = 1.0f;
-    } else {
-        float inv_p = 1.0f / pu;
-        *cos_lon = xu * inv_p;
-        *sin_lon = yu * inv_p;
-        *lon_rad = wgs84_atan2_rad(yu, xu);
+    int64_t s = 0;
+    int64_t c = 0;
+    wgs84_sincos_deg_e8(deg_e8, &s, &c);
+    *s_out = (float)(int32_t)wgs84_asr(s, 6U) * WGS84_INV_Q30;
+    *c_out = (float)(int32_t)wgs84_asr(c, 6U) * WGS84_INV_Q30;
+}
 
-        float theta = wgs84_atan2_rad(zu, pu * MCU_GEO_WGS84_B_OVER_A);
-        float st = 0.0f;
-        float ct = 1.0f;
-        wgs84_sincos_rad(theta, &st, &ct);
-        float lat = wgs84_atan2_rad(
-            zu + (MCU_GEO_WGS84_EP2 * MCU_GEO_WGS84_B_OVER_A * st * st * st),
-            pu - (MCU_GEO_WGS84_E2 * ct * ct * ct));
+/* e^2 sin^2(lat) in Q38 from sin(lat) in Q30. */
+/* @implements REQ-WGS-LLR-006 */
+static uint32_t wgs84_e2s2_q38(int32_t s_q30)
+{
+    int64_t s2_q60 = (int64_t)s_q30 * (int64_t)s_q30;
+    uint32_t s2_q31 = (uint32_t)((uint64_t)s2_q60 >> 29U);
+    return WGS84_MULHI(s2_q31, 3680274320U); /* e^2 in Q39 */
+}
 
-        wgs84_sincos_rad(lat, sin_lat, cos_lat);
-        float nu = 1.0f / mcu_geo_sqrtf(1.0f - (MCU_GEO_WGS84_E2 * (*sin_lat) * (*sin_lat)));
-        float z_adj = zu + (MCU_GEO_WGS84_E2 * nu * (*sin_lat));
-        float inv_r = 1.0f / mcu_geo_sqrtf((pu * pu) + (z_adj * z_adj));
-        *sin_lat = z_adj * inv_r;
-        *cos_lat = pu * inv_r;
-        *lat_rad = wgs84_atan2_rad(z_adj, pu);
+/* 1 / sqrt(1 - x) - 1 in Q38 for x = e^2 sin^2(lat) in Q38 (x^5 term < 4e-12). */
+/* @implements REQ-WGS-LLR-006 */
+static uint32_t wgs84_inv_w_m1_q38(uint32_t x_q38)
+{
+    uint32_t t = 1342177280U + (WGS84_MULHI(x_q38, 1174405120U) >> 6U); /* 5/16 + 35/128 x */
+    t = 1610612736U + (WGS84_MULHI(x_q38, t) >> 6U);                    /* 3/8 */
+    t = 2147483648U + (WGS84_MULHI(x_q38, t) >> 6U);                    /* 1/2 */
+    return WGS84_MULHI(x_q38, t);
+}
+
+/* Unit geodetic normal at an ECEF point, in float32. */
+typedef struct {
+    float sin_lat;
+    float cos_lat;
+    float sin_lon;
+    float cos_lon;
+    float inv_p; /* 1 / distance from the polar axis (0 on the axis) */
+} wgs84_normal_t;
+
+/* Closed-form Bowring geodetic normal (no trigonometric calls). */
+/* @implements REQ-WGS-LLR-004 */
+static void wgs84_bowring_normal(const mcu_geo_ecef_q10_t *p, wgs84_normal_t *n)
+{
+    float x = wgs84_q10_to_m(p->x_q10);
+    float y = wgs84_q10_to_m(p->y_q10);
+    float z = wgs84_q10_to_m(p->z_q10);
+    float ph = mcu_geo_sqrtf((x * x) + (y * y));
+    n->inv_p = 0.0f;
+    n->sin_lon = 0.0f;
+    n->cos_lon = 1.0f;
+    if (ph > 0.0f) {
+        n->inv_p = 1.0f / ph;
+        n->sin_lon = y * n->inv_p;
+        n->cos_lon = x * n->inv_p;
     }
+    /* Parametric latitude, then the direction of the ellipsoid normal. */
+    float pb = ph * MCU_GEO_WGS84_B_OVER_A;
+    float inv_r = 1.0f / mcu_geo_sqrtf((z * z) + (pb * pb));
+    float st = z * inv_r;
+    float ct = pb * inv_r;
+    float num = z + ((MCU_GEO_WGS84_EP2 * MCU_GEO_WGS84_B_M) * (st * st * st));
+    float den = ph - ((MCU_GEO_WGS84_E2 * MCU_GEO_WGS84_A_M) * (ct * ct * ct));
+    inv_r = 1.0f / mcu_geo_sqrtf((num * num) + (den * den));
+    n->sin_lat = num * inv_r;
+    n->cos_lat = den * inv_r;
 }
 
 /* @implements REQ-WGS-LLR-001 */
-static int64_t wgs84_rad_to_e8(float rad)
+static int32_t wgs84_unit_to_q30(float x)
 {
-    float deg = rad * MCU_GEO_RAD_TO_DEG;
-    int32_t whole = wgs84_round_to_i32(deg);
-    int32_t frac = wgs84_round_to_i32((deg - (float)whole) * 1.0e8f);
-    return ((int64_t)whole * 100000000LL) + (int64_t)frac;
+    float q30 = x * 1073741824.0f;
+    return (int32_t)q30;
 }
 
+/* a * ca + b * cb in Q40 metres for a, b in Q10 and a nearly unit vector (ca, cb) in Q30, divided by
+ * the exact length of the vector.  *eps_q52 is 2 * (length - 1). */
+/* @implements REQ-WGS-LLR-007 */
+static int64_t wgs84_unit_dot_q40(int64_t a, int64_t b, int32_t ca, int32_t cb, int32_t *eps_q52)
+{
+    int64_t dot = (a * (int64_t)ca) + (b * (int64_t)cb); /* |dot| < 6760 km * 2^40 < 2^63 */
+    int64_t len2_m1 = (((int64_t)ca * (int64_t)ca) - 1152921504606846976LL) + ((int64_t)cb * (int64_t)cb);
+    int32_t eps = (int32_t)wgs84_asr(len2_m1, 9U);
+    int64_t corr = (int64_t)(int32_t)wgs84_asr(dot, 32U) * (int64_t)eps;
+    *eps_q52 = eps;
+    return dot - wgs84_asr(corr, 20U);
+}
+
+/* Geodetic decomposition of an ECEF point: polar-axis distance and height above the ellipsoid. */
+typedef struct {
+    wgs84_normal_t n;
+    int64_t p_q10;
+    int64_t hae_q20;
+    uint32_t e2s2_q38;
+} wgs84_frame_t;
+
+/* h = p cos(lat) + z sin(lat) - a sqrt(1 - e^2 sin^2(lat)) is stationary in lat, so the float32
+ * normal (1e-7 rad) gives the height to well under a millimetre. */
+/* @implements REQ-WGS-LLR-007 */
+static void wgs84_frame(const mcu_geo_ecef_q10_t *p, wgs84_frame_t *f)
+{
+    int32_t eps = 0;
+    wgs84_bowring_normal(p, &f->n);
+    int64_t p_q40 = wgs84_unit_dot_q40(p->x_q10, p->y_q10, wgs84_unit_to_q30(f->n.cos_lon),
+                                       wgs84_unit_to_q30(f->n.sin_lon), &eps);
+    f->p_q10 = wgs84_asr(p_q40 + 536870912LL, 30U);
+    int32_t s = wgs84_unit_to_q30(f->n.sin_lat);
+    int64_t r_q40 =
+        wgs84_unit_dot_q40(f->p_q10, p->z_q10, wgs84_unit_to_q30(f->n.cos_lat), s, &eps);
+    s -= (int32_t)wgs84_asr((int64_t)s * (int64_t)eps, 52U);
+    uint32_t x = wgs84_e2s2_q38(s);
+    uint32_t t = 268435456U + (WGS84_MULHI(x, 167772160U) >> 6U); /* 1/16 + 5/128 x */
+    t = 536870912U + (WGS84_MULHI(x, t) >> 6U);                   /* 1/8 */
+    t = 2147483648U + (WGS84_MULHI(x, t) >> 6U);                  /* 1/2 */
+    /* a (1 - sqrt(1 - x)) in Q40: the series is in Q38 and 25512548 = 4 a */
+    uint64_t drop_q40 = (uint64_t)WGS84_MULHI(x, t) * 25512548ULL;
+    f->e2s2_q38 = x;
+    f->hae_q20 = wgs84_asr((r_q40 - WGS84_A_Q40) + (int64_t)drop_q40, 20U);
+}
+
+/* Q20 metres to millimetres for |v| < 2^21 m: v * 1000 / 2^20 = v * 125 / 2^17, rounded. */
 /* @implements REQ-WGS-LLR-001 */
-static int64_t wgs84_lerp_i64(int64_t a, int64_t b, int64_t num, int64_t den)
+static int32_t wgs84_q20_to_mm(int64_t v)
+{
+    return (int32_t)wgs84_asr((v * 125LL) + 65536LL, 17U);
+}
+
+/* atan2(s, c) in 1e-8 degrees to float32 accuracy, as a multiple of 256. */
+/* @implements REQ-WGS-LLR-007 */
+static int64_t wgs84_angle_e8(float s, float c)
+{
+    float coarse = wgs84_atan2_rad(s, c) * (MCU_GEO_RAD_TO_DEG * (1.0e8f / 256.0f));
+    return (int64_t)(int32_t)coarse * 256LL;
+}
+
+/* Angle correction in 1e-8 degrees for a surface displacement in Q46 metres (|d| < 256 m). */
+/* @implements REQ-WGS-LLR-007 */
+static int64_t wgs84_arc_e8(uint64_t d_q46, float inv_radius_m)
+{
+    int32_t d_q23 = (int32_t)wgs84_asr((int64_t)d_q46, 23U);
+    float arc_e8 = (float)d_q23 * (MCU_GEO_RAD_TO_DEG * (1.0e8f / 8388608.0f)) * inv_radius_m;
+    return (int64_t)wgs84_round_to_i32(arc_e8);
+}
+
+/* a + round((b - a) * t) for t in Q31, 0 <= t <= 1. */
+/* @implements REQ-WGS-LLR-001 */
+static int64_t wgs84_lerp_q31(int64_t a, int64_t b, uint32_t t_q31)
 {
     int64_t d = b - a;
-    uint64_t half_u = ((uint64_t)den) >> 1U;
-    int64_t half = (int64_t)half_u;
-    int32_t d32 = (int32_t)d;
-    int64_t res;
-    if ((den <= 0x7fffffffLL) && ((int64_t)d32 == d)) {
-        int32_t den32 = (int32_t)den;
-        int32_t q32 = d32 / den32;
-        int32_t r32 = d32 - (q32 * den32);
-        int64_t rn = (int64_t)r32 * num;
-        int64_t adj = (rn >= 0) ? (rn + half) : (rn - half);
-        int32_t adj32 = (int32_t)adj;
-        if ((int64_t)adj32 == adj) {
-            int32_t q_adj = adj32 / den32;
-            res = a + ((int64_t)q32 * num) + (int64_t)q_adj;
-        } else {
-            bool neg_adj = adj < 0;
-            uint64_t rem_a = 0ULL;
-            uint64_t q_a = wgs84_udivmod64(neg_adj ? (0ULL - (uint64_t)adj) : (uint64_t)adj,
-                                           (uint64_t)den, &rem_a);
-            res = a + ((int64_t)q32 * num) + (neg_adj ? (-(int64_t)q_a) : (int64_t)q_a);
-        }
-    } else {
-        bool neg_d = d < 0;
-        uint64_t rem_u = 0ULL;
-        uint64_t q_u =
-            wgs84_udivmod64(neg_d ? (0ULL - (uint64_t)d) : (uint64_t)d, (uint64_t)den, &rem_u);
-        uint64_t rn_u = (rem_u * (uint64_t)num) + half_u;
-        uint64_t rem_r = 0ULL;
-        uint64_t rnd_u = wgs84_udivmod64(rn_u, (uint64_t)den, &rem_r);
-        uint64_t step_u = (q_u * (uint64_t)num) + rnd_u;
-        int64_t step = (int64_t)step_u;
-        res = neg_d ? (a - step) : (a + step);
-    }
-    return res;
+    uint32_t d_lo = (uint32_t)(((uint64_t)d) & 0xffffffffULL);
+    uint64_t lo = (((uint64_t)d_lo * (uint64_t)t_q31) + 1073741824ULL) >> 31U;
+    return a + (wgs84_asr(d, 32U) * (int64_t)t_q31 * 2LL) + (int64_t)lo;
 }
 
 /* ---- Public fixed-point coordinate helpers ----------------------------------------------- */
@@ -386,31 +470,7 @@ int32_t mcu_geo_dlon_e7(int32_t lon_e7, int32_t origin_lon_e7)
 /* @implements REQ-WGS-LLR-002 */
 int64_t mcu_geo_dlon_e8(int64_t lon_e8, int64_t origin_lon_e8)
 {
-    uint64_t a = 0ULL;
-    uint64_t b = 0ULL;
-    if (lon_e8 >= 0) {
-        (void)wgs84_udivmod64((uint64_t)lon_e8, WGS84_FULL_TURN_E8, &a);
-    } else {
-        uint64_t r = 0ULL;
-        (void)wgs84_udivmod64(0ULL - (uint64_t)lon_e8, WGS84_FULL_TURN_E8, &r);
-        a = (r == 0ULL) ? 0ULL : (WGS84_FULL_TURN_E8 - r);
-    }
-    if (origin_lon_e8 >= 0) {
-        (void)wgs84_udivmod64((uint64_t)origin_lon_e8, WGS84_FULL_TURN_E8, &b);
-    } else {
-        uint64_t r = 0ULL;
-        (void)wgs84_udivmod64(0ULL - (uint64_t)origin_lon_e8, WGS84_FULL_TURN_E8, &r);
-        b = (r == 0ULL) ? 0ULL : (WGS84_FULL_TURN_E8 - r);
-    }
-    int64_t d = (int64_t)a - (int64_t)b;
-    if (d > WGS84_HALF_TURN_E8) {
-        d -= (int64_t)WGS84_FULL_TURN_E8;
-    } else if (d <= (-WGS84_HALF_TURN_E8)) {
-        d += (int64_t)WGS84_FULL_TURN_E8;
-    } else {
-        /* Already within (-180 deg, +180 deg]. */
-    }
-    return d;
+    return wgs84_wrap_half_turn_e8(wgs84_mod_turn_e8(lon_e8) - wgs84_mod_turn_e8(origin_lon_e8));
 }
 
 /* @implements REQ-WGS-LLR-003 */
@@ -426,13 +486,13 @@ float mcu_geo_e8_to_deg(int64_t deg_e8)
 {
     bool neg = deg_e8 < 0;
     uint64_t mag = neg ? (0ULL - (uint64_t)deg_e8) : (uint64_t)deg_e8;
-    uint64_t rem = 0ULL;
-    uint64_t whole = wgs84_udivmod64(mag, 100000000ULL, &rem);
-    uint64_t whole_hi_u = whole >> 24U;
-    uint64_t whole_lo_u = whole & 0xffffffULL;
-    uint32_t whole_hi = (uint32_t)whole_hi_u;
-    uint32_t whole_lo = (uint32_t)whole_lo_u;
-    float val = ((float)whole_hi * 16777216.0f) + (float)whole_lo + ((float)(uint32_t)rem * 1e-8f);
+    uint32_t rem_lo = 0U;
+    uint32_t rem_hi = 0U;
+    uint64_t whole = wgs84_udivmod_u16(wgs84_udivmod_u16(mag, 10000U, &rem_lo), 10000U, &rem_hi);
+    uint32_t whole_hi = (uint32_t)(whole >> 24U);
+    uint32_t whole_lo = (uint32_t)(whole & 0xffffffULL);
+    uint32_t frac_e8 = (rem_hi * 10000U) + rem_lo;
+    float val = ((float)whole_hi * 16777216.0f) + (float)whole_lo + ((float)frac_e8 * 1e-8f);
     return neg ? (-val) : val;
 }
 
@@ -481,67 +541,57 @@ float mcu_geo_wrap_bearing_360(float deg)
 /* @implements REQ-WGS-LLR-005 */
 bool mcu_geo_wgs84_is_ecef_q10(const mcu_geo_ecef_q10_t *p)
 {
-    int64_t kx = p->x_q10 >> 20;
-    int64_t ky = p->y_q10 >> 20;
-    int64_t kz = p->z_q10 >> 20;
-    if ((kx > 16384LL) || (kx < -16384LL) || (ky > 16384LL) || (ky < -16384LL)) {
-        return false;
+    /* Offset by 16384 so that one unsigned comparison checks both ends of each range. */
+    int64_t kx = wgs84_asr(p->x_q10, 20U) + 16384LL;
+    int64_t ky = wgs84_asr(p->y_q10, 20U) + 16384LL;
+    int64_t kz = wgs84_asr(p->z_q10, 20U) + 16384LL;
+    bool ok = false;
+    if (((uint64_t)kx <= 32768ULL) && ((uint64_t)ky <= 32768ULL) && ((uint64_t)kz <= 32768ULL)) {
+        int32_t x = (int32_t)kx - 16384;
+        int32_t y = (int32_t)ky - 16384;
+        int32_t z = (int32_t)kz - 16384;
+        int32_t r2 = (x * x) + (y * y) + (z * z);
+        ok = (r2 >= WGS84_MIN_ECEF_R2_KM1024) && (r2 <= WGS84_MAX_ECEF_R2_KM1024);
     }
-    if ((kz > 16384LL) || (kz < -16384LL)) {
-        return false;
-    }
-    int64_t r2 = (kx * kx) + (ky * ky) + (kz * kz);
-    return (r2 >= WGS84_MIN_ECEF_R2_KM1024) && (r2 <= WGS84_MAX_ECEF_R2_KM1024);
+    return ok;
 }
 
 /* @implements REQ-WGS-LLR-006 */
 void mcu_geo_wgs84_lla_e8_to_ecef_q10(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_q10_t *out)
 {
-    int64_t sl_q30 = 0;
-    int64_t cl_q30 = 0;
-    int64_t s_lon_q30 = 0;
-    int64_t c_lon_q30 = 0;
-    wgs84_sincos_deg_e8_q30(lla->lat_e8, &sl_q30, &cl_q30);
-    wgs84_sincos_deg_e8_q30(lla->lon_e8, &s_lon_q30, &c_lon_q30);
+    int64_t sl = 0;
+    int64_t cl = 0;
+    int64_t s_lon = 0;
+    int64_t c_lon = 0;
+    wgs84_sincos_deg_e8(lla->lat_e8, &sl, &cl);
+    wgs84_sincos_deg_e8(lla->lon_e8, &s_lon, &c_lon);
 
-    const uint64_t k_one = 1ULL << 30U;
-    const uint64_t k_half = 1ULL << 29U;
-    const uint64_t k_e2_q30 = 7188036ULL; /* round(e^2 * 2^30) */
-    const int64_t k_a_q10 = 6378137LL * 1024LL;
+    /* r = N + h with N = a (1 + inv_w) and 1024 / 1000 = 1 + 0.024; both products are in Q36 ticks. */
+    uint32_t inv_w = wgs84_inv_w_m1_q38(wgs84_e2s2_q38((int32_t)wgs84_asr(sl, 6U)));
+    int64_t frac = ((int64_t)lla->hae_mm * 1649267442LL) +
+                   ((int64_t)(int32_t)inv_w * 1632803072LL) + 34359738368LL;
+    int64_t r_q10 = WGS84_A_Q10 + (int64_t)lla->hae_mm + wgs84_asr(frac, 36U);
+    uint32_t ne2_q10 = 43722417U + WGS84_MULHI(inv_w, 683163U); /* N e^2 */
 
-    int64_t sl_sq_i = sl_q30 * sl_q30;
-    uint64_t sl2_q30 = ((uint64_t)sl_sq_i + k_half) >> 30U;
-    uint64_t u_q30 = k_one - (((k_e2_q30 * sl2_q30) + k_half) >> 30U);
+    int64_t p_q10 = wgs84_mul_q36(r_q10, cl);
+    out->x_q10 = wgs84_mul_q36(p_q10, c_lon);
+    out->y_q10 = wgs84_mul_q36(p_q10, s_lon);
+    out->z_q10 = wgs84_mul_q36(r_q10 - (int64_t)ne2_q10, sl);
+}
 
-    uint64_t y_q30 = k_one;
-    for (int it = 0; it < 3; ++it) {
-        uint64_t y2 = ((y_q30 * y_q30) + k_half) >> 30U;
-        uint64_t uy2 = ((u_q30 * y2) + k_half) >> 30U;
-        y_q30 = ((y_q30 * ((3ULL * k_one) - uy2)) + k_one) >> 31U;
-    }
-
-    int64_t dy_q30 = (int64_t)y_q30 - (int64_t)k_one;
-    int64_t n_q10 = k_a_q10 + wgs84_mul_q10_q30(k_a_q10, dy_q30);
-    int64_t n_b2_q10 = n_q10 - wgs84_mul_q10_q30(n_q10, (int64_t)k_e2_q30);
-
-    int32_t hae_m = lla->hae_mm / 1000;
-    int32_t hae_rem_mm = lla->hae_mm - (hae_m * 1000);
-    int32_t rem_q10 = ((hae_rem_mm * 1024) + ((hae_rem_mm >= 0) ? 500 : -500)) / 1000;
-    int64_t hae_q10 = ((int64_t)hae_m * 1024LL) + (int64_t)rem_q10;
-
-    int64_t r_xy_q10 = wgs84_mul_q10_q30(n_q10 + hae_q10, cl_q30);
-    out->x_q10 = wgs84_mul_q10_q30(r_xy_q10, c_lon_q30);
-    out->y_q10 = wgs84_mul_q10_q30(r_xy_q10, s_lon_q30);
-    out->z_q10 = wgs84_mul_q10_q30(n_b2_q10 + hae_q10, sl_q30);
+/* @implements REQ-WGS-LLR-006 */
+static void wgs84_e7_to_e8(const mcu_geo_lla_e7_t *in, mcu_geo_lla_e8_t *out)
+{
+    out->lat_e8 = (int64_t)in->lat_e7 * 10LL;
+    out->lon_e8 = (int64_t)in->lon_e7 * 10LL;
+    out->hae_mm = in->hae_mm;
 }
 
 /* @implements REQ-WGS-LLR-006 */
 void mcu_geo_wgs84_lla_e7_to_ecef_q10(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_q10_t *out)
 {
     mcu_geo_lla_e8_t lla8;
-    lla8.lat_e8 = (int64_t)lla->lat_e7 * 10LL;
-    lla8.lon_e8 = (int64_t)lla->lon_e7 * 10LL;
-    lla8.hae_mm = lla->hae_mm;
+    wgs84_e7_to_e8(lla, &lla8);
     mcu_geo_wgs84_lla_e8_to_ecef_q10(&lla8, out);
 }
 
@@ -560,23 +610,17 @@ void mcu_geo_wgs84_rot_ned_from_ecef_q10(const mcu_geo_ecef_q10_t *anchor, mcu_g
         out->m[8] = 1.0f;
         return;
     }
-    float sl = 0.0f;
-    float cl = 1.0f;
-    float s_lon = 0.0f;
-    float c_lon = 1.0f;
-    float lat_r = 0.0f;
-    float lon_r = 0.0f;
-    wgs84_bowring_sincos(anchor, &sl, &cl, &s_lon, &c_lon, &lat_r, &lon_r);
-
-    out->m[0] = (-sl) * c_lon;
-    out->m[1] = (-sl) * s_lon;
-    out->m[2] = cl;
-    out->m[3] = -s_lon;
-    out->m[4] = c_lon;
+    wgs84_normal_t n;
+    wgs84_bowring_normal(anchor, &n);
+    out->m[0] = (-n.sin_lat) * n.cos_lon;
+    out->m[1] = (-n.sin_lat) * n.sin_lon;
+    out->m[2] = n.cos_lat;
+    out->m[3] = -n.sin_lon;
+    out->m[4] = n.cos_lon;
     out->m[5] = 0.0f;
-    out->m[6] = (-cl) * c_lon;
-    out->m[7] = (-cl) * s_lon;
-    out->m[8] = -sl;
+    out->m[6] = (-n.cos_lat) * n.cos_lon;
+    out->m[7] = (-n.cos_lat) * n.sin_lon;
+    out->m[8] = -n.sin_lat;
 }
 
 /* @implements REQ-WGS-LLR-008 */
@@ -595,12 +639,11 @@ void mcu_geo_wgs84_ecef_q10_delta_ned_m(const mcu_geo_ecef_q10_t *origin,
 {
     mcu_geo_mat3_t r;
     mcu_geo_wgs84_rot_ned_from_ecef_q10(origin, &r);
-    float dx = wgs84_q10_to_m(p->x_q10 - origin->x_q10);
-    float dy = wgs84_q10_to_m(p->y_q10 - origin->y_q10);
-    float dz = wgs84_q10_to_m(p->z_q10 - origin->z_q10);
-    out->north_m = (r.m[0] * dx) + (r.m[1] * dy) + (r.m[2] * dz);
-    out->east_m = (r.m[3] * dx) + (r.m[4] * dy) + (r.m[5] * dz);
-    out->down_m = (r.m[6] * dx) + (r.m[7] * dy) + (r.m[8] * dz);
+    float d[3];
+    wgs84_diff_m(origin, p, d);
+    out->north_m = wgs84_dot3(&r.m[0], d);
+    out->east_m = wgs84_dot3(&r.m[3], d);
+    out->down_m = wgs84_dot3(&r.m[6], d);
 }
 
 /* @implements REQ-WGS-LLR-009 */
@@ -617,107 +660,61 @@ void mcu_geo_wgs84_ecef_q10_offset_ned_m(const mcu_geo_ecef_q10_t *origin,
     out->z_q10 = origin->z_q10 + wgs84_m_to_q10(dz);
 }
 
-/* Both inverse paths use the same surface residuals. Height needs the first angular
- * refinement to locate the surface point for the second pass. Only LLA needs the
- * second angular refinement. Rejected points leave the internal result unused. */
-/* @implements REQ-WGS-LLR-007 */
-static bool wgs84_inverse_q10(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e8_t *out,
-                              bool height_only)
-{
-    bool ok = mcu_geo_wgs84_is_ecef_q10(p);
-    if (ok) {
-        float sl = 0.0f;
-        float cl = 1.0f;
-        float s_lon = 0.0f;
-        float c_lon = 1.0f;
-        float lat_r = 0.0f;
-        float lon_r = 0.0f;
-        wgs84_bowring_sincos(p, &sl, &cl, &s_lon, &c_lon, &lat_r, &lon_r);
-
-        out->lat_e8 = wgs84_rad_to_e8(lat_r);
-        out->lon_e8 = wgs84_rad_to_e8(lon_r);
-        out->hae_mm = 0;
-
-        /* Exact WGS84 curvature radii for 2-pass integer residual refinement (<= 3 mm accuracy). */
-        float denom2 = 1.0f - (MCU_GEO_WGS84_E2 * sl * sl);
-        float denom = mcu_geo_sqrtf(denom2);
-        float inv_rn = denom * WGS84_INV_A_M;
-        float inv_rm = (denom2 * denom) / MCU_GEO_WGS84_MIN_CURVATURE_RADIUS_M;
-        const float rad_to_e8 = MCU_GEO_RAD_TO_DEG * 1.0e8f;
-
-        mcu_geo_mat3_t r;
-        r.m[0] = (-sl) * c_lon;
-        r.m[1] = (-sl) * s_lon;
-        r.m[2] = cl;
-        r.m[3] = -s_lon;
-        r.m[4] = c_lon;
-        r.m[5] = 0.0f;
-        r.m[6] = (-cl) * c_lon;
-        r.m[7] = (-cl) * s_lon;
-        r.m[8] = -sl;
-
-        for (int pass = 0; pass < 2; ++pass) {
-            mcu_geo_lla_e8_t surf_lla;
-            surf_lla.lat_e8 = out->lat_e8;
-            surf_lla.lon_e8 = out->lon_e8;
-            surf_lla.hae_mm = 0;
-            mcu_geo_ecef_q10_t surf_q;
-            mcu_geo_wgs84_lla_e8_to_ecef_q10(&surf_lla, &surf_q);
-            float dx = wgs84_q10_to_m(p->x_q10 - surf_q.x_q10);
-            float dy = wgs84_q10_to_m(p->y_q10 - surf_q.y_q10);
-            float dz = wgs84_q10_to_m(p->z_q10 - surf_q.z_q10);
-            if (pass == 1) {
-                float dd = (r.m[6] * dx) + (r.m[7] * dy) + (r.m[8] * dz);
-                out->hae_mm = wgs84_round_to_i32((-dd) * 1000.0f);
-                if (height_only) {
-                    break;
-                }
-            }
-            float dn = (r.m[0] * dx) + (r.m[1] * dy) + (r.m[2] * dz);
-            float de = (r.m[3] * dx) + (r.m[4] * dy) + (r.m[5] * dz);
-
-            int64_t lat64 = out->lat_e8 + (int64_t)wgs84_round_to_i32((dn * inv_rm) * rad_to_e8);
-            if (lat64 > MCU_GEO_LAT_MAX_E8) {
-                lat64 = MCU_GEO_LAT_MAX_E8;
-            } else if (lat64 < (-MCU_GEO_LAT_MAX_E8)) {
-                lat64 = -MCU_GEO_LAT_MAX_E8;
-            } else {
-                /* Latitude within [-90 deg, +90 deg]. */
-            }
-            out->lat_e8 = lat64;
-
-            if (cl > 1e-4f) {
-                int64_t lon64 =
-                    out->lon_e8 + (int64_t)wgs84_round_to_i32((de * (inv_rn / cl)) * rad_to_e8);
-                out->lon_e8 = mcu_geo_dlon_e8(lon64, 0);
-            }
-        }
-    }
-    return ok;
-}
-
 /* @implements REQ-WGS-LLR-007 */
 bool mcu_geo_wgs84_ecef_q10_to_hae_mm(const mcu_geo_ecef_q10_t *p, int32_t *out)
 {
-    mcu_geo_lla_e8_t lla;
-    bool ok = wgs84_inverse_q10(p, &lla, true);
-    *out = ok ? lla.hae_mm : 0;
+    bool ok = mcu_geo_wgs84_is_ecef_q10(p);
+    int32_t hae_mm = 0;
+    if (ok) {
+        wgs84_frame_t f;
+        wgs84_frame(p, &f);
+        hae_mm = wgs84_q20_to_mm(f.hae_q20);
+    }
+    *out = hae_mm;
     return ok;
 }
 
 /* @implements REQ-WGS-LLR-007 */
 bool mcu_geo_wgs84_ecef_q10_to_lla_e8(const mcu_geo_ecef_q10_t *p, mcu_geo_lla_e8_t *out)
 {
-    if (!wgs84_inverse_q10(p, out, false)) {
-        volatile int64_t *lat_p = &out->lat_e8;
-        volatile int64_t *lon_p = &out->lon_e8;
-        volatile int32_t *hae_p = &out->hae_mm;
-        *lat_p = 0;
-        *lon_p = 0;
-        *hae_p = 0;
-        return false;
+    bool ok = mcu_geo_wgs84_is_ecef_q10(p);
+    int64_t lat_e8 = 0;
+    int64_t lon_e8 = 0;
+    int32_t hae_mm = 0;
+    if (ok) {
+        wgs84_frame_t f;
+        int64_t s = 0;
+        int64_t c = 0;
+        wgs84_frame(p, &f);
+        hae_mm = wgs84_q20_to_mm(f.hae_q20);
+
+        /* One Newton step from the float32 angles: residuals in Q46 metres, modulo 2^64. */
+        lat_e8 = wgs84_angle_e8(f.n.sin_lat, f.n.cos_lat);
+        wgs84_sincos_deg_e8(lat_e8, &s, &c);
+        float x = (float)f.e2s2_q38 * (1.0f / 274877906944.0f);
+        uint32_t inv_w = wgs84_inv_w_m1_q38(f.e2s2_q38);
+        uint32_t ne2_q15 = (2798234679U + WGS84_MULHI(inv_w, 43722417U)) >> 1U; /* N e^2 */
+        int64_t sc_q60 = (int64_t)(int32_t)wgs84_asr(s, 6U) * (int64_t)(int32_t)wgs84_asr(c, 6U);
+        int64_t en_q46 = (int64_t)(int32_t)wgs84_asr(sc_q60, 29U) * (int64_t)(int32_t)ne2_q15;
+        uint64_t north = (((uint64_t)p->z_q10 * (uint64_t)c) - ((uint64_t)f.p_q10 * (uint64_t)s)) +
+                         (uint64_t)en_q46;
+        /* 1 / (M + h) with (1 - x)^1.5 ~ 1 - 1.5 x */
+        float inv_m = (1.0f - (1.5f * x)) /
+                      (MCU_GEO_WGS84_MIN_CURVATURE_RADIUS_M +
+                       (float)(int32_t)wgs84_asr(f.hae_q20, 20U));
+        /* Off the polar axis p_q10 is at least one tick (0.87e-8 deg), several times the residual
+         * error there, and on it cos(lat) is exact: |lat| <= 90 deg needs no clamp. */
+        lat_e8 += wgs84_arc_e8(north, inv_m);
+
+        lon_e8 = wgs84_angle_e8(f.n.sin_lon, f.n.cos_lon);
+        wgs84_sincos_deg_e8(lon_e8, &s, &c);
+        uint64_t east = ((uint64_t)p->y_q10 * (uint64_t)c) - ((uint64_t)p->x_q10 * (uint64_t)s);
+        lon_e8 = wgs84_wrap_half_turn_e8(lon_e8 + wgs84_arc_e8(east, f.n.inv_p));
     }
-    return true;
+    out->lat_e8 = lat_e8;
+    out->lon_e8 = lon_e8;
+    out->hae_mm = hae_mm;
+    return ok;
 }
 
 /* @implements REQ-WGS-LLR-007 */
@@ -752,11 +749,9 @@ void mcu_geo_wgs84_lla_e8_to_ecef_mm(const mcu_geo_lla_e8_t *lla, mcu_geo_ecef_m
 /* @implements REQ-WGS-LLR-006 */
 void mcu_geo_wgs84_lla_e7_to_ecef_mm(const mcu_geo_lla_e7_t *lla, mcu_geo_ecef_mm_t *out)
 {
-    mcu_geo_ecef_q10_t q;
-    mcu_geo_wgs84_lla_e7_to_ecef_q10(lla, &q);
-    out->x_mm = wgs84_q10_to_mm(q.x_q10);
-    out->y_mm = wgs84_q10_to_mm(q.y_q10);
-    out->z_mm = wgs84_q10_to_mm(q.z_q10);
+    mcu_geo_lla_e8_t lla8;
+    wgs84_e7_to_e8(lla, &lla8);
+    mcu_geo_wgs84_lla_e8_to_ecef_mm(&lla8, out);
 }
 
 /* @implements REQ-WGS-LLR-007 */
@@ -808,11 +803,7 @@ void mcu_geo_wgs84_ned_transform(const mcu_geo_lla_e7_t *from_origin,
     /* rot = r_to * r_from^T */
     for (unsigned row = 0U; row < 3U; ++row) {
         for (unsigned col = 0U; col < 3U; ++col) {
-            unsigned row3 = row * 3U;
-            unsigned col3 = col * 3U;
-            out->rot.m[row3 + col] = (r_to.m[row3 + 0U] * r_from.m[col3 + 0U]) +
-                                     (r_to.m[row3 + 1U] * r_from.m[col3 + 1U]) +
-                                     (r_to.m[row3 + 2U] * r_from.m[col3 + 2U]);
+            out->rot.m[(row * 3U) + col] = wgs84_dot3(&r_to.m[row * 3U], &r_from.m[col * 3U]);
         }
     }
     mcu_geo_wgs84_ecef_q10_delta_ned_m(&to_q, &from_q, &out->trans_m);
@@ -881,12 +872,22 @@ static void wgs84_copy_q10(mcu_geo_ecef_q10_t *dst, const mcu_geo_ecef_q10_t *sr
     dst->z_q10 = src->z_q10;
 }
 
+/* @implements REQ-WGS-LLR-001 */
+static void wgs84_lerp_ecef(const mcu_geo_ecef_q10_t *a, const mcu_geo_ecef_q10_t *b,
+                            uint32_t t_q31, mcu_geo_ecef_q10_t *out)
+{
+    out->x_q10 = wgs84_lerp_q31(a->x_q10, b->x_q10, t_q31);
+    out->y_q10 = wgs84_lerp_q31(a->y_q10, b->y_q10, t_q31);
+    out->z_q10 = wgs84_lerp_q31(a->z_q10, b->z_q10, t_q31);
+}
+
 /* @implements REQ-WGS-LLR-011 */
 void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
                                            const mcu_geo_ecef_q10_t *p1, int32_t hae0_mm,
                                            int32_t hae1_mm, int64_t num, int64_t den,
                                            mcu_geo_ecef_q10_t *out)
 {
+    static const mcu_geo_ecef_q10_t k_origin = {0, 0, 0};
     if ((den <= 0) || (num <= 0)) {
         wgs84_copy_q10(out, p0);
         return;
@@ -895,42 +896,49 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
         wgs84_copy_q10(out, p1);
         return;
     }
+
+    /* t = num / den in Q31: the float32 quotient corrected by its exact remainder. */
+    uint64_t un = (uint64_t)num;
+    uint64_t ud = (uint64_t)den;
+    while (ud > 0x7fffffffULL) {
+        un >>= 1U;
+        ud >>= 1U;
+    }
+    float inv_den = 1.0f / (float)(uint32_t)ud;
+    float t = (float)(uint32_t)un * inv_den;
+    float t_q30 = t * 1073741824.0f;
+    int64_t t_i64 = (int64_t)(int32_t)t_q30 * 2LL;
+    int64_t left = ((int64_t)un * 2147483648LL) - (t_i64 * (int64_t)ud);
+    float adj = wgs84_q10_to_m(left) * (inv_den * 1024.0f);
+    t_i64 += (int64_t)wgs84_round_to_i32(adj);
+    uint32_t t_q31 = (uint32_t)t_i64;
+
     if ((!mcu_geo_wgs84_is_ecef_q10(p0)) || (!mcu_geo_wgs84_is_ecef_q10(p1))) {
-        out->x_q10 = wgs84_lerp_i64(p0->x_q10, p1->x_q10, num, den);
-        out->y_q10 = wgs84_lerp_i64(p0->y_q10, p1->y_q10, num, den);
-        out->z_q10 = wgs84_lerp_i64(p0->z_q10, p1->z_q10, num, den);
+        wgs84_lerp_ecef(p0, p1, t_q31, out);
         return;
     }
 
     /* Unit ECEF vectors and cancellation-free central angle omega in [0, pi]. */
-    float x0 = wgs84_q10_to_m(p0->x_q10) * WGS84_INV_A_M;
-    float y0 = wgs84_q10_to_m(p0->y_q10) * WGS84_INV_A_M;
-    float z0 = wgs84_q10_to_m(p0->z_q10) * WGS84_INV_A_M;
-    float inv_r0 = 1.0f / mcu_geo_sqrtf((x0 * x0) + (y0 * y0) + (z0 * z0));
-    float u0x = x0 * inv_r0;
-    float u0y = y0 * inv_r0;
-    float u0z = z0 * inv_r0;
-
-    float x1 = wgs84_q10_to_m(p1->x_q10) * WGS84_INV_A_M;
-    float y1 = wgs84_q10_to_m(p1->y_q10) * WGS84_INV_A_M;
-    float z1 = wgs84_q10_to_m(p1->z_q10) * WGS84_INV_A_M;
-    float inv_r1 = 1.0f / mcu_geo_sqrtf((x1 * x1) + (y1 * y1) + (z1 * z1));
-    float u1x = x1 * inv_r1;
-    float u1y = y1 * inv_r1;
-    float u1z = z1 * inv_r1;
-
+    float u0[3];
+    float x1[3];
+    float d[3];
+    float c[3];
+    wgs84_diff_m(&k_origin, p0, u0);
+    wgs84_diff_m(&k_origin, p1, x1);
+    wgs84_diff_m(p0, p1, d);
+    float r0 = mcu_geo_sqrtf(wgs84_dot3(u0, u0));
+    float inv_r = 1.0f / r0;
+    u0[0] *= inv_r;
+    u0[1] *= inv_r;
+    u0[2] *= inv_r;
+    inv_r = 1.0f / mcu_geo_sqrtf(wgs84_dot3(x1, x1));
+    float dot = wgs84_dot3(u0, x1) * inv_r;
     /* u0 x ((p1 - p0) / |p1|) == u0 x u1 without small-angle cancellation. */
-    float dpx = wgs84_q10_to_m(p1->x_q10 - p0->x_q10) * WGS84_INV_A_M * inv_r1;
-    float dpy = wgs84_q10_to_m(p1->y_q10 - p0->y_q10) * WGS84_INV_A_M * inv_r1;
-    float dpz = wgs84_q10_to_m(p1->z_q10 - p0->z_q10) * WGS84_INV_A_M * inv_r1;
-    float cx = (u0y * dpz) - (u0z * dpy);
-    float cy = (u0z * dpx) - (u0x * dpz);
-    float cz = (u0x * dpy) - (u0y * dpx);
-    float sin_w = mcu_geo_sqrtf((cx * cx) + (cy * cy) + (cz * cz));
-    float dot = (u0x * u1x) + (u0y * u1y) + (u0z * u1z);
+    wgs84_cross3(u0, d, inv_r, c);
+    float sin_w = mcu_geo_sqrtf(wgs84_dot3(c, c));
 
     mcu_geo_ecef_q10_t interp;
-    const int32_t hae_mm = (int32_t)wgs84_lerp_i64((int64_t)hae0_mm, (int64_t)hae1_mm, num, den);
+    const int64_t hae_mm = wgs84_lerp_q31((int64_t)hae0_mm, (int64_t)hae1_mm, t_q31);
     if (sin_w < 1e-4f) {
         if (dot < 0.0f) {
             /* Antipodal endpoints: great-circle plane is undefined; return p0. */
@@ -938,26 +946,12 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
             return;
         }
         /* Short arc (< ~640 m): exact int64 chord agrees with SLERP to < 0.05 mm. */
-        interp.x_q10 = wgs84_lerp_i64(p0->x_q10, p1->x_q10, num, den);
-        interp.y_q10 = wgs84_lerp_i64(p0->y_q10, p1->y_q10, num, den);
-        interp.z_q10 = wgs84_lerp_i64(p0->z_q10, p1->z_q10, num, den);
+        wgs84_lerp_ecef(p0, p1, t_q31, &interp);
     } else {
         float omega = wgs84_atan2_rad(sin_w, dot);
-        uint64_t un = (uint64_t)num;
-        uint64_t ud = (uint64_t)den;
-        while (ud > 0x7fffffffULL) {
-            un >>= 1U;
-            ud >>= 1U;
-        }
-        float t = (float)(uint32_t)un / (float)(uint32_t)ud;
         /* Orthonormal basis (u0, v) in the great-circle plane: v = (c / |c|) x u0. */
-        float inv_sw = 1.0f / sin_w;
-        float ax = cx * inv_sw;
-        float ay = cy * inv_sw;
-        float az = cz * inv_sw;
-        float vx = (ay * u0z) - (az * u0y);
-        float vy = (az * u0x) - (ax * u0z);
-        float vz = (ax * u0y) - (ay * u0x);
+        float v[3];
+        wgs84_cross3(c, u0, 1.0f / sin_w, v);
         float st = 0.0f;
         float ct = 1.0f;
         wgs84_sincos_rad(t * omega, &st, &ct);
@@ -965,62 +959,38 @@ void mcu_geo_wgs84_great_circle_interp_q10(const mcu_geo_ecef_q10_t *p0,
          * geodetic height refinement. Projecting from the equatorial sphere
          * along the ellipsoid normal shifts mid-latitude points sideways.
          * Add the displacement to the Q10 origin to retain short-leg precision. */
-        const float sz = (ct * u0z) + (st * vz);
+        const float sz = (ct * u0[2]) + (st * v[2]);
         const float surface_r = MCU_GEO_WGS84_A_M /
                                 mcu_geo_sqrtf(1.0f + (MCU_GEO_WGS84_EP2 * sz * sz));
-        const float radius = surface_r + ((float)hae_mm * 0.001f);
-        const float along = (ct * radius) - (MCU_GEO_WGS84_A_M / inv_r0);
+        const float radius = surface_r + ((float)(int32_t)hae_mm * 0.001f);
+        const float along = (ct * radius) - r0;
         const float across = st * radius;
-        interp.x_q10 = p0->x_q10 + wgs84_m_to_q10((along * u0x) + (across * vx));
-        interp.y_q10 = p0->y_q10 + wgs84_m_to_q10((along * u0y) + (across * vy));
-        interp.z_q10 = p0->z_q10 + wgs84_m_to_q10((along * u0z) + (across * vz));
+        interp.x_q10 = p0->x_q10 + wgs84_m_to_q10((along * u0[0]) + (across * v[0]));
+        interp.y_q10 = p0->y_q10 + wgs84_m_to_q10((along * u0[1]) + (across * v[1]));
+        interp.z_q10 = p0->z_q10 + wgs84_m_to_q10((along * u0[2]) + (across * v[2]));
     }
 
-    mcu_geo_lla_e8_t g;
-    (void)mcu_geo_wgs84_ecef_q10_to_lla_e8(&interp, &g);
-    g.hae_mm = hae_mm;
-    mcu_geo_wgs84_lla_e8_to_ecef_q10(&g, out);
+    /* Move the last metres to the requested height along the ellipsoid normal. */
+    if (mcu_geo_wgs84_is_ecef_q10(&interp)) {
+        wgs84_frame_t f;
+        wgs84_frame(&interp, &f);
+        float dh = wgs84_q10_to_m(wgs84_mm_to_q10(hae_mm) - wgs84_asr(f.hae_q20, 10U));
+        float dp = dh * f.n.cos_lat;
+        interp.x_q10 += wgs84_m_to_q10(dp * f.n.cos_lon);
+        interp.y_q10 += wgs84_m_to_q10(dp * f.n.sin_lon);
+        interp.z_q10 += wgs84_m_to_q10(dh * f.n.sin_lat);
+    }
+    wgs84_copy_q10(out, &interp);
 }
 
 /* @implements REQ-WGS-LLR-012 */
 float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_t lat2_e7,
                                         int32_t lon2_e7, float *bearing_deg_out)
 {
-    int64_t sl1_q = 0;
-    int64_t cl1_q = 0;
-    int64_t sl2_q = 0;
-    int64_t cl2_q = 0;
-    int64_t sdlat_q = 0;
-    int64_t cdlat_q = 0;
-    int64_t sdlon_q = 0;
-    int64_t cdlon_q = 0;
-    int64_t sdlon_h_q = 0;
-    int64_t cdlon_h_q = 0;
     int32_t dlon_e7 = mcu_geo_dlon_e7(lon2_e7, lon1_e7);
-    int64_t dlat_e8 = ((int64_t)lat2_e7 - (int64_t)lat1_e7) * 10LL;
-    int64_t dlon_e8 = (int64_t)dlon_e7 * 10LL;
-
-    wgs84_sincos_deg_e8_q30((int64_t)lat1_e7 * 10LL, &sl1_q, &cl1_q);
-    wgs84_sincos_deg_e8_q30((int64_t)lat2_e7 * 10LL, &sl2_q, &cl2_q);
-    wgs84_sincos_deg_e8_q30(dlat_e8, &sdlat_q, &cdlat_q);
-    wgs84_sincos_deg_e8_q30(dlon_e8, &sdlon_q, &cdlon_q);
-    wgs84_sincos_deg_e8_q30((int64_t)dlon_e7 * 5LL, &sdlon_h_q, &cdlon_h_q);
-
-    float sl1 = (float)(int32_t)sl1_q * WGS84_INV_Q30;
-    float cl1 = (float)(int32_t)cl1_q * WGS84_INV_Q30;
-    float sl2 = (float)(int32_t)sl2_q * WGS84_INV_Q30;
-    float cl2 = (float)(int32_t)cl2_q * WGS84_INV_Q30;
-    float sdlat = (float)(int32_t)sdlat_q * WGS84_INV_Q30;
-    float sdlon = (float)(int32_t)sdlon_q * WGS84_INV_Q30;
-    float sdlon_h = (float)(int32_t)sdlon_h_q * WGS84_INV_Q30;
-
-    float dist_m;
-    if ((dlat_e8 == 0) && (dlon_e8 == 0)) {
-        if (bearing_deg_out != NULL) {
-            *bearing_deg_out = 0.0f;
-        }
-        dist_m = 0.0f;
-    } else {
+    float dist_m = 0.0f;
+    float brg_rad = 0.0f;
+    if ((lat1_e7 != lat2_e7) || (dlon_e7 != 0)) {
         /* Exact int64 WGS84 ECEF chord -> millimetre accuracy up to 50 km with zero cancellation. */
         mcu_geo_lla_e7_t a = {lat1_e7, lon1_e7, 0};
         mcu_geo_lla_e7_t b = {lat2_e7, lon2_e7, 0};
@@ -1028,48 +998,51 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
         mcu_geo_ecef_q10_t eb;
         mcu_geo_wgs84_lla_e7_to_ecef_q10(&a, &ea);
         mcu_geo_wgs84_lla_e7_to_ecef_q10(&b, &eb);
-        float dx = wgs84_q10_to_m(eb.x_q10 - ea.x_q10);
-        float dy = wgs84_q10_to_m(eb.y_q10 - ea.y_q10);
-        float dz = wgs84_q10_to_m(eb.z_q10 - ea.z_q10);
-        float chord_m = mcu_geo_sqrtf((dx * dx) + (dy * dy) + (dz * dz));
+        float d[3];
+        wgs84_diff_m(&ea, &eb, d);
+        float chord_m = mcu_geo_sqrtf(wgs84_dot3(d, d));
         if (chord_m <= 50000.0f) {
             if (bearing_deg_out != NULL) {
                 mcu_geo_ned_t ned;
                 mcu_geo_wgs84_ecef_q10_delta_ned_m(&ea, &eb, &ned);
-                float brg = wgs84_atan2_rad(ned.east_m, ned.north_m) * MCU_GEO_RAD_TO_DEG;
-                *bearing_deg_out = mcu_geo_wrap_lon_360(brg);
+                brg_rad = wgs84_atan2_rad(ned.east_m, ned.north_m);
             }
             float inv_r = 1.0f / MCU_GEO_EARTH_MEAN_R_M;
             float cr = chord_m * inv_r;
             dist_m = chord_m * (1.0f + ((cr * cr) * (1.0f / 24.0f)));
         } else {
+            float sl1 = 0.0f;
+            float cl1 = 1.0f;
+            float sl2 = 0.0f;
+            float cl2 = 1.0f;
+            float slh = 0.0f; /* sin and cos of half the longitude difference */
+            float clh = 1.0f;
+            wgs84_sincos_deg_e8_f32((int64_t)lat1_e7 * 10LL, &sl1, &cl1);
+            wgs84_sincos_deg_e8_f32((int64_t)lat2_e7 * 10LL, &sl2, &cl2);
+            wgs84_sincos_deg_e8_f32((int64_t)dlon_e7 * 5LL, &slh, &clh);
+            float slh2 = slh * slh;
+            float clh2 = clh * clh;
             if (bearing_deg_out != NULL) {
-                float y = sdlon * cl2;
-                float x = sdlat + (2.0f * sl1 * cl2 * (sdlon_h * sdlon_h));
-                float brg = wgs84_atan2_rad(y, x) * MCU_GEO_RAD_TO_DEG;
-                *bearing_deg_out = mcu_geo_wrap_lon_360(brg);
+                float sdlat = 0.0f;
+                float cdlat = 1.0f;
+                wgs84_sincos_deg_e8_f32(((int64_t)lat2_e7 - (int64_t)lat1_e7) * 10LL, &sdlat, &cdlat);
+                brg_rad = wgs84_atan2_rad(2.0f * slh * clh * cl2, sdlat + (2.0f * sl1 * cl2 * slh2));
             }
 
             /* Lambert (1942) WGS84 ellipsoidal formula for global distances > 50 km. */
             float b1 = wgs84_atan2_rad(MCU_GEO_WGS84_B_OVER_A * sl1, cl1);
             float b2 = wgs84_atan2_rad(MCU_GEO_WGS84_B_OVER_A * sl2, cl2);
-            float f_ang = 0.5f * (b1 + b2);
-            float g_ang = 0.5f * (b1 - b2);
             float sf = 0.0f;
             float cf = 1.0f;
             float sg = 0.0f;
             float cg = 1.0f;
-            wgs84_sincos_rad(f_ang, &sf, &cf);
-            wgs84_sincos_rad(g_ang, &sg, &cg);
-            float cl_h = (float)(int32_t)cdlon_h_q * WGS84_INV_Q30;
+            wgs84_sincos_rad(0.5f * (b1 + b2), &sf, &cf);
+            wgs84_sincos_rad(0.5f * (b1 - b2), &sg, &cg);
 
             float sf2 = sf * sf;
             float cf2 = cf * cf;
             float sg2 = sg * sg;
             float cg2 = cg * cg;
-            float slh2 = sdlon_h * sdlon_h;
-            float clh2 = cl_h * cl_h;
-
             float s_term = (sg2 * clh2) + (cf2 * slh2);
             float c_term = (cg2 * clh2) + (sf2 * slh2);
             float omega = wgs84_atan2_rad(mcu_geo_sqrtf(s_term), mcu_geo_sqrtf(c_term));
@@ -1084,6 +1057,9 @@ float mcu_geo_wgs84_distance_bearing_e7(int32_t lat1_e7, int32_t lon1_e7, int32_
                 dist_m = MCU_GEO_WGS84_A_M * (sig - (0.5f * WGS84_FLATTENING * (x_term + y_term)));
             }
         }
+    }
+    if (bearing_deg_out != NULL) {
+        *bearing_deg_out = mcu_geo_wrap_lon_360(brg_rad * MCU_GEO_RAD_TO_DEG);
     }
     return dist_m;
 }
@@ -1125,12 +1101,11 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
         return;
     }
 
-    /* Vincenty (1975) direct geodesic on WGS84: unconditionally convergent in 4 iterations. */
-    int64_t sl1_q = 0;
-    int64_t cl1_q = 0;
-    wgs84_sincos_deg_e8_q30((int64_t)lat1_e7 * 10LL, &sl1_q, &cl1_q);
-    float sl1 = (float)(int32_t)sl1_q * WGS84_INV_Q30;
-    float cl1 = (float)(int32_t)cl1_q * WGS84_INV_Q30;
+    /* Vincenty (1975) direct geodesic on WGS84.  Each iteration contracts the error by B < 0.0017,
+     * so two leave less than 5e-9 rad, a fraction of the float32 resolution. */
+    float sl1 = 0.0f;
+    float cl1 = 1.0f;
+    wgs84_sincos_deg_e8_f32((int64_t)lat1_e7 * 10LL, &sl1, &cl1);
 
     float su1_n = MCU_GEO_WGS84_B_OVER_A * sl1;
     float inv_du = 1.0f / mcu_geo_sqrtf((su1_n * su1_n) + (cl1 * cl1));
@@ -1142,30 +1117,27 @@ void mcu_geo_wgs84_destination_e7(int32_t lat1_e7, int32_t lon1_e7, float bearin
     float c_a2 = (su1 * su1) + (cu1_cb * cu1_cb);
     float u2 = c_a2 * MCU_GEO_WGS84_EP2;
 
-    float cap_a = 1.0f + ((u2 * (1.0f / 16384.0f)) *
-                          (4096.0f + (u2 * (-768.0f + (u2 * (320.0f - (175.0f * u2)))))));
-    float cap_b = (u2 * (1.0f / 1024.0f)) *
-                  (256.0f + (u2 * (-128.0f + (u2 * (74.0f - (47.0f * u2))))));
+    /* u2 < 0.0068: the cubic and quartic terms of A and B are below float32 resolution. */
+    float cap_a = 1.0f + (u2 * (0.25f - (0.046875f * u2)));
+    float cap_b = u2 * (0.25f - (0.125f * u2));
 
     float sig0 = dist_m / (MCU_GEO_WGS84_B_M * cap_a);
     float sig = sig0;
     float s_sig = 0.0f;
     float c_sig = 1.0f;
-    float s_2sm = 0.0f;
-    float c_2sm = 1.0f;
-    for (int it = 0; it < 4; ++it) {
-        wgs84_sincos_rad(sig, &s_sig, &c_sig);
-        wgs84_sincos_rad((2.0f * sig1) + sig, &s_2sm, &c_2sm);
-        float c_2sm2 = c_2sm * c_2sm;
-        float t1 = c_sig * (-1.0f + (2.0f * c_2sm2));
-        float t2 = (cap_b * (1.0f / 6.0f)) * c_2sm *
-                   ((-3.0f + (4.0f * s_sig * s_sig)) * (-3.0f + (4.0f * c_2sm2)));
-        float dsig = cap_b * s_sig * (c_2sm + (0.25f * cap_b * (t1 - t2)));
-        sig = sig0 + dsig;
-    }
+    float s_2s1 = 0.0f;
+    float c_2s1 = 1.0f;
+    wgs84_sincos_rad(2.0f * sig1, &s_2s1, &c_2s1);
     wgs84_sincos_rad(sig, &s_sig, &c_sig);
-    wgs84_sincos_rad((2.0f * sig1) + sig, &s_2sm, &c_2sm);
+    float c_2sm = (c_2s1 * c_sig) - (s_2s1 * s_sig);
     float c_2sm2 = c_2sm * c_2sm;
+    for (int it = 0; it < 2; ++it) {
+        sig = sig0 + (cap_b * s_sig *
+                      (c_2sm + (0.25f * cap_b * c_sig * (-1.0f + (2.0f * c_2sm2)))));
+        wgs84_sincos_rad(sig, &s_sig, &c_sig);
+        c_2sm = (c_2s1 * c_sig) - (s_2s1 * s_sig);
+        c_2sm2 = c_2sm * c_2sm;
+    }
 
     float tx = (su1 * s_sig) - (cu1_cb * c_sig);
     float lat2_rad = wgs84_atan2_rad(

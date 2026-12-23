@@ -8,16 +8,16 @@ schema_version = 1
 id = "DEV-MISRA-001"
 rule = "misra-c2012-10.1"
 files = ["src/wgs84.c"]
-lines = [97, 115, 117, 210, 229, 484, 485, 486]
-rationale = "Fixed-point Q10/Q30/Q62 WGS84 coordinate and trigonometric scaling in wgs84_q10_to_m, wgs84_mul_q10_q30, wgs84_sincos_deg_e8_q30, and mcu_geo_wgs84_is_ecef_q10 requires two's-complement signed arithmetic right shifts (int64_t >> k). Portable unsigned/branched replacements regress ARM Cortex-M7 Flash size (up to +688 B in wgs84_sincos_deg_e8_q30) and instruction count; all 20 provably non-negative shifts in src/wgs84.c were converted to unsigned shifts."
-mitigation = "Target architecture and toolchains are constrained to two's-complement arithmetic right shift in docs/safety_manual.md. All shift counts are compile-time constants in [10, 32] < 64; negative and positive operands are verified under ASan/UBSan, bare-metal Cortex-M7 QEMU execution (target-test), and 100.00% MC/DC coverage."
+lines = [29]
+rationale = "Fixed-point Q10/Q30/Q36/Q38 WGS84 coordinate and trigonometric scaling requires a two's-complement signed arithmetic right shift (int64_t >> n). Every signed right shift in src/wgs84.c goes through the single helper wgs84_asr. A portable unsigned/branched body for that helper regresses ARM Cortex-M7 Flash size by +456 B (-Oz) and adds instructions to every fixed-point product."
+mitigation = "Target architecture and toolchains are constrained to two's-complement arithmetic right shift in docs/safety_manual.md. Every shift count passed to wgs84_asr is a compile-time constant in [3, 58] < 64; negative and positive operands are verified under ASan/UBSan, bare-metal Cortex-M7 QEMU execution (target-test), and 100.00% MC/DC coverage."
 approved_by = "Ben Dyer"
 
 [[deviation]]
 id = "DEV-MISRA-002"
 rule = "misra-c2012-11.6"
 files = ["src/terrain.c"]
-lines = [1966, 2084]
+lines = [1358, 1476]
 rationale = "Public MGT1 terrain APIs (mcu_geo_terrain_open, mcu_geo_terrain_verify_crc in include/mcu_geo_terrain.h) accept a const void *buf pointer for caller memory-mapped tile images. Casting buf to uintptr_t is required to check 4-byte word alignment at runtime without altering the public ABI or incurring copy overhead."
 mitigation = "The uintptr_t value is used strictly for modulo-4 alignment validation (((uintptr_t)buf & 3U) != 0U) and is never converted back to a pointer or subjected to arithmetic. Misaligned pointers are rejected immediately and verified under Cortex-M7 QEMU with CCR.UNALIGN_TRP=1, ASan/UBSan, and 100.00% MC/DC coverage."
 approved_by = "Ben Dyer"
@@ -26,7 +26,7 @@ approved_by = "Ben Dyer"
 id = "DEV-MISRA-003"
 rule = "misra-c2012-11.4"
 files = ["src/terrain.c"]
-lines = [1997]
+lines = [1389]
 rationale = "Public windowed terrain reader API (mcu_geo_terrain_open_reader in include/mcu_geo_terrain.h) accepts a caller-owned uint8_t *win_buf scratch buffer. Casting win_buf to uintptr_t is required to verify 4-byte alignment prior to 32-bit bitstream word access without changing the public ABI."
 mitigation = "The uintptr_t value is used strictly for alignment validation (((uintptr_t)win_buf & 3U) != 0U) and never cast back to a pointer. Misaligned buffers are rejected immediately and verified under Cortex-M7 QEMU with CCR.UNALIGN_TRP=1, ASan/UBSan, and 100.00% MC/DC coverage."
 approved_by = "Ben Dyer"
@@ -35,9 +35,9 @@ approved_by = "Ben Dyer"
 id = "DEV-MISRA-004"
 rule = "misra-c2012-11.5"
 files = ["src/terrain.c"]
-lines = [1970, 2088, 2100]
+lines = [1362, 1480, 1492]
 rationale = "Public MGT1 terrain APIs accept const void *buf for memory-mapped tile images; converting to const uint32_t * (for aligned 32-bit header/bitstream reads) and const uint8_t * (for byte-wise CRC-32 verification) is required to preserve the public ABI and zero-copy O(1) decoding."
-mitigation = "Both const uint32_t * conversions are immediately guarded by NULL, 4-byte alignment (((uintptr_t)buf & 3U) == 0U), and minimum header-size bounds checks (src/terrain.c:1963-1968 and 2084-2086). Verified under Cortex-M7 QEMU with CCR.UNALIGN_TRP=1, ASan/UBSan, and 100.00% MC/DC coverage."
+mitigation = "Both const uint32_t * conversions are immediately guarded by NULL, 4-byte alignment (((uintptr_t)buf & 3U) == 0U), and minimum header-size bounds checks (src/terrain.c:1355-1360 and 1476-1479). Verified under Cortex-M7 QEMU with CCR.UNALIGN_TRP=1, ASan/UBSan, and 100.00% MC/DC coverage."
 approved_by = "Ben Dyer"
 
 [[deviation]]
@@ -53,7 +53,7 @@ approved_by = "Ben Dyer"
 id = "DEV-MISRA-006"
 rule = "misra-c2012-5.9"
 files = ["src/mcu_geo_internal.h"]
-lines = [48, 204]
+lines = [48, 206]
 rationale = "Library translation units under src/ are architected for independent static linking (e.g. mcu_geo::nav, mcu_geo::isa, mcu_geo::wgs84 without a separate shared core object). Keeping mcu_geo_sin_ht and mcu_geo_wrap_lon_360_large as non-inlined static helpers in src/mcu_geo_internal.h avoids aggressive cross-call-site inlining; changing them to static inline bloats Cortex-M7 Flash by +3,260 B and stack depth by +8 B."
 mitigation = "Internal linkage prevents any cross-TU symbol collision, -Wshadow is enforced as an error, unused copies are garbage-collected via -ffunction-sections -Wl,--gc-sections, and every instantiation is verified at 100.00% MC/DC across all 6 coverage configurations."
 approved_by = "Ben Dyer"
@@ -73,19 +73,10 @@ mitigation = "All exported symbols match explicit public declarations in include
 approved_by = "Ben Dyer"
 
 [[deviation]]
-id = "DEV-MISRA-008"
-rule = "misra-c2012-15.5"
-files = ["src/mcu_geo_internal.h"]
-lines = [121, 250, 262]
-rationale = "Guard-clause early returns in mcu_geo_sqrtf and mcu_geo_wrap_lon_360 preserve optimal ARM Cortex-M7 fast-path/cold-block code generation across inlined callers; single-exit rewrites increase Cortex-M7 Flash size and hot-path branching. All other 7 functions in src/mcu_geo_internal.h conform to single-exit."
-mitigation = "Both helpers are pure, stateless mathematical functions with zero dynamic resources or cleanup state. Every return path is covered at 100.00% region, line, branch, and MC/DC coverage across all 6 build configurations."
-approved_by = "Ben Dyer"
-
-[[deviation]]
 id = "DEV-MISRA-009"
 rule = "misra-c2012-15.5"
 files = ["src/wgs84.c"]
-rationale = "Structured guard-clause early returns in 6 WGS84 functions (mcu_geo_wgs84_is_ecef_q10, mcu_geo_wrap_lon_180, mcu_geo_wgs84_rot_ned_from_ecef_q10, mcu_geo_wgs84_ecef_q10_to_lla_e8, mcu_geo_wgs84_great_circle_interp_q10, mcu_geo_wgs84_destination_e7) avoid GCC tail-duplication and unwanted IPA inlining that regressed Cortex-M7 Flash by +16 B to +750 B per function. All 14 other single-exit candidates in src/wgs84.c were consolidated."
+rationale = "Structured guard-clause early returns in 4 WGS84 functions (mcu_geo_wrap_lon_180, mcu_geo_wgs84_rot_ned_from_ecef_q10, mcu_geo_wgs84_great_circle_interp_q10, mcu_geo_wgs84_destination_e7) keep the guards flat and avoid GCC tail-duplication and unwanted IPA inlining. All other functions in src/wgs84.c have a single exit."
 mitigation = "No function in src/wgs84.c allocates heap memory, acquires locks, or mutates global state, so early exits cannot leak resources. Every guard and normal exit path is traced to spec/reqs/wgs84.toml and verified at 100.00% MC/DC and on bare-metal Cortex-M7 QEMU."
 approved_by = "Ben Dyer"
 
@@ -93,6 +84,6 @@ approved_by = "Ben Dyer"
 id = "DEV-MISRA-010"
 rule = "misra-c2012-15.5"
 files = ["src/terrain.c"]
-rationale = "Multi-stage MGT1 terrain validation, windowed reader I/O, and bitstream block decoding use flat fail-fast guard returns (return false) on malformed headers, alignment/bounds failures, CRC mismatches, and truncated bitstreams. Converting these deep validation cascades to single-exit state flags increases nesting, register pressure, Cortex-M7 Flash/stack usage (704 B max frame), and synthetic branch/MC/DC complexity. Simple leaf helpers in src/terrain.c were already consolidated to single-exit."
+rationale = "Multi-stage MGT1 terrain validation, windowed reader I/O, and bitstream block decoding use flat fail-fast guard returns (return false) on malformed headers, alignment/bounds failures, CRC mismatches, and truncated bitstreams. Converting these deep validation cascades to single-exit state flags increases nesting, register pressure, Cortex-M7 Flash/stack usage (488 B max frame), and synthetic branch/MC/DC complexity. Simple leaf helpers in src/terrain.c were already consolidated to single-exit."
 mitigation = "src/terrain.c performs zero dynamic allocation and zero mutable global state updates, so every early failure return leaves caller-owned state cleanly bounded. All error and normal return paths are traced to spec/reqs/terrain.toml and verified at 100.00% statement, branch, and MC/DC coverage across all 6 configs plus Cortex-M7 QEMU fault-injection and alignment-trap tests."
 approved_by = "Ben Dyer"
