@@ -238,7 +238,7 @@ Prebuilt global 1° × 1° land tilesets (`26,475` tiles, WGS84 HAE via `egm96-5
 | Tileset | Role & Coverage | Tiles | Archive Size | SHA-256 | Download |
 | --- | --- | ---: | ---: | --- | --- |
 | **`mgt1-300m-q8`** | Global `300 m` area-max TAWS base (standalone) | 26,475 | `480.2 MiB` (`503,531,131 B`) | `300327da52554428ac45069df89f70439637986ce907c2491e4d02f0097bd44c` | [mcu-geo-mgt1-300m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-300m-q8.tar.gz) |
-| **`mgt1-30m-q8`** | Global `30 m` pyramid residual (requires matching `300m-q8` base) | 26,475 | `8.865 GiB` (`9,518,735,591 B`) | `f83f35f808368071ae469d4ac58d49787e116c8082774fa608a506115037558c` | [mcu-geo-mgt1-30m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz) |
+| **`mgt1-30m-q8`** | Global `30 m` pyramid residual (`--dct-effort 2`, requires matching `300m-q8` base) | 26,475 | `7.116 GiB` (`7,640,614,011 B`) | `5a68d44d52be421ad6dc09d52a5a6dd5349e9c0730b3c7a4a20d52598b9ba4e7` | [mcu-geo-mgt1-30m-q8.tar.gz](https://terrain.e76.ch/mcu-geo-mgt1-30m-q8.tar.gz) |
 
 ```bash
 curl -fLO https://terrain.e76.ch/SHA256SUMS.txt
